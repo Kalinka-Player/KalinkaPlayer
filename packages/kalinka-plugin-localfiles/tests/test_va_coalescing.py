@@ -210,7 +210,7 @@ async def test_jamendo_playlist_tracks_coalesce_into_one_va_album():
 
 @pytest.mark.asyncio
 async def test_rerun_on_already_coalesced_folder_is_a_noop():
-    """The coalesce pass runs on every scan (~every 15 min). Once a V/A
+    """The coalesce pass runs on every scan. Once a V/A
     folder is coalesced, a second run must report no work:
     ``folders``/``tracks``/``orphans`` all zero. This is what keeps the
     indexer from re-announcing the same coalesce in the logs forever."""

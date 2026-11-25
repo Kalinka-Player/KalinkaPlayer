@@ -184,7 +184,7 @@ async def test_pass_terminates_instead_of_reserving_deferred_rows_forever():
 
 @pytest.mark.asyncio
 async def test_retry_delay_is_offered_while_rows_wait():
-    """The worker loop wakes on this instead of the 15-minute scan tick."""
+    """The worker loop wakes on this instead of the indexer's next scan."""
     db = FakeDb(_artists(2))
     enr = _enricher(db, [DownService()])
 
