@@ -1090,8 +1090,8 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
 
     # Process queue commands. When a pass left rows waiting on an
     # unavailable service, the loop wakes on that service's cooldown instead
-    # of idling until the indexer's next scan — the scan interval is for
-    # finding new files, not for retrying an outage.
+    # of idling until the indexer's next scan, which is for finding new
+    # files, not for retrying an outage.
     retry_at: Optional[float] = None
     while True:
         try:
