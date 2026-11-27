@@ -172,6 +172,8 @@ async def init_db(db_path: str) -> None:
                 art_phash      TEXT,
                 art_type       INTEGER,
                 art_digest     TEXT,
+                tag_gaps       TEXT,
+                path_parse     TEXT,
                 cue_sheet      TEXT,
                 cue_tracks     TEXT,
                 fingerprint    TEXT,
@@ -667,6 +669,18 @@ async def init_db(db_path: str) -> None:
         await cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_track_evidence_unhashed_art "
             "ON track_evidence (art_digest) WHERE art_phash IS NULL"
+        )
+        # NULL on rows read before their paths were parsed apart from the scan.
+        for column in ("tag_gaps", "path_parse"):
+            if column not in ev_cols:
+                await cursor.execute(
+                    f"ALTER TABLE track_evidence ADD COLUMN {column} TEXT"
+                )
+                logger.info("Added track_evidence.%s column", column)
+        await cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_track_evidence_unfilled_paths "
+            "ON track_evidence (track_id) "
+            "WHERE tag_gaps IS NOT NULL AND path_parse IS NULL"
         )
 
         # Backfill file identity from existing tracks (path-hash id becomes

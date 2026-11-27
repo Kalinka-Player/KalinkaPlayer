@@ -17,7 +17,7 @@ from mutagen.flac import FLAC
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_schema import init_db
 from kalinka_plugin_localfiles.filename_model import names_a_vinyl_side
-from kalinka_plugin_localfiles.indexer.indexer import _tags_leave_a_gap
+from kalinka_plugin_localfiles.indexer.indexer import _tag_gaps
 from kalinka_plugin_localfiles.indexer.indexer import FileIndexer
 from kalinka_plugin_localfiles.indexer.indexer_db import AsyncIndexerDb
 
@@ -48,17 +48,17 @@ class TestTheGateOpensForIt:
     def test_complete_tags_still_ask_the_path_about_the_side(self):
         """The regression: nothing was missing, so nothing ever asked."""
         path = "/music/Music/The Wall (flac 24-192)/B1 Goodbye blue sky.flac"
-        assert _tags_leave_a_gap(FULLY_TAGGED, path) is True
+        assert _tag_gaps(FULLY_TAGGED, path) == ["disc_number"]
 
     def test_complete_tags_without_a_marker_still_skip_the_parse(self):
         """The parse is not free; a fully tagged ordinary file must not pay."""
         path = "/music/Pink Floyd/The Wall/06 Mother.flac"
-        assert _tags_leave_a_gap(FULLY_TAGGED, path) is False
+        assert _tag_gaps(FULLY_TAGGED, path) == []
 
     def test_a_tagged_disc_number_settles_it(self):
         """A rip that names its own disc is not asked again."""
         path = "/music/Music/The Wall/B1 Goodbye blue sky.flac"
-        assert _tags_leave_a_gap({**FULLY_TAGGED, "disc_number": 2}, path) is False
+        assert _tag_gaps({**FULLY_TAGGED, "disc_number": 2}, path) == []
 
 
 @pytest_asyncio.fixture

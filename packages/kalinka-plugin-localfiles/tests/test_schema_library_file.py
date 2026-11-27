@@ -31,6 +31,8 @@ TRACK_EVIDENCE_COLS = {
     "art_phash",
     "art_type",
     "art_digest",
+    "tag_gaps",
+    "path_parse",
     "cue_sheet",
     "cue_tracks",
     "fingerprint",

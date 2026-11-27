@@ -17,6 +17,7 @@ from typing import (
     Dict,
     Iterable,
     List,
+    NamedTuple,
     Optional,
     Set,
     Tuple,
@@ -43,7 +44,7 @@ from ..config_model import LocalFilesConfig
 from ..db_connection import in_one_transaction, shared_connection
 from ..scan_control import ScanControl
 from ..filename_model import get_parser, names_a_vinyl_side, parse_music_path
-from ..filename_model.assembler import ASSEMBLER_VERSION
+from ..filename_model.assembler import ASSEMBLER_VERSION, PathMetadata
 from kalinka_plugin_sdk.files import in_housekeeping, is_housekeeping_dir
 from ..resolution.resolver import (
     FILENAME,
@@ -222,18 +223,21 @@ async def trigger_enricher_update(data):
 _SHARED_ENTITIES = ("artist", "album")
 #: The library-wide rows that stand in for "nobody named this".
 _PLACEHOLDER_IDS = ("unknown_artist", "unknown_album")
+# Paths parsed per trip off the event loop, and tracks written per transaction.
+_PATHS_PER_FILL = 64
 
 
-def _tag_else_path(metadata: Dict, from_path, field: str):
-    """The tag's value for ``field``, or what the path said, or None."""
-    value = metadata.get(field)
-    if value is None and from_path is not None:
-        value = getattr(from_path, field)
-    return value
+#: The track columns a path can supply, by the tag gap each one fills.
+_PATH_COLUMNS = {
+    "title": "title",
+    "artist": "artist_id",
+    "track_number": "track_number",
+    "disc_number": "disc_number",
+}
 
 
-def _tags_leave_a_gap(metadata: Dict, file_path: str) -> bool:
-    """Whether the file's own tags left anything the path could still supply.
+def _tag_gaps(metadata: Dict, file_path: str) -> List[str]:
+    """What the file's own tags left out that its path could still supply.
 
     Asked before parsing rather than after, because a fully tagged file would
     have every path-derived value discarded anyway. A missing disc number
@@ -245,18 +249,29 @@ def _tags_leave_a_gap(metadata: Dict, file_path: str) -> bool:
     year and a track number that restarts at 1 on every side, so without this
     the four sides interleave and nothing ever asks the path why.
     """
-    return (
-        not metadata.get("artist")
-        or not metadata.get("title")
-        or metadata.get("track_number") is None
-        or metadata.get("year") is None
-        or (
-            metadata.get("disc_number") is None
-            and (
-                album_folder_for_path(file_path) != os.path.dirname(file_path)
-                or names_a_vinyl_side(file_path)
-            )
-        )
+    gaps = [field for field in ("artist", "title") if not metadata.get(field)]
+    gaps += [
+        field for field in ("track_number", "year") if metadata.get(field) is None
+    ]
+    if metadata.get("disc_number") is None and (
+        album_folder_for_path(file_path) != os.path.dirname(file_path)
+        or names_a_vinyl_side(file_path)
+    ):
+        gaps.append("disc_number")
+    return gaps
+
+
+def _awaiting_fill(track_id: str, file_path: str, gaps: List[str]) -> Dict[str, Any]:
+    """A track just read, as :meth:`AsyncIndexerDb.get_tracks_awaiting_path_fill`
+    would list it."""
+    return {"id": track_id, "file_path": file_path, "tag_gaps": gaps, "path_parse": None}
+
+
+def _filename_model_identity() -> str:
+    """Which filename model and assembler a path was read with."""
+    return json.dumps(
+        {**get_parser().identity(), "assembler_version": ASSEMBLER_VERSION},
+        sort_keys=True,
     )
 
 
@@ -278,6 +293,17 @@ class _ParentRow:
     #: The row to insert if the library still has none once the file's
     #: transaction begins; None for an album found already.
     new_row: Optional[Dict[str, Any]] = None
+
+
+class _PathFill(NamedTuple):
+    """What one pass of :meth:`FileIndexer._fill_from_paths` did."""
+
+    #: Tracks a value of which their path supplied.
+    tracks: Set[str]
+    #: Artists their paths named that the library did not have.
+    artists: Set[str]
+    #: Whether a track was left because its folder could not be reached.
+    unreached: bool
 
 
 class FileIndexer:
@@ -312,8 +338,9 @@ class FileIndexer:
         self._source_retries = SourceRetries()
         # Listed by a walk but not there when processed, e.g. a dangling link.
         self._vanished: Set[str] = set()
-        # Read by this full scan, so already parsed with the current filename model.
-        self._read_this_scan: Set[str] = set()
+        # Inside a scan or a batch of watched changes, which ask the paths of
+        # every file they read at once, after reading them.
+        self._batch_fills_paths = False
         # Scan progress (full scans only): total from the pre-count walk,
         # processed incremented per file. Published to the indexer_state
         # table in batches so /indexer/status can show an "indexing" stage.
@@ -352,13 +379,13 @@ class FileIndexer:
             previous = await self.db_manager.get_scan_progress()
             self._last_scan_at = (previous or {}).get("last_scan_at")
             self._scan_total = self._scan_processed = self._scan_changed = 0
-            self._scan_active = True
+            self._scan_active = self._batch_fills_paths = True
             await self._publish_scan_progress(force=True)
             try:
                 await self._run_scan()
                 self._last_scan_at = time.time()
             finally:
-                self._scan_active = False
+                self._scan_active = self._batch_fills_paths = False
                 await self._publish_scan_progress(force=True)
 
     async def _run_scan(self):
@@ -423,7 +450,6 @@ class FileIndexer:
             logger.info("Re-read the embedded cover of %d file(s)", reread)
 
         self._vanished.clear()
-        self._read_this_scan.clear()
         for folder in available_folders:
             logger.debug(f"Scanning folder: {folder}")
             await self._index_files(files_by_folder[folder], changed_items)
@@ -454,6 +480,7 @@ class FileIndexer:
                 reparsed,
             )
 
+        await self._fill_from_paths(available_folders)
         await self._hash_new_covers(available_folders)
         await self._group_albums()
 
@@ -497,7 +524,11 @@ class FileIndexer:
         """Process filesystem changes detected by a storage watcher, the
         batch sharing one database connection."""
         async with shared_connection(self.config.db_path):
-            await self._apply_changes(changes)
+            self._batch_fills_paths = True
+            try:
+                await self._apply_changes(changes)
+            finally:
+                self._batch_fills_paths = False
 
     async def _apply_changes(self, changes: Set[Tuple[str, str]]):
         changed_items: Dict[str, Set[str]] = {
@@ -624,12 +655,12 @@ class FileIndexer:
         )
 
         if any(changed_items.values()) or any(removed.values()):
-            await self._hash_new_covers(
-                [
-                    root for root in self.music_folders
-                    if root not in self._source_retries
-                ]
-            )
+            reachable = [
+                root for root in self.music_folders
+                if root not in self._source_retries
+            ]
+            await self._fill_from_paths(reachable)
+            await self._hash_new_covers(reachable)
             await self._group_albums()
         covers_changed = 0
         if any(changed_items.values()) or any(removed.values()) or art_dirs:
@@ -1081,29 +1112,29 @@ class FileIndexer:
         metadata["modified_time"] = modified_time
         metadata["last_updated"] = int(time.time())
 
-        # Read once per file rather than per field, and only when the tags
-        # left something for it to answer.
-        from_path = (
-            parse_music_path(
-                file_path, self.storage.root_of(file_path, self.music_folders)
+        # A scan fills in what the path says once it has read every file
+        # (_fill_from_paths), so that reading a library is not held up by it.
+        gaps = _tag_gaps(metadata, file_path)
+        said = (
+            self._path_fields(
+                parse_music_path(
+                    file_path, self.storage.root_of(file_path, self.music_folders)
+                ),
+                file_path,
             )
-            if _tags_leave_a_gap(metadata, file_path)
+            if gaps and not self._batch_fills_paths
             else None
         )
-
-        artist = self._artist_for(metadata, from_path)
-        album = await self._album_for(metadata, from_path, file_path, artist.id)
-
-        track_number = _tag_else_path(metadata, from_path, "track_number")
-        disc_number = _tag_else_path(metadata, from_path, "disc_number")
-
+        artist = self._artist_for(metadata, None)
+        album = await self._album_for(metadata, file_path, artist.id)
+        track_number = metadata.get("track_number")
+        disc_number = metadata.get("disc_number")
         tagged_title = metadata.get("title")
-        # The bare filename is reached only when the model is unavailable —
-        # the parser already falls back to the stem on its own.
-        if tagged_title or from_path:
-            title = self._repair_tag_text(tagged_title or from_path.title)
-        else:
-            title = os.path.basename(file_path)
+        title = (
+            self._repair_tag_text(tagged_title)
+            if tagged_title
+            else self._path_fields(None, file_path)["title"]
+        )
 
         # A rename keeps the original id. A subsequent write notification
         # must update that row rather than derive a second id from its new path.
@@ -1133,6 +1164,7 @@ class FileIndexer:
             "stream_info": metadata.get("stream_info"),
             "art_digest": art_digest,
             "art_type": metadata.get("album_art_type") if art_digest else None,
+            "tag_gaps": gaps,
             "cue_sheet": metadata.get("cue_sheet"),
             "cue_tracks": metadata.get("cue_tracks"),
         }
@@ -1160,20 +1192,26 @@ class FileIndexer:
                 track_id, file_path, file_size, modified_time, device_id, inode
             )
             await self.db_manager.upsert_track_evidence(track_id, evidence)
+            if said is not None:
+                await self._write_path_fills(
+                    [(_awaiting_fill(track_id, file_path, gaps), said)],
+                    _filename_model_identity(),
+                    filled,
+                )
             await self.db_manager.update_album_stats(album.id)
             # Successfully indexed — drop any stale failure record (e.g. an
             # earlier partial upload that has since completed).
             await self.db_manager.clear_failure(file_path)
+            created = next(iter(filled.artists), None)
             return {
-                "artists": artist.id if artist_created else None,
+                "artists": artist.id if artist_created else created,
                 "albums": album.id if album_created else None,
                 "tracks": track_id,
             }
 
+        filled = _PathFill(set(), set(), False)
         async with shared_connection(self.config.db_path):
             changes = await in_one_transaction(self.config.db_path, write_rows)
-        if self._scan_active:
-            self._read_this_scan.add(file_path)
         logger.debug(f"Processed file: {file_path}")
         return changes
 
@@ -1215,16 +1253,17 @@ class FileIndexer:
         return created
 
     async def _album_for(
-        self, metadata: Dict, from_path, file_path: str, artist_id: str
+        self, metadata: Dict, file_path: str, artist_id: str
     ) -> _ParentRow:
         """The album row this file belongs to. Its cover is the cover pass's
         to store, once the clustering pass has settled the album.
 
         Only a tag titles an album here. A folder name is one folder's worth
         of evidence and the clustering pass at the end of the scan is what
-        weighs it, so an untagged file joins ``unknown_album`` until then —
-        but a year read off that folder is kept, since nothing later supplies
-        one for a release no source could identify.
+        weighs it, so an untagged file joins ``unknown_album`` until then. A
+        year read off the path is filled in by :meth:`_fill_from_paths`,
+        since nothing later supplies one for a release no source could
+        identify.
         """
         raw = self._repair_tag_text(metadata.get("album", "Unknown Album"))
         title = clean_display_name(raw) or "Unknown Album"
@@ -1240,7 +1279,7 @@ class FileIndexer:
             "enriched": 0,
             "last_updated": int(time.time()),
         }
-        year = _tag_else_path(metadata, from_path, "year")
+        year = metadata.get("year")
         if year is not None:
             album_data["year"] = year
         if "genre" in metadata:
@@ -1279,28 +1318,26 @@ class FileIndexer:
     async def _reparse_paths_on_model_change(
         self, available_folders: List[str], changed_items: Dict[str, Set[str]]
     ) -> int:
-        """Re-read the path for tracks only their path ever named.
+        """Bring what the paths say up to the current filename model, and say
+        how many tracks that changed.
 
         A scan skips a file whose size and mtime are unchanged, so new model
         weights would otherwise never reach a library that is already
-        indexed. This is the channel that replaces the enrichment
-        fingerprint, which used to re-open those rows before path parsing
-        moved out of the enricher — and it is narrower: rows a tag or an
-        external match resolved are never touched.
+        indexed. A track whose tags' gaps were recorded is filled again from
+        its path alone, opening no file; one read before they were is read
+        again, once. Either way only values nothing but the path supplied
+        are touched: rows a tag or an external match resolved never are.
         """
-        identity = json.dumps(
-            {**get_parser().identity(), "assembler_version": ASSEMBLER_VERSION},
-            sort_keys=True,
-        )
+        identity = _filename_model_identity()
         if await self.db_manager.get_filename_model_identity() == identity:
             return 0
 
         tracks = await self.db_manager.get_tracks_named_by_their_path(FILENAME)
-        reparsed = 0
+        reread = 0
         unreached = False
         for track in tracks:
             path = track.get("file_path")
-            if not path or path in self._read_this_scan:
+            if not path:
                 continue
             if self.storage.root_of(path, available_folders) is None:
                 unreached = True
@@ -1310,20 +1347,144 @@ class FileIndexer:
             except Exception as e:
                 logger.exception(f"Error re-reading {path}: {e}")
                 continue
-            reparsed += 1
+            reread += 1
             for key, value in (result or {}).items():
                 if value:
                     changed_items[key].add(value)
+        refilled = await self._fill_from_paths(available_folders, stale=True)
+        changed_items["tracks"] |= refilled.tracks
+        changed_items["artists"] |= refilled.artists
 
-        if reparsed:
-            # A re-read may move a track onto a differently-named artist or
-            # album, leaving the old row with nothing in it.
+        if reread or refilled.tracks:
+            # A re-derived track may move onto a differently-named artist,
+            # leaving the old row with nothing in it.
             await self.db_manager.delete_orphaned_albums_and_artists()
         # Recording it now would close the door on the tracks whose root was
-        # not mounted; they are re-read once a scan can reach them.
-        if not unreached:
+        # not mounted; they are brought up to date once a scan can reach them.
+        if not unreached and not refilled.unreached:
             await self.db_manager.set_filename_model_identity(identity)
-        return reparsed
+        return reread + len(refilled.tracks)
+
+    def _path_fields(self, parse: Optional[PathMetadata], file_path: str) -> Dict:
+        """What a path says for each value a tag gap leaves to it, as the
+        track and album rows hold it. With no parse, the values a file read
+        without one gets: its file name for a title, and nothing else."""
+        artist = self._artist_for({}, parse)
+        return {
+            "title": self._repair_tag_text(parse.title)
+            if parse
+            else os.path.basename(file_path),
+            "artist_id": artist.id,
+            "artist_name": artist.new_row["name"],
+            "track_number": parse.track_number if parse else None,
+            "disc_number": parse.disc_number if parse else None,
+            "year": parse.year if parse else None,
+            "album": parse.album if parse else None,
+        }
+
+    async def _fill_from_paths(
+        self,
+        available_folders: List[str],
+        track_ids: Optional[Iterable[str]] = None,
+        stale: bool = False,
+    ) -> _PathFill:
+        """Fill in from their paths what the tags of tracks read since the
+        last pass left out.
+
+        Paths are parsed a batch at a time off the event loop, and a batch
+        is written as one transaction. A value is replaced only while it is
+        what the read, or the last fill, left: one a tag, the enricher or a
+        user set since stands.
+
+        @param track_ids Only these tracks.
+        @param stale Also tracks filled by any filename model but this one.
+        """
+        identity = _filename_model_identity()
+        pending = await self.db_manager.get_tracks_awaiting_path_fill(
+            identity if stale else None, track_ids
+        )
+        reachable: List[Tuple[Dict[str, Any], str]] = []
+        unreached = False
+        for row in pending:
+            root = self.storage.root_of(row["file_path"], available_folders)
+            if root is None:
+                unreached = True
+            else:
+                reachable.append((row, root))
+
+        filled = _PathFill(set(), set(), unreached)
+        for start in range(0, len(reachable), _PATHS_PER_FILL):
+            batch = reachable[start:start + _PATHS_PER_FILL]
+            parses = await asyncio.to_thread(
+                lambda: [parse_music_path(row["file_path"], root) for row, root in batch]
+            )
+            fills = [
+                (row, self._path_fields(parse, row["file_path"]))
+                for (row, _), parse in zip(batch, parses)
+            ]
+
+            async def write_batch() -> None:
+                await self._write_path_fills(fills, identity, filled)
+
+            async with shared_connection(self.config.db_path):
+                await in_one_transaction(self.config.db_path, write_batch)
+        if filled.tracks:
+            logger.info("Filled in %d track(s) from their paths", len(filled.tracks))
+        return filled
+
+    async def _write_path_fills(
+        self,
+        fills: List[Tuple[Dict[str, Any], Dict[str, Any]]],
+        identity: str,
+        filled: _PathFill,
+    ) -> None:
+        """Database calls only, inside the transaction that writes them."""
+        current = await self.db_manager.get_path_fields(row["id"] for row, _ in fills)
+        for row, said in fills:
+            track = current.get(row["id"])
+            if track is None:
+                continue
+            gaps = row["tag_gaps"]
+            left = row["path_parse"] or self._path_fields(None, row["file_path"])
+            fields = {
+                column: said[column]
+                for gap, column in _PATH_COLUMNS.items()
+                if gap in gaps
+                and track[column] == left[column]
+                and said[column] != track[column]
+            }
+            if "artist_id" in fields and await self._write_artist(
+                _ParentRow(
+                    said["artist_id"],
+                    {
+                        "id": said["artist_id"],
+                        "name": said["artist_name"],
+                        "enriched": 0,
+                        "last_updated": int(time.time()),
+                    },
+                ),
+                {},
+            ):
+                filled.artists.add(said["artist_id"])
+            for column in fields.keys() & {"title", "artist_id"}:
+                await self._record_origin(
+                    "track", row["id"], column, from_tag=False, path_source=FILENAME
+                )
+            if (
+                "year" in gaps
+                and said["year"] is not None
+                and track["album_id"] not in _PLACEHOLDER_IDS
+                and await self.db_manager.fill_album_year(track["album_id"], said["year"])
+            ):
+                await self._record_origin(
+                    "album", track["album_id"], "year",
+                    from_tag=False, path_source=FOLDER_NAME,
+                )
+            await self.db_manager.write_path_fill(
+                row["id"], fields, json.dumps({"model": identity, **said})
+            )
+            if fields:
+                filled.tracks.add(row["id"])
 
     async def _record_origin(
         self,
@@ -1369,19 +1530,24 @@ class FileIndexer:
 
         Parsed from a member file rather than per track: every file in the
         folder shares the directory the album name comes from, so the first
-        one that names an album answers for all of them.
+        one that names an album answers for all of them. A member's path the
+        current model has already been asked about is not asked again.
         """
-        for track, _ in folder_rows:
-            path = track.get("file_path")
-            if not path:
-                continue
-            parsed = parse_music_path(
-                path, self.storage.root_of(path, self.music_folders)
-            )
-            if parsed and parsed.album:
+        identity = _filename_model_identity()
+        for track, evidence in folder_rows:
+            said = json.loads(evidence.get("path_parse") or "null")
+            if said is None or said.get("model") != identity:
+                path = track.get("file_path")
+                if not path:
+                    continue
+                parsed = parse_music_path(
+                    path, self.storage.root_of(path, self.music_folders)
+                )
+                said = {"album": parsed.album, "year": parsed.year} if parsed else {}
+            if said.get("album"):
                 return {
-                    "path_album_title": parsed.album,
-                    "path_album_year": parsed.year,
+                    "path_album_title": said["album"],
+                    "path_album_year": said["year"],
                 }
         return {}
 

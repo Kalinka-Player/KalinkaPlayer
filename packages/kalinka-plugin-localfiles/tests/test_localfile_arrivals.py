@@ -379,8 +379,8 @@ async def test_a_file_that_fails_half_way_through_its_rows_leaves_none(
 async def test_rows_another_writer_adds_before_the_transaction_are_kept(
     library, monkeypatch
 ):
-    """The artist and album are looked up before the cover is stored, and
-    the enricher can add the artist meanwhile; INSERT OR REPLACE would
+    """The artist and album are looked up before the transaction begins,
+    and the enricher can add the artist meanwhile; INSERT OR REPLACE would
     wipe what it wrote."""
     fi, music, config = library
     path = _new_album_track(music)
@@ -390,15 +390,16 @@ async def test_rows_another_writer_adds_before_the_transaction_are_kept(
     async def then_another_writer(*args):
         album = await album_for(*args)
         assert album.new_row is not None
-        added.update(artist=args[3], album=album.id)
+        artist_id = args[-1]
+        added.update(artist=artist_id, album=album.id)
         with closing(sqlite3.connect(config.db_path)) as conn:
             conn.execute(
                 "INSERT INTO artists (id, name, mbid) VALUES (?, 'Artist', 'mb-1')",
-                (args[3],),
+                (artist_id,),
             )
             conn.execute(
                 "INSERT INTO albums (id, title, artist_id) VALUES (?, 'Kept', ?)",
-                (album.id, args[3]),
+                (album.id, artist_id),
             )
             conn.commit()
         return album
