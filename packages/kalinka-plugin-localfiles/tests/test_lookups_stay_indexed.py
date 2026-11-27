@@ -77,3 +77,29 @@ async def test_refreshing_album_stats_stays_fast_in_a_large_library(db):
     elapsed = time.monotonic() - start
     # ~0.05s indexed; seconds when each refresh reads every track row.
     assert elapsed < 0.5, f"{LOOKUPS} refreshes took {elapsed:.2f}s"
+
+
+@pytest.mark.asyncio
+async def test_finding_unhashed_pictures_stays_fast_in_a_large_library(db):
+    """Asked after every scan and every batch of watched changes, when
+    nearly every picture is long hashed."""
+    pending = 10
+    async with aiosqlite.connect(db.db_path) as conn:
+        await conn.executemany(
+            "INSERT INTO track_evidence (track_id, art_digest, art_phash) "
+            "VALUES (?, ?, ?)",
+            (
+                (f"t{i}", f"d{i // TRACKS_PER_ALBUM}",
+                 None if i < pending else f"{i:016x}")
+                for i in range(TRACKS)
+            ),
+        )
+        await conn.commit()
+    start = time.monotonic()
+    async with shared_connection(db.db_path):
+        for _ in range(LOOKUPS):
+            found = await db.get_unhashed_covers()
+            assert len(found) == pending
+    elapsed = time.monotonic() - start
+    # ~0.1s indexed; seconds when each pass reads every picture's row.
+    assert elapsed < 0.5, f"{LOOKUPS} passes took {elapsed:.2f}s"

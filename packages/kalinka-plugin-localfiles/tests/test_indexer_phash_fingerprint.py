@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """
-Tests for Phase-0 0d: persist an embedded-art perceptual hash at index time
-and a computed chromaprint when AcoustID runs. Both land in track_evidence
-without disturbing the other evidence columns.
+Tests for Phase-0 0d: persist an embedded-art perceptual hash and a computed
+chromaprint when AcoustID runs. Both land in track_evidence without
+disturbing the other evidence columns.
+
+Reading a file decodes no picture: it is named by its bytes, and the cover
+pass decodes each picture once, however many tracks carry it.
 """
 
 import io
+import os
 
 import aiosqlite
 import numpy as np
@@ -20,7 +24,7 @@ from kalinka_plugin_localfiles.db_schema import init_db
 from kalinka_plugin_localfiles.enricher.enricher_db import AsyncEnricherDb
 from kalinka_plugin_localfiles.indexer.indexer import FileIndexer
 from kalinka_plugin_localfiles.indexer.indexer_db import AsyncIndexerDb
-from kalinka_plugin_localfiles.utils.artwork_store import dhash_bytes
+from kalinka_plugin_localfiles.utils.artwork_store import dhash_bytes, picture_digest
 
 
 @pytest_asyncio.fixture
@@ -76,16 +80,136 @@ def test_art_phash_is_16_hex_and_stable():
     assert dhash_bytes(b"not an image") is None
 
 
+def _decodes(fi, monkeypatch):
+    """The files the cover pass opens to decode a picture."""
+    opened = []
+    real = fi._embedded_cover
+
+    def counted(storage, path):
+        opened.append(path)
+        return real(storage, path)
+
+    monkeypatch.setattr(fi, "_embedded_cover", counted)
+    return opened
+
+
+def _touch(path):
+    st = os.stat(path)
+    os.utime(path, (st.st_atime, st.st_mtime + 10))
+
+
 @pytest.mark.asyncio
-async def test_indexing_stores_art_phash(indexer):
+async def test_indexing_names_the_picture_and_the_cover_pass_hashes_it(indexer):
     fi, music_dir, config = indexer
     path = music_dir / "01 - track.flac"
-    _write_flac(path, {"title": "T", "artist": "A", "album": "X"},
-                cover=_cover_png((10, 200, 90)))
+    cover = _cover_png((10, 200, 90))
+    _write_flac(path, {"title": "T", "artist": "A", "album": "X"}, cover=cover)
     changes = await fi.process_file(str(path))
     ev = await _evidence(config, changes["tracks"])
-    assert ev["art_phash"] is not None and len(ev["art_phash"]) == 16
+    assert ev["art_digest"] == picture_digest(cover)
+    assert ev["art_phash"] is None
     assert ev["art_type"] == 3
+
+    assert await fi._hash_new_covers([str(music_dir)]) == 1
+    ev = await _evidence(config, changes["tracks"])
+    assert ev["art_phash"] == dhash_bytes(cover)
+
+
+@pytest.mark.asyncio
+async def test_a_picture_many_tracks_carry_is_decoded_once(indexer, monkeypatch):
+    fi, music_dir, config = indexer
+    cover = _cover_png((30, 60, 90))
+    ids = []
+    for n in (1, 2, 3):
+        path = music_dir / f"0{n}.flac"
+        _write_flac(path, {"title": f"T{n}", "artist": "A", "album": "X"}, cover=cover)
+        ids.append((await fi.process_file(str(path)))["tracks"])
+    opened = _decodes(fi, monkeypatch)
+
+    assert await fi._hash_new_covers([str(music_dir)]) == 1
+    assert opened == [str(music_dir / "01.flac")]
+    for track_id in ids:
+        assert (await _evidence(config, track_id))["art_phash"] == dhash_bytes(cover)
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_picture_keeps_its_hash_when_the_file_is_read_again(
+    indexer, monkeypatch
+):
+    fi, music_dir, config = indexer
+    path = music_dir / "01.flac"
+    cover = _cover_png((90, 60, 30))
+    _write_flac(path, {"title": "T", "artist": "A", "album": "X"}, cover=cover)
+    track_id = (await fi.process_file(str(path)))["tracks"]
+    await fi._hash_new_covers([str(music_dir)])
+
+    audio = FLAC(str(path))
+    audio["title"] = "Retitled"
+    audio.save()
+    _touch(path)
+    await fi.process_file(str(path))
+    opened = _decodes(fi, monkeypatch)
+
+    assert await fi._hash_new_covers([str(music_dir)]) == 0
+    assert opened == []
+    assert (await _evidence(config, track_id))["art_phash"] == dhash_bytes(cover)
+
+
+@pytest.mark.asyncio
+async def test_a_picture_that_will_not_decode_leaves_no_usable_cover(
+    indexer, monkeypatch
+):
+    """As reading the file recorded before pictures were hashed apart, and
+    without trying the same bytes again on every pass."""
+    fi, music_dir, config = indexer
+    path = music_dir / "01.flac"
+    _write_flac(path, {"title": "T", "artist": "A", "album": "X"}, cover=b"not an image")
+    track_id = (await fi.process_file(str(path)))["tracks"]
+
+    await fi._hash_new_covers([str(music_dir)])
+    ev = await _evidence(config, track_id)
+    assert (ev["art_digest"], ev["art_phash"], ev["art_type"]) == (None, None, None)
+
+    opened = _decodes(fi, monkeypatch)
+    await fi._hash_new_covers([str(music_dir)])
+    assert opened == []
+
+
+@pytest.mark.asyncio
+async def test_a_picture_no_file_could_be_read_for_waits_for_the_next_pass(
+    indexer, monkeypatch
+):
+    fi, music_dir, config = indexer
+    path = music_dir / "01.flac"
+    cover = _cover_png((5, 5, 250))
+    _write_flac(path, {"title": "T", "artist": "A", "album": "X"}, cover=cover)
+    track_id = (await fi.process_file(str(path)))["tracks"]
+
+    def unreachable(storage, path):
+        raise OSError("host is down")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(fi, "_embedded_cover", unreachable)
+        await fi._hash_new_covers([str(music_dir)])
+    ev = await _evidence(config, track_id)
+    assert (ev["art_digest"], ev["art_phash"]) == (picture_digest(cover), None)
+
+    await fi._hash_new_covers([str(music_dir)])
+    assert (await _evidence(config, track_id))["art_phash"] == dhash_bytes(cover)
+
+
+@pytest.mark.asyncio
+async def test_a_file_under_an_unavailable_root_is_not_opened(indexer, monkeypatch):
+    fi, music_dir, config = indexer
+    path = music_dir / "01.flac"
+    _write_flac(path, {"title": "T", "artist": "A", "album": "X"},
+                cover=_cover_png((1, 2, 3)))
+    track_id = (await fi.process_file(str(path)))["tracks"]
+    opened = _decodes(fi, monkeypatch)
+
+    assert await fi._hash_new_covers([]) == 0
+    assert opened == []
+    assert (await _evidence(config, track_id))["art_phash"] is None
 
 
 @pytest.mark.asyncio
@@ -99,6 +223,7 @@ async def test_retag_without_art_clears_phash(indexer):
                 cover=_cover_png((200, 10, 10)))
     changes = await fi.process_file(str(path))
     track_id = changes["tracks"]
+    await fi._hash_new_covers([str(music_dir)])
     phash = (await _evidence(config, track_id))["art_phash"]
     assert phash is not None
 
@@ -107,15 +232,11 @@ async def test_retag_without_art_clears_phash(indexer):
     audio.clear_pictures()
     audio["album"] = "Y"
     audio.save()
-    import os
-
-    st = os.stat(path)
-    os.utime(path, (st.st_atime, st.st_mtime + 10))
+    _touch(path)
     await fi.process_file(str(path))
 
     ev = await _evidence(config, track_id)
-    assert ev["art_phash"] is None
-    assert ev["art_type"] is None
+    assert (ev["art_digest"], ev["art_phash"], ev["art_type"]) == (None, None, None)
 
 
 @pytest.mark.asyncio

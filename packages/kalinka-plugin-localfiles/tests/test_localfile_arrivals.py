@@ -315,11 +315,10 @@ async def test_a_new_file_is_written_in_one_commit(
 
 
 @pytest.mark.asyncio
-async def test_a_new_file_is_read_and_its_cover_stored_before_its_rows_are_written(
-    library, monkeypatch
-):
+async def test_a_new_file_is_read_before_its_rows_are_written(library, monkeypatch):
     """The transaction keeps every other writer of the library waiting, so
-    no slow share or large cover may keep it open."""
+    no slow share may keep it open. Its cover is not decoded here at all:
+    the cover pass does that once per picture."""
     fi, music, config = library
     path = _new_album_track(music)
     events = []
@@ -338,13 +337,13 @@ async def test_a_new_file_is_read_and_its_cover_stored_before_its_rows_are_writt
     for name in _STORAGE_ACCESS:
         monkeypatch.setattr(storage, name, recorded(name, getattr(storage, name)))
     monkeypatch.setattr(fi, "_extract_metadata", recorded("tags", fi._extract_metadata))
-    monkeypatch.setattr(fi, "_save_images", recorded("cover", fi._save_images))
 
     await fi.process_file(path)
 
     begin, commit = events.index("BEGIN IMMEDIATE"), events.index("COMMIT")
-    assert {"stat", "open", "tags", "cover"} <= set(events[:begin])
-    assert not {*_STORAGE_ACCESS, "tags", "cover"} & set(events[begin:commit])
+    assert {"stat", "open", "tags"} <= set(events[:begin])
+    assert not {*_STORAGE_ACCESS, "tags"} & set(events[begin:commit])
+    assert not list(fi.artwork_path.glob("*/*.jpg"))
 
 
 @pytest.mark.asyncio

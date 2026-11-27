@@ -112,14 +112,6 @@ def _origin(config, album_id):
     return json.loads(row[0]) if row else None
 
 
-def _forget_first_covers(config):
-    """As if the album rows were minted by clustering, coverless."""
-    with closing(sqlite3.connect(config.db_path)) as conn:
-        conn.execute("UPDATE albums SET image_url = NULL")
-        conn.execute("DELETE FROM resolved_origin WHERE field = 'image_url'")
-        conn.commit()
-
-
 class _Opens:
     """Counts the files the storage opens."""
 
@@ -273,7 +265,6 @@ class TestPrecedence:
         (album,) = await _index(
             fi, _flac(folder / "01.flac", "Murder Ballads", 1, patterned_png(8), OTHER)
         )
-        _forget_first_covers(config)
 
         await fi.resolve_artwork([str(music_dir)])
 
@@ -628,9 +619,10 @@ class TestCost:
         assert opens.paths == []
 
     @pytest.mark.asyncio
-    async def test_the_first_file_cover_is_kept_unopened_when_the_tracks_agree(
+    async def test_a_picture_the_tracks_share_is_read_from_one_of_them(
         self, indexer, monkeypatch
     ):
+        """Once to hash it, once to store it: indexing decoded nothing."""
         fi, db, music_dir, config = indexer
         folder = music_dir / "Murder Ballads"
         await _index(
@@ -640,8 +632,10 @@ class TestCost:
         )
         opens = _Opens(monkeypatch)
 
-        assert await fi.resolve_artwork([str(music_dir)]) == 0
-        assert not [path for path in opens.paths if path.endswith(".flac")]
+        assert await fi.resolve_artwork([str(music_dir)]) == 1
+        assert [path for path in opens.paths if path.endswith(".flac")] == [
+            str(folder / "01.flac")
+        ] * 2
 
     @pytest.mark.asyncio
     async def test_a_cover_from_before_decisions_were_kept_is_adopted(
@@ -652,6 +646,7 @@ class TestCost:
         (album,) = await _index(
             fi, _flac(folder / "01.flac", "Murder Ballads", cover=patterned_png(4))
         )
+        await fi.resolve_artwork([str(music_dir)])
         with closing(sqlite3.connect(config.db_path)) as conn:
             conn.execute("DELETE FROM resolved_origin WHERE field = 'image_url'")
             conn.commit()
@@ -673,7 +668,6 @@ class TestCost:
             first,
             _flac(folder / "02.flac", "Murder Ballads", 2, cover=patterned_png(4)),
         )
-        _forget_first_covers(config)
         real = fi.artwork_resolver.read_cover
         monkeypatch.setattr(
             fi.artwork_resolver,
@@ -693,7 +687,6 @@ class TestCost:
         (album,) = await _index(
             fi, _flac(folder / "01.flac", "Murder Ballads", cover=patterned_png(4))
         )
-        _forget_first_covers(config)
 
         def unreachable(storage, path):
             raise OSError("host is down")
@@ -742,7 +735,6 @@ class TestWhenThingsGoWrong:
             first,
             _flac(folder / "02.flac", "Murder Ballads", 2, cover=patterned_png(4)),
         )
-        _forget_first_covers(config)
         real = fi.artwork_resolver.read_cover
 
         def read(storage, path):

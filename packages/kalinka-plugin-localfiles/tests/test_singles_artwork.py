@@ -348,7 +348,7 @@ async def test_covers_picked_by_older_readers_are_read_again_once(indexer):
     with closing(sqlite3.connect(config.db_path)) as conn:
         conn.execute(
             "UPDATE track_evidence SET art_phash = ?, art_type = NULL, "
-            "updated_at = 0",
+            "art_digest = NULL, updated_at = 0",
             (dhash_bytes(back),),
         )
         conn.commit()
@@ -358,6 +358,7 @@ async def test_covers_picked_by_older_readers_are_read_again_once(indexer):
     assert await fi._reread_covers_of_older_readers([str(music_dir)]) == 1
     assert await db.get_indexer_state("cover_readers") == "1:done"
     assert await fi._reread_covers_of_older_readers([str(music_dir)]) == 0
+    await fi._hash_new_covers([str(music_dir)])
 
     with closing(sqlite3.connect(config.db_path)) as conn:
         row = conn.execute(
@@ -381,6 +382,7 @@ async def test_a_flac_picture_records_its_type_with_its_hash(indexer):
     audio.save()
 
     await fi.process_file(str(path))
+    await fi._hash_new_covers([str(music_dir)])
 
     (_, evidence), = await db.get_tracks_with_evidence()
     with closing(sqlite3.connect(config.db_path)) as conn:

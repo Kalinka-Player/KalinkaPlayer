@@ -171,6 +171,7 @@ async def init_db(db_path: str) -> None:
                 stream_info    TEXT,
                 art_phash      TEXT,
                 art_type       INTEGER,
+                art_digest     TEXT,
                 cue_sheet      TEXT,
                 cue_tracks     TEXT,
                 fingerprint    TEXT,
@@ -655,6 +656,18 @@ async def init_db(db_path: str) -> None:
         if "art_type" not in ev_cols:
             await cursor.execute("ALTER TABLE track_evidence ADD COLUMN art_type INTEGER")
             logger.info("Added track_evidence.art_type column")
+        # NULL on rows read before pictures were hashed apart from the scan.
+        if "art_digest" not in ev_cols:
+            await cursor.execute("ALTER TABLE track_evidence ADD COLUMN art_digest TEXT")
+            logger.info("Added track_evidence.art_digest column")
+        await cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_track_evidence_art_digest "
+            "ON track_evidence (art_digest)"
+        )
+        await cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_track_evidence_unhashed_art "
+            "ON track_evidence (art_digest) WHERE art_phash IS NULL"
+        )
 
         # Backfill file identity from existing tracks (path-hash id becomes
         # file_id; last_updated is the best first_indexed for legacy rows).

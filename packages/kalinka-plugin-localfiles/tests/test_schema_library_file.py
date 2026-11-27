@@ -30,6 +30,7 @@ TRACK_EVIDENCE_COLS = {
     "stream_info",
     "art_phash",
     "art_type",
+    "art_digest",
     "cue_sheet",
     "cue_tracks",
     "fingerprint",
