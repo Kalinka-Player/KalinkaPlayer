@@ -620,12 +620,15 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
         *,
         changed: int = 0,
         last_scan_at: Optional[float] = None,
+        organizing: Tuple[int, int] = (0, 0),
     ) -> None:
         """Publish scan progress for get_indexer_status().
 
         ``total`` comes from the listing walk, ``processed`` is the number
-        of files handled so far. ``last_scan_at`` survives failed or aborted
-        checks; the live worker flags determine availability and activity.
+        of files handled so far. ``organizing`` is the work left once every
+        file is read, ``(total, done)``. ``last_scan_at`` survives failed or
+        aborted checks; the live worker flags determine availability and
+        activity.
         """
         value = json.dumps(
             {
@@ -633,6 +636,7 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
                 "processed": processed,
                 "active": active,
                 "changed": changed,
+                "organizing": {"total": organizing[0], "done": organizing[1]},
                 "last_scan_at": last_scan_at,
                 "updated_at": int(time.time()),
             }

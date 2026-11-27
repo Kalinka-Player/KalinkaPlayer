@@ -350,6 +350,9 @@ class FileIndexer:
         self._scan_total = 0
         self._scan_processed = 0
         self._scan_changed = 0
+        # What a full scan has left to do once every file is read, and has
+        # done of it: paths to fill, pictures to hash, grouping and covers.
+        self._organizing = [0, 0]
         self._last_scan_at: Optional[float] = None
         self._scan_progress_written_at = 0.0
 
@@ -379,6 +382,7 @@ class FileIndexer:
             previous = await self.db_manager.get_scan_progress()
             self._last_scan_at = (previous or {}).get("last_scan_at")
             self._scan_total = self._scan_processed = self._scan_changed = 0
+            self._organizing = [0, 0]
             self._scan_active = self._batch_fills_paths = True
             await self._publish_scan_progress(force=True)
             try:
@@ -386,6 +390,7 @@ class FileIndexer:
                 self._last_scan_at = time.time()
             finally:
                 self._scan_active = self._batch_fills_paths = False
+                self._organizing = [0, 0]
                 await self._publish_scan_progress(force=True)
 
     async def _run_scan(self):
@@ -453,6 +458,9 @@ class FileIndexer:
         for folder in available_folders:
             logger.debug(f"Scanning folder: {folder}")
             await self._index_files(files_by_folder[folder], changed_items)
+        if changed_items["tracks"]:
+            # Embedding the audio needs nothing the rest of the scan adds.
+            nudge(_embedder_nudge_queue)
 
         # Delete stale entries after scanning but before enrichment
         cleanup_results = await self.cleanup_stale_tracks(
@@ -470,22 +478,24 @@ class FileIndexer:
                 "Removed stale tracks from database, proceeding with enrichment for valid tracks only"
             )
 
+        await self._begin_organizing()
+        await self._fill_from_paths(available_folders)
         reparsed = await self._reparse_paths_on_model_change(
             available_folders, changed_items
         )
         if reparsed:
             logger.info(
-                "Filename model changed; re-read the path for %d track(s) "
-                "nothing else had named",
+                "Filename model changed; re-derived what the path says for "
+                "%d track(s) nothing else had named",
                 reparsed,
             )
-
-        await self._fill_from_paths(available_folders)
         await self._hash_new_covers(available_folders)
         await self._group_albums()
+        await self._organized(1)
 
         await self.resolve_artwork(available_folders, listings=listings)
         await self._sweep_artwork()
+        await self._organized(1)
 
         if any(changed_items.values()):
             logger.info(
@@ -866,6 +876,23 @@ class FileIndexer:
             ]
         return found
 
+    async def _begin_organizing(self) -> None:
+        """Count what a full scan has left once every file is read."""
+        paths = len(await self.db_manager.get_tracks_awaiting_path_fill())
+        pictures = {
+            digest for digest, _, _ in await self.db_manager.get_unhashed_covers()
+        }
+        self._organizing = [paths + len(pictures) + 2, 0]
+        await self._publish_scan_progress(force=True)
+
+    async def _organized(self, units: int) -> None:
+        """Count ``units`` of that as done, in a full scan only."""
+        if self._organizing[0]:
+            self._organizing[1] = min(
+                self._organizing[1] + units, self._organizing[0]
+            )
+            await self._publish_scan_progress()
+
     async def _publish_scan_progress(self, force: bool = False):
         """Write scan progress to the database, throttled to one write per
         couple of seconds unless forced (scan start/end)."""
@@ -880,6 +907,7 @@ class FileIndexer:
                 self._scan_active,
                 changed=self._scan_changed,
                 last_scan_at=self._last_scan_at,
+                organizing=tuple(self._organizing),
             )
         except Exception as e:
             logger.debug(f"Failed to publish scan progress: {e}")
@@ -1428,6 +1456,7 @@ class FileIndexer:
 
             async with shared_connection(self.config.db_path):
                 await in_one_transaction(self.config.db_path, write_batch)
+            await self._organized(len(batch))
         if filled.tracks:
             logger.info("Filled in %d track(s) from their paths", len(filled.tracks))
         return filled
@@ -1961,6 +1990,7 @@ class FileIndexer:
                 read, phash = await asyncio.to_thread(self._hash_cover, digest, paths)
             if read:
                 hashes[digest] = phash
+            await self._organized(1)
 
         await asyncio.gather(*(decode(d, paths) for d, paths in carriers.items()))
         await self.db_manager.set_cover_hashes(hashes)
