@@ -30,6 +30,22 @@ def _has_local_artist(raw_tags, cue_tracks) -> Optional[bool]:
         return None
 
 
+#: The MusicBrainz id the tracks carrying one agree on: the most common,
+#: when at least two in three of them carry it. A library tagged in parts,
+#: or by two taggers that disagree, names no one.
+_TAG_CONSENSUS = """(
+    SELECT {value} FROM tracks t JOIN track_evidence e ON e.track_id = t.id
+    WHERE {carriers}
+    GROUP BY 1
+    HAVING COUNT(*) * 3 >= 2 * (
+        SELECT COUNT(*) FROM tracks t JOIN track_evidence e ON e.track_id = t.id
+        WHERE {carriers}
+    )
+    ORDER BY COUNT(*) DESC
+    LIMIT 1
+)"""
+
+
 @retry_db_locked
 class AsyncEnricherDb(ProvenanceDb, AlbumStatsDb):
     """
@@ -480,15 +496,22 @@ class AsyncEnricherDb(ProvenanceDb, AlbumStatsDb):
             return out
 
     async def get_non_enriched_artists(self, limit: int = 50) -> List[Dict]:
-        """Get artists that haven't been enriched yet"""
+        """Artists that haven't been enriched yet, each with the
+        ``tag_artist_id`` its tracks' own tags agree on, if any (see
+        :data:`_TAG_CONSENSUS`)."""
         async with self._open() as conn:
             conn.row_factory = aiosqlite.Row
             cursor = await conn.cursor()
             await cursor.execute(
-                """
-                SELECT * FROM artists
-                WHERE enriched = 0
-                  AND id != 'unknown_artist'
+                f"""
+                SELECT ar.*, {_TAG_CONSENSUS.format(
+                    value="json_extract(e.mb_artist_ids, '$[0]')",
+                    carriers="t.artist_id = ar.id "
+                    "AND json_array_length(e.mb_artist_ids) = 1",
+                )} AS tag_artist_id
+                FROM artists ar
+                WHERE ar.enriched = 0
+                  AND ar.id != 'unknown_artist'
                 LIMIT ?
             """,
                 (limit,),
@@ -502,8 +525,11 @@ class AsyncEnricherDb(ProvenanceDb, AlbumStatsDb):
             conn.row_factory = aiosqlite.Row
             cursor = await conn.cursor()
             await cursor.execute(
-                """
-                SELECT a.*, ar.name as artist_name
+                f"""
+                SELECT a.*, ar.name as artist_name, {_TAG_CONSENSUS.format(
+                    value="e.mb_release_id",
+                    carriers="t.album_id = a.id AND e.mb_release_id IS NOT NULL",
+                )} AS tag_release_id
                 FROM albums a
                 JOIN artists ar ON a.artist_id = ar.id
                 WHERE a.enriched = 0 AND a.id != 'unknown_album'
@@ -521,10 +547,12 @@ class AsyncEnricherDb(ProvenanceDb, AlbumStatsDb):
             cursor = await conn.cursor()
             await cursor.execute(
                 """
-                SELECT t.*, a.title as album_title, ar.name as artist_name
+                SELECT t.*, a.title as album_title, ar.name as artist_name,
+                       e.mb_recording_id as tag_recording_id
                 FROM tracks t
                 LEFT JOIN albums a ON t.album_id = a.id
                 LEFT JOIN artists ar ON t.artist_id = ar.id
+                LEFT JOIN track_evidence e ON e.track_id = t.id
                 WHERE t.enriched = 0
                 LIMIT ?
             """,

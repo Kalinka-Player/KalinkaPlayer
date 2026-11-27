@@ -24,6 +24,7 @@ from kalinka_plugin_localfiles.enricher.match_utils import (
 )
 from kalinka_plugin_localfiles.enricher.acoustid_plugin import AcoustIdPlugin
 from kalinka_plugin_localfiles.enricher.musicbrainz_plugin import MusicBrainzPlugin
+from mb_stub import async_returning as _async_returning, make_mb_plugin as _make_mb_plugin
 
 
 class TestDurationBonus:
@@ -67,26 +68,6 @@ class TestParseMbLength:
 
     def test_garbage(self):
         assert parse_mb_length_seconds("abc") is None
-
-
-def _make_mb_plugin():
-    """Build a MusicBrainzPlugin without touching network/config."""
-    config = MagicMock()
-    config.enricher.plugins.musicbrainz.artist_threshold = 70
-    config.enricher.plugins.musicbrainz.album_threshold = 70
-    config.enricher.plugins.musicbrainz.track_threshold = 70
-    config.enricher.plugins.musicbrainz.string_similarity = 0.6
-    config.enricher.plugins.musicbrainz.debug_matching = False
-    config.enricher.plugins.user_agent = "test/1.0 (test@example.com)"
-    config.legacy_tag_encoding = ""
-    plugin = MusicBrainzPlugin(config, db_manager=MagicMock())
-    # Phase 3 stage-B reads the local tracklist and records candidates; default
-    # to "no local tracks", so alignment contributes a 0 bonus and these tests
-    # keep exercising the pre-alignment scoring in isolation.
-    plugin.db_manager.get_album_tracks_for_alignment = _async_returning([])
-    plugin.db_manager.save_release_candidates = _async_returning(None)
-    plugin.db_manager.get_accepted_release_candidate = _async_returning(None)
-    return plugin
 
 
 class TestMusicBrainzFindBestMatch:
@@ -1198,18 +1179,6 @@ def _two_disc_release() -> dict:
         "title": "The Wall",
         "medium-list": [medium(1, titles_d1), medium(2, titles_d2)],
     }
-
-
-def _async_returning(value):
-    """Build an ``AsyncMock``-style coroutine that returns ``value``,
-    so we can wire a fake db_manager method onto a MagicMock-backed
-    plugin instance. ``MagicMock`` doesn't natively know how to be
-    awaited."""
-
-    async def _coro(*_a, **_kw):
-        return value
-
-    return _coro
 
 
 class TestFlattenMbTracklist:
