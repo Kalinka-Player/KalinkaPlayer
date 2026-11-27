@@ -92,6 +92,7 @@ from .id_generator import (
 from .artwork_resolver import ArtworkResolver, Listings
 from .indexer_db import AsyncIndexerDb
 from .source_retries import SourceRetries
+from .tag_ids import TAG_IDS_VERSION, tag_ids_from_raw
 from .write_pacer import WritePacer
 
 
@@ -227,6 +228,8 @@ _SHARED_ENTITIES = ("artist", "album")
 _PLACEHOLDER_IDS = ("unknown_artist", "unknown_album")
 # Paths parsed per trip off the event loop, and tracks written per transaction.
 _PATHS_PER_FILL = 64
+# Stored tags read per transaction when a library's MusicBrainz ids are kept.
+_TAGS_PER_BACKFILL = 500
 
 
 #: The track columns a path can supply, by the tag gap each one fills.
@@ -482,6 +485,7 @@ class FileIndexer:
 
         await self._begin_organizing()
         await self._fill_from_paths(available_folders)
+        await self._backfill_tag_ids()
         reparsed = await self._reparse_paths_on_model_change(
             available_folders, changed_items
         )
@@ -1268,6 +1272,7 @@ class FileIndexer:
             "art_digest": art_digest,
             "art_type": metadata.get("album_art_type") if art_digest else None,
             "tag_gaps": gaps,
+            "tag_ids": tag_ids_from_raw(metadata.get("raw_tags")),
             "cue_sheet": metadata.get("cue_sheet"),
             "cue_tracks": metadata.get("cue_tracks"),
         }
@@ -1464,6 +1469,26 @@ class FileIndexer:
         if not unreached and not refilled.unreached:
             await self.db_manager.set_filename_model_identity(identity)
         return reread + len(refilled.tracks)
+
+    async def _backfill_tag_ids(self) -> int:
+        """Keep the MusicBrainz ids the tags of tracks indexed before they
+        were kept carry, once for a library, from the tags as stored; say
+        how many tracks were read."""
+        if await self.db_manager.get_indexer_state("tag_ids") == str(TAG_IDS_VERSION):
+            return 0
+        after, read = "", 0
+        while page := await self.db_manager.get_evidence_tags(after, _TAGS_PER_BACKFILL):
+            ids = await asyncio.to_thread(
+                lambda: [
+                    (track_id, tag_ids_from_raw(json.loads(raw) if raw else None))
+                    for track_id, raw in page
+                ]
+            )
+            await self.db_manager.set_tag_ids(ids)
+            read += len(page)
+            after = page[-1][0]
+        await self.db_manager.set_indexer_state("tag_ids", str(TAG_IDS_VERSION))
+        return read
 
     def _path_fields(self, parse: Optional[PathMetadata], file_path: str) -> Dict:
         """What a path says for each value a tag gap leaves to it, as the
