@@ -835,21 +835,21 @@ class TestReadingThroughOutages:
         indexer, vault, _ = library
         data = _flac(tmp_path, {"title": "T"})
         paths = [vault.add(f"{ROOT}/{n:02d}.flac", data) for n in range(6)]
-        process = indexer.process_file
+        read = indexer._read_file
         processed = []
 
         async def then_switch_off(path, force=False, listed=None):
             processed.append(path)
             if len(processed) == 2:
                 vault.available = False
-            return await process(path, force=force, listed=listed)
+            return await read(path, force=force, listed=listed)
 
-        indexer.process_file = then_switch_off
+        indexer._read_file = then_switch_off
         await indexer.run_scan()
 
         assert len(processed) == 2
         vault.available = True
-        indexer.process_file = process
+        indexer._read_file = read
         await indexer.run_scan()
         assert len(await indexer.db_manager.get_all_tracks()) == len(paths)
 

@@ -196,14 +196,14 @@ async def test_a_first_scan_reads_each_file_once(tmp_path):
     )
     await init_db(config.db_path)
     fi = FileIndexer(config, AsyncIndexerDb(config))
-    real = fi.process_file
+    real = fi._extract_metadata
     reads = []
 
-    async def spy(path, force=False, **kwargs):
+    def spy(storage, path):
         reads.append(path)
-        return await real(path, force=force, **kwargs)
+        return real(storage, path)
 
-    fi.process_file = spy
+    fi._extract_metadata = spy
     await fi.run_scan()
     assert reads == [str(guessed)]
     assert await fi.db_manager.get_filename_model_identity() is not None
