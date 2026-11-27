@@ -109,6 +109,33 @@ async def test_the_identity_is_recorded_even_with_nothing_to_re_read(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_first_scan_reads_each_file_once(tmp_path):
+    """The scan parsed every file it read with the model it then records,
+    so the pass has nothing left to re-read."""
+    music_dir = tmp_path / "music"
+    guessed = _write(music_dir / GUESSED)
+    config = LocalFilesConfig(
+        music_folders=[str(music_dir)],
+        db_path=str(tmp_path / "localfiles.db"),
+        artwork_path=str(tmp_path / "artwork"),
+        quiescence_seconds=0,
+    )
+    await init_db(config.db_path)
+    fi = FileIndexer(config, AsyncIndexerDb(config))
+    real = fi.process_file
+    reads = []
+
+    async def spy(path, force=False, **kwargs):
+        reads.append(path)
+        return await real(path, force=force, **kwargs)
+
+    fi.process_file = spy
+    await fi.run_scan()
+    assert reads == [str(guessed)]
+    assert await fi.db_manager.get_filename_model_identity() is not None
+
+
+@pytest.mark.asyncio
 async def test_a_file_under_an_unavailable_root_is_skipped(indexed):
     """A dead mount must not be walked, and must not be treated as an empty
     library either — the row keeps its old value and is retried later."""

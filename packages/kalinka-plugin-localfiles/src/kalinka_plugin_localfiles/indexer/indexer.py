@@ -308,6 +308,8 @@ class FileIndexer:
         self._source_retries = SourceRetries()
         # Listed by a walk but not there when processed, e.g. a dangling link.
         self._vanished: Set[str] = set()
+        # Read by this full scan, so already parsed with the current filename model.
+        self._read_this_scan: Set[str] = set()
         # Scan progress (full scans only): total from the pre-count walk,
         # processed incremented per file. Published to the indexer_state
         # table in batches so /indexer/status can show an "indexing" stage.
@@ -417,6 +419,7 @@ class FileIndexer:
             logger.info("Re-read the embedded cover of %d file(s)", reread)
 
         self._vanished.clear()
+        self._read_this_scan.clear()
         for folder in available_folders:
             logger.debug(f"Scanning folder: {folder}")
             await self._index_files(files_by_folder[folder], changed_items)
@@ -1158,6 +1161,8 @@ class FileIndexer:
 
         async with shared_connection(self.config.db_path):
             changes = await in_one_transaction(self.config.db_path, write_rows)
+        if self._scan_active:
+            self._read_this_scan.add(file_path)
         logger.debug(f"Processed file: {file_path}")
         return changes
 
@@ -1313,7 +1318,7 @@ class FileIndexer:
         unreached = False
         for track in tracks:
             path = track.get("file_path")
-            if not path:
+            if not path or path in self._read_this_scan:
                 continue
             if self.storage.root_of(path, available_folders) is None:
                 unreached = True
