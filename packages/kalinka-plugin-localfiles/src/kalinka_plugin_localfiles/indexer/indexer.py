@@ -92,6 +92,7 @@ from .id_generator import (
 from .artwork_resolver import ArtworkResolver, Listings
 from .indexer_db import AsyncIndexerDb
 from .source_retries import SourceRetries
+from .startup_walk import StartupWalk
 from .tag_ids import TAG_IDS_VERSION, tag_ids_from_raw
 from .write_pacer import WritePacer
 
@@ -200,6 +201,8 @@ _shutdown_event = asyncio.Event()
 # process). Set by librarian.async_main; None only in unit tests that
 # exercise FileIndexer without a running enricher.
 _enricher_queue: Optional[asyncio.Queue] = None
+# Set while folders are watched: the first scan then waits for the watches.
+_startup_walk: Optional[StartupWalk] = None
 _embedder_nudge_queue: Optional[multiprocessing.Queue] = None
 
 
@@ -433,6 +436,8 @@ class FileIndexer:
         # is a round trip on a share, and the count is what the per-file loop
         # below reports progress against.
         listings: Dict[str, List[DirEntry]] = {}
+        if _startup_walk is not None:
+            _startup_walk.walk_begins(available_folders)
         files_by_folder = await self._audio_files_by_folder(
             available_folders, listings
         )
@@ -2768,6 +2773,8 @@ async def _indexer_worker(
         indexer_instance = FileIndexer(config, db_manager)
         if scan_control:
             scan_control.available.set()
+        if _startup_walk is not None:
+            await _startup_walk.until_armed()
         await scan()
         last_run = time.monotonic()
         interval = config.scan_interval_minutes * 60 or math.inf
@@ -2906,6 +2913,8 @@ async def _watch_roots(
     next_rearm_check = 0.0
     queued = None
     reconcile: Set[str] = set()
+    # Armed before the first scan's walk began, which then covers them.
+    armed_first: Set[str] = set()
 
     try:
         # Probed together: an unreachable root costs the probe timeout, and
@@ -2932,9 +2941,15 @@ async def _watch_roots(
                     f"Music folder cannot be watched for changes, leaving it "
                     f"to rescans: {root}"
                 )
-            else:
-                # Arm before scanning to cover the initial scan/watch race.
+            elif _startup_walk is None or _startup_walk.walk_has_begun:
+                # Armed after the first scan began walking: walk it again
+                # for what changed in between.
                 reconcile.add(root)
+            else:
+                armed_first.add(root)
+        if _startup_walk is not None:
+            _startup_walk.armed()
+            reconcile |= armed_first - await _startup_walk.walks(armed_first)
 
         logger.info(
             f"Watching {len(roots) - len(lost_roots)} of {len(roots)} "
@@ -3047,6 +3062,8 @@ async def _file_watcher_worker(config: LocalFilesConfig):
                 continue
             watched.append((storage, watcher))
 
+        if _startup_walk is not None:
+            _startup_walk.expect(len(watched))
         if not watched:
             logger.info(
                 "No music folder can report changes; rescans are what pick "
@@ -3176,9 +3193,10 @@ async def stop_file_watcher() -> bool:
 
 def start_file_watcher(config: LocalFilesConfig) -> Optional[asyncio.Task]:
     """Start the file watcher process in a background task if enabled"""
-    global _file_watcher_task, _file_watcher_stop_event
+    global _file_watcher_task, _file_watcher_stop_event, _startup_walk
     if not config.file_watch_enabled:
         logger.info("File watcher is disabled in config.")
+        _startup_walk = None
         return None
 
     if _file_watcher_task and not _file_watcher_task.done():
@@ -3186,6 +3204,7 @@ def start_file_watcher(config: LocalFilesConfig) -> Optional[asyncio.Task]:
         return _file_watcher_task
 
     _file_watcher_stop_event.clear()
+    _startup_walk = StartupWalk()
     _file_watcher_task = asyncio.create_task(_file_watcher_worker(config))
 
     # Add done callback to log any unhandled exceptions
