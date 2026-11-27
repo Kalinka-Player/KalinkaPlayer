@@ -15,11 +15,15 @@ from pathlib import Path
 import aiosqlite
 import pytest
 
+from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_connection import (
     LibraryDb,
+    apply_library_pragmas,
     in_one_transaction,
     shared_connection,
 )
+from kalinka_plugin_localfiles.db_schema import init_db
+from kalinka_plugin_localfiles.input_module_db import LocalFilesInputModuleDb
 from kalinka_plugin_localfiles.worker_utils import retry_on_locked
 
 
@@ -47,6 +51,11 @@ class _Notes(LibraryDb):
     async def add_while_holding(self, text):
         async with self._open():
             await self.add(text)
+
+    async def pragma(self, name):
+        async with self._open() as conn:
+            cursor = await conn.execute(f"PRAGMA {name}")
+            return (await cursor.fetchone())[0]
 
     async def first(self, as_row=False):
         async with self._open() as conn:
@@ -357,3 +366,45 @@ class TestOneTransaction:
             )
         assert isinstance(outcomes[0], RuntimeError)
         assert await notes.texts() == ["kept"]
+
+
+_NORMAL, _FULL = 1, 2
+
+
+class TestConnectionSettings:
+    """A library call's commit is synced at the next checkpoint, not at
+    once: in WAL a crash can lose only the newest commits, which the next
+    scan writes again. Playlists and play history have no such second
+    source, so their connection syncs every commit."""
+
+    @pytest.mark.asyncio
+    async def test_a_call_of_its_own_syncs_at_checkpoints(self, db_path):
+        assert await _Notes(db_path).pragma("synchronous") == _NORMAL
+
+    @pytest.mark.asyncio
+    async def test_a_shared_connection_syncs_at_checkpoints(self, db_path):
+        async with shared_connection(db_path):
+            assert await _Notes(db_path).pragma("synchronous") == _NORMAL
+
+    @pytest.mark.asyncio
+    async def test_the_settings_apply_through_a_cursor(self, db_path):
+        """As init_db applies them, then commits on the same cursor."""
+        async with aiosqlite.connect(db_path) as conn:
+            cursor = await conn.cursor()
+            await apply_library_pragmas(cursor)
+            await cursor.execute("INSERT INTO notes (text) VALUES ('a')")
+            await conn.commit()
+            await cursor.execute("PRAGMA synchronous")
+            assert (await cursor.fetchone())[0] == _NORMAL
+
+    @pytest.mark.asyncio
+    async def test_playlists_sync_every_commit(self, tmp_path):
+        config = LocalFilesConfig(
+            music_folders=[str(tmp_path)], db_path=str(tmp_path / "library.db")
+        )
+        await init_db(config.db_path)
+        conn = LocalFilesInputModuleDb(config)._get_connection()
+        try:
+            assert conn.execute("PRAGMA synchronous").fetchone()[0] == _FULL
+        finally:
+            conn.close()

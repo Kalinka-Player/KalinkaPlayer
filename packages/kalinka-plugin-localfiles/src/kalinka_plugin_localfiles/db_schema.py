@@ -17,6 +17,7 @@ import time
 
 import aiosqlite
 
+from .db_connection import apply_library_pragmas
 from .embedding_utils import CLAP_EMBED_FORMAT_VERSION, VA_HEAD_VERSION
 from .replaygain_tags import read_replaygain
 
@@ -45,10 +46,8 @@ async def init_db(db_path: str) -> None:
         os.makedirs(db_dir, exist_ok=True)
 
     async with aiosqlite.connect(db_path) as conn:
-        # A dropped cursor's unread PRAGMA row can fail the commit below.
         cursor = await conn.cursor()
-        await cursor.execute("PRAGMA journal_mode=WAL")
-        await cursor.execute("PRAGMA busy_timeout=5000")
+        await apply_library_pragmas(cursor)
 
         # ---------------------------------------------------------------
         # Core tables (indexer)
@@ -726,7 +725,7 @@ async def _init_vec_tables(db_path: str) -> None:
 
     try:
         async with aiosqlite.connect(db_path) as conn:
-            await conn.execute("PRAGMA busy_timeout=5000")
+            await apply_library_pragmas(conn)
             await conn.enable_load_extension(True)
             await conn.load_extension(sqlite_vec.loadable_path())
             await conn.enable_load_extension(False)

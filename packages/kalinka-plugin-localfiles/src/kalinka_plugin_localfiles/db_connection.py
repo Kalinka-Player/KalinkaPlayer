@@ -97,11 +97,31 @@ def _key(db_path: Union[str, os.PathLike]) -> str:
     return os.path.realpath(os.path.expanduser(os.fspath(db_path)))
 
 
+_LIBRARY_PRAGMAS = (
+    "PRAGMA journal_mode=WAL",
+    "PRAGMA busy_timeout=5000",
+    # In WAL a crash can lose only the newest commits, and the library redoes that work itself.
+    "PRAGMA synchronous=NORMAL",
+)
+
+
+async def apply_library_pragmas(executor: Any) -> None:
+    """Set up a connection to the library database as every one is: WAL,
+    a five-second wait for the write lock, and a sync at checkpoints rather
+    than at every commit.
+
+    ``executor`` is an aiosqlite connection or cursor; each pragma's answer
+    is read, so no unread row is left to fail a later commit.
+    """
+    for pragma in _LIBRARY_PRAGMAS:
+        result = await executor.execute(pragma)
+        await result.fetchall()
+
+
 @asynccontextmanager
 async def _connected(db_path: str) -> AsyncIterator[aiosqlite.Connection]:
     async with aiosqlite.connect(db_path, timeout=5.0) as conn:
-        await conn.execute("PRAGMA journal_mode=WAL")
-        await conn.execute("PRAGMA busy_timeout=5000")
+        await apply_library_pragmas(conn)
         yield conn
 
 
