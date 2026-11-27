@@ -174,6 +174,12 @@ async def init_db(db_path: str) -> None:
                 art_digest     TEXT,
                 tag_gaps       TEXT,
                 path_parse     TEXT,
+                mb_recording_id     TEXT,
+                mb_release_id       TEXT,
+                mb_release_group_id TEXT,
+                mb_release_track_id TEXT,
+                mb_artist_ids       TEXT,
+                mb_album_artist_ids TEXT,
                 cue_sheet      TEXT,
                 cue_tracks     TEXT,
                 fingerprint    TEXT,
@@ -670,8 +676,18 @@ async def init_db(db_path: str) -> None:
             "CREATE INDEX IF NOT EXISTS idx_track_evidence_unhashed_art "
             "ON track_evidence (art_digest) WHERE art_phash IS NULL"
         )
-        # NULL on rows read before their paths were parsed apart from the scan.
-        for column in ("tag_gaps", "path_parse"):
+        # NULL on rows read before their paths were parsed apart from the
+        # scan, or before the MusicBrainz ids in their tags were kept.
+        for column in (
+            "tag_gaps",
+            "path_parse",
+            "mb_recording_id",
+            "mb_release_id",
+            "mb_release_group_id",
+            "mb_release_track_id",
+            "mb_artist_ids",
+            "mb_album_artist_ids",
+        ):
             if column not in ev_cols:
                 await cursor.execute(
                     f"ALTER TABLE track_evidence ADD COLUMN {column} TEXT"

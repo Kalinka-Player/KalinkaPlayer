@@ -7,6 +7,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 
 from ..album_stats_db import AlbumStatsDb
+from .tag_ids import TagIds
 from ..config_model import LocalFilesConfig
 from ..resolution.provenance_db import ProvenanceDb
 from ..resolution.resolver import OBSERVED
@@ -273,7 +274,8 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
         missing picture is a removed one. A picture's dHash is kept while
         its digest is unchanged; a new one waits for
         :meth:`set_cover_hashes`. ``tag_gaps`` lists what the tags left for
-        the path to say, which :meth:`write_path_fill` records next."""
+        the path to say, which :meth:`write_path_fill` records next.
+        ``tag_ids`` are the MusicBrainz ids the tags carry."""
         raw_tags = evidence.get("raw_tags")
         stream_info = evidence.get("stream_info")
         cue_tracks = evidence.get("cue_tracks")
@@ -283,11 +285,19 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
                 """
                 INSERT INTO track_evidence
                     (track_id, raw_tags, stream_info, art_digest, art_type,
-                     tag_gaps, cue_sheet, cue_tracks, import_batch, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     tag_gaps, cue_sheet, cue_tracks, import_batch, updated_at,
+                     mb_recording_id, mb_release_id, mb_release_group_id,
+                     mb_release_track_id, mb_artist_ids, mb_album_artist_ids)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(track_id) DO UPDATE SET
                     raw_tags     = excluded.raw_tags,
                     stream_info  = excluded.stream_info,
+                    mb_recording_id     = excluded.mb_recording_id,
+                    mb_release_id       = excluded.mb_release_id,
+                    mb_release_group_id = excluded.mb_release_group_id,
+                    mb_release_track_id = excluded.mb_release_track_id,
+                    mb_artist_ids       = excluded.mb_artist_ids,
+                    mb_album_artist_ids = excluded.mb_album_artist_ids,
                     tag_gaps     = excluded.tag_gaps,
                     path_parse   = NULL,
                     art_phash    = CASE
@@ -314,7 +324,35 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
                     json.dumps(cue_tracks) if cue_tracks is not None else None,
                     evidence.get("import_batch"),
                     int(time.time()),
+                    *_tag_id_columns(evidence.get("tag_ids") or TagIds()),
                 ),
+            )
+            await conn.commit()
+
+    async def get_evidence_tags(
+        self, after: str, limit: int
+    ) -> List[Tuple[str, Optional[str]]]:
+        """``(track_id, raw_tags)`` of up to ``limit`` tracks whose id sorts
+        after ``after``, the tags as stored (JSON)."""
+        async with self._open() as conn:
+            cursor = await conn.execute(
+                "SELECT track_id, raw_tags FROM track_evidence "
+                "WHERE track_id > ? ORDER BY track_id LIMIT ?",
+                (after, limit),
+            )
+            return [tuple(row) for row in await cursor.fetchall()]
+
+    async def set_tag_ids(self, ids: List[Tuple[str, TagIds]]) -> None:
+        """Keep the MusicBrainz ids each track's tags carry, in one
+        transaction."""
+        if not ids:
+            return
+        async with self._open() as conn:
+            await conn.executemany(
+                "UPDATE track_evidence SET mb_recording_id = ?, mb_release_id = ?, "
+                "mb_release_group_id = ?, mb_release_track_id = ?, "
+                "mb_artist_ids = ?, mb_album_artist_ids = ? WHERE track_id = ?",
+                [(*_tag_id_columns(found), track_id) for track_id, found in ids],
             )
             await conn.commit()
 
@@ -991,3 +1029,15 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
 
             await conn.commit()
             return deleted_albums, deleted_artists
+
+
+def _tag_id_columns(ids: TagIds) -> Tuple[Optional[str], ...]:
+    """The evidence columns of a file's MusicBrainz ids, in their order."""
+    return (
+        ids.recording,
+        ids.release,
+        ids.release_group,
+        ids.release_track,
+        json.dumps(list(ids.artists)) if ids.artists else None,
+        json.dumps(list(ids.album_artists)) if ids.album_artists else None,
+    )
