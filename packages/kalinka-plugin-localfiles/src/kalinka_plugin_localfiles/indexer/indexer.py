@@ -306,7 +306,7 @@ class _ParentRow:
 class _PathFill(NamedTuple):
     """What one pass of :meth:`FileIndexer._fill_from_paths` did."""
 
-    #: Tracks a value of which their path supplied.
+    #: Tracks given at least one value by their path.
     tracks: Set[str]
     #: Artists their paths named that the library did not have.
     artists: Set[str]
@@ -346,8 +346,8 @@ class FileIndexer:
         self._source_retries = SourceRetries()
         # Listed by a walk but not there when processed, e.g. a dangling link.
         self._vanished: Set[str] = set()
-        # Inside a scan or a batch of watched changes, which ask the paths of
-        # every file they read at once, after reading them.
+        # Inside a scan or a batch of watched changes, which parse the paths
+        # of all the files they read together, once every file is read.
         self._batch_fills_paths = False
         # Scan progress (full scans only): total from the pre-count walk,
         # processed incremented per file. Published to the indexer_state

@@ -27,7 +27,7 @@ _FIELDS = {
     "musicbrainzalbumartistid": "album_artists",
 }
 _MANY = ("artists", "album_artists")
-#: Raised when the names read change, so a library reads its tags again.
+#: Bumped when the tag names read change, so a library's stored tags are read again.
 TAG_IDS_VERSION = 1
 
 

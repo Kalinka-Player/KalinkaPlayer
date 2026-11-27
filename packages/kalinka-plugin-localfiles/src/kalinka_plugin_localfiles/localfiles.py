@@ -2165,7 +2165,7 @@ class LocalFilesInputModule(InputModule):
             "scanning": scanning,
             "last_scan_at": scan.get("last_scan_at"),
         }
-        # Zero between scans, so it never moves what is done of the pipeline.
+        # Zero between scans, so a settled library's counts stay as they are.
         organizing = scan.get("organizing") or {}
         organizing_total = organizing.get("total", 0) if scanning else 0
         result["organizing"] = stage_status(
