@@ -29,6 +29,7 @@ from kalinka_plugin_localfiles.filename_model import parse_music_path
 from kalinka_plugin_localfiles.indexer import indexer as indexer_module
 from kalinka_plugin_localfiles.indexer.indexer import FileIndexer
 from kalinka_plugin_localfiles.indexer.indexer_db import AsyncIndexerDb
+from kalinka_plugin_localfiles.indexer.startup_walk import StartupWalk
 from kalinka_plugin_localfiles.indexer.write_pacer import WritePacer
 from kalinka_plugin_localfiles.input_module_db import LocalFilesInputModuleDb
 
@@ -548,6 +549,25 @@ def worker(monkeypatch):
 async def test_incremental_events_do_not_postpone_periodic_scan(worker):
     await worker.until_stopped(NEW_FILE, minutes=1)
     assert worker.scans == [0, DAY]
+
+
+@pytest.mark.asyncio
+async def test_the_first_scan_waits_until_the_folders_are_watched(
+    worker, monkeypatch
+):
+    """Then it covers what changed before the watches, and no folder has
+    to be walked again for it."""
+    walk = StartupWalk(wait=5)
+    walk.expect(1)
+    monkeypatch.setattr(indexer_module, "_startup_walk", walk)
+    stopped = asyncio.ensure_future(worker.until_stopped(minutes=0))
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(asyncio.shield(stopped), 0.05)
+    assert worker.scans == []
+
+    walk.armed()
+    await asyncio.wait_for(stopped, 2)
+    assert worker.scans == [0]
 
 
 @pytest.mark.asyncio

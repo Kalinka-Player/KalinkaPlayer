@@ -16,6 +16,7 @@ import time
 import pytest
 
 import kalinka_plugin_localfiles.indexer.indexer as indexer_mod
+from kalinka_plugin_localfiles.indexer.startup_walk import StartupWalk
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.storage import (
     ChangeWatcher,
@@ -356,3 +357,58 @@ async def test_rearm_failure_keeps_retryable_root_and_other_roots_reconciliation
     )
     assert rescan == {"alpha://root/a"}
     assert lost == {"alpha://root/b": False}
+
+
+async def _queued_on_arming(tmp_path, monkeypatch, startup_walk, before_watching):
+    """What the watcher queues for its one root once it has armed it."""
+    watcher = _Watcher()
+    queue = asyncio.Queue()
+    monkeypatch.setattr(indexer_mod, "_indexer_queue", queue)
+    monkeypatch.setattr(indexer_mod, "_file_watcher_stop_event", asyncio.Event())
+    monkeypatch.setattr(indexer_mod, "_startup_walk", startup_walk)
+    monkeypatch.setattr(indexer_mod, "WATCH_POLL_INTERVAL_S", 0.01)
+    config = LocalFilesConfig(
+        db_path=str(tmp_path / "db.sqlite"), artwork_path=str(tmp_path / "art")
+    )
+    before_watching()
+    task = asyncio.create_task(indexer_mod._watch_roots(
+        config, _Storage("alpha", watcher), watcher, ["alpha://root"]
+    ))
+    try:
+        await _until(lambda: watcher.armed)
+        if not startup_walk.walk_has_begun:
+            startup_walk.walk_begins(["alpha://root"])
+        await _until(lambda: watcher.polls >= 3)
+        queued = []
+        while not queue.empty():
+            queued.append(queue.get_nowait().take())
+        return queued
+    finally:
+        await _stop(task)
+
+
+@pytest.mark.asyncio
+async def test_a_root_armed_before_the_first_walk_is_not_walked_again(
+    tmp_path, monkeypatch
+):
+    """The walk sees what changed before the watch, the watch the rest."""
+    walk = StartupWalk(wait=5)
+    walk.expect(1)
+
+    queued = await _queued_on_arming(tmp_path, monkeypatch, walk, lambda: None)
+
+    assert queued == []
+
+
+@pytest.mark.asyncio
+async def test_a_root_armed_after_the_first_walk_began_is_walked_again(
+    tmp_path, monkeypatch
+):
+    walk = StartupWalk(wait=5)
+    walk.expect(1)
+
+    queued = await _queued_on_arming(
+        tmp_path, monkeypatch, walk, lambda: walk.walk_begins(["alpha://root"])
+    )
+
+    assert queued == [{(ChangeKind.DIR_ADDED, "alpha://root")}]
