@@ -3,7 +3,7 @@ import os
 import time
 import aiosqlite
 import logging
-from typing import List, Dict, Optional, Any, Tuple
+from typing import List, Dict, Mapping, Optional, Any, Tuple
 
 
 from ..album_stats_db import AlbumStatsDb
@@ -270,7 +270,9 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
         import_batch are COALESCE-kept when a refresh omits them, so a
         transient miss doesn't erase already-captured evidence. The art
         columns are written as read: a read failure raises before this, so a
-        missing picture is a removed one."""
+        missing picture is a removed one. A picture's dHash is kept while
+        its digest is unchanged; a new one waits for
+        :meth:`set_cover_hashes`."""
         raw_tags = evidence.get("raw_tags")
         stream_info = evidence.get("stream_info")
         cue_tracks = evidence.get("cue_tracks")
@@ -278,13 +280,16 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
             await conn.execute(
                 """
                 INSERT INTO track_evidence
-                    (track_id, raw_tags, stream_info, art_phash, art_type,
+                    (track_id, raw_tags, stream_info, art_digest, art_type,
                      cue_sheet, cue_tracks, import_batch, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(track_id) DO UPDATE SET
                     raw_tags     = excluded.raw_tags,
                     stream_info  = excluded.stream_info,
-                    art_phash    = excluded.art_phash,
+                    art_phash    = CASE
+                        WHEN excluded.art_digest = track_evidence.art_digest
+                        THEN track_evidence.art_phash END,
+                    art_digest   = excluded.art_digest,
                     art_type     = excluded.art_type,
                     cue_sheet    = COALESCE(excluded.cue_sheet,
                                             track_evidence.cue_sheet),
@@ -298,7 +303,7 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
                     track_id,
                     json.dumps(raw_tags) if raw_tags is not None else None,
                     json.dumps(stream_info) if stream_info is not None else None,
-                    evidence.get("art_phash"),
+                    evidence.get("art_digest"),
                     evidence.get("art_type"),
                     evidence.get("cue_sheet"),
                     json.dumps(cue_tracks) if cue_tracks is not None else None,
@@ -675,16 +680,60 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
     async def set_art_evidence(
         self, covers: List[Tuple[str, Optional[str], Optional[int]]]
     ) -> None:
-        """Record ``(track_id, art_phash, art_type)``: what each track's
-        embedded cover is, read on its own."""
+        """Record ``(track_id, art_digest, art_type)``: what each track's
+        embedded cover is, read on its own. A dHash is kept as
+        :meth:`upsert_track_evidence` keeps it."""
         if not covers:
             return
         now = int(time.time())
         async with self._open() as conn:
             await conn.executemany(
-                "UPDATE track_evidence SET art_phash = ?, art_type = ?, "
-                "updated_at = ? WHERE track_id = ?",
-                [(phash, kind, now, track_id) for track_id, phash, kind in covers],
+                "UPDATE track_evidence SET "
+                "art_phash = CASE WHEN ? = art_digest THEN art_phash END, "
+                "art_digest = ?, art_type = ?, updated_at = ? WHERE track_id = ?",
+                [
+                    (digest, digest, kind, now, track_id)
+                    for track_id, digest, kind in covers
+                ],
+            )
+            await conn.commit()
+
+    async def get_unhashed_covers(self) -> List[Tuple[str, str, Optional[str]]]:
+        """``(art_digest, file_path, known_phash)`` for every track whose
+        embedded picture has no dHash yet. ``known_phash`` is one another
+        track carrying the same picture already has, or None."""
+        async with self._open() as conn:
+            cursor = await conn.execute(
+                """
+                SELECT e.art_digest, t.file_path,
+                       (SELECT known.art_phash FROM track_evidence AS known
+                        WHERE known.art_digest = e.art_digest
+                          AND known.art_phash IS NOT NULL
+                        LIMIT 1)
+                FROM track_evidence AS e
+                JOIN tracks AS t ON t.id = e.track_id
+                WHERE e.art_digest IS NOT NULL AND e.art_phash IS NULL
+                ORDER BY e.art_digest, t.file_path
+                """
+            )
+            return [tuple(row) for row in await cursor.fetchall()]
+
+    async def set_cover_hashes(self, hashes: Mapping[str, Optional[str]]) -> None:
+        """Give every track carrying each picture its dHash, in one
+        transaction. A picture that will not decode (None) leaves those
+        tracks with no usable cover, as reading them recorded before."""
+        if not hashes:
+            return
+        async with self._open() as conn:
+            await conn.executemany(
+                "UPDATE track_evidence SET art_phash = ? "
+                "WHERE art_digest = ? AND art_phash IS NULL",
+                [(phash, digest) for digest, phash in hashes.items() if phash],
+            )
+            await conn.executemany(
+                "UPDATE track_evidence SET art_digest = NULL, art_type = NULL "
+                "WHERE art_digest = ? AND art_phash IS NULL",
+                [(digest,) for digest, phash in hashes.items() if not phash],
             )
             await conn.commit()
 

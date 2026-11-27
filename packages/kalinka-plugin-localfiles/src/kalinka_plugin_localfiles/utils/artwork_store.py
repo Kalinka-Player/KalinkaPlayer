@@ -13,6 +13,7 @@ being held in memory whole.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import logging
 import os
@@ -130,6 +131,19 @@ def dhash_image(img: Image.Image) -> str:
             right = px[row * 9 + col + 1]
             bits = (bits << 1) | (1 if left > right else 0)
     return f"{bits:016x}"
+
+
+def picture_digest(image_data: bytes) -> str:
+    """Names an encoded picture by its bytes, without decoding it. Files
+    carrying the same picture share it, so it is decoded once for all."""
+    return hashlib.blake2b(image_data, digest_size=16).hexdigest()
+
+
+def image_workers() -> int:
+    """How many pictures to decode at once: one per core this process may
+    run on. PIL lets go of the interpreter while it decodes and resizes."""
+    affinity = getattr(os, "sched_getaffinity", None)
+    return max(1, len(affinity(0)) if affinity else os.cpu_count() or 1)
 
 
 def dhash_bytes(image_data: bytes) -> Optional[str]:

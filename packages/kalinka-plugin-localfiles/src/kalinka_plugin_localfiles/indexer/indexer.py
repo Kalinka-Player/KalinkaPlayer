@@ -53,7 +53,12 @@ from ..resolution.resolver import (
     OBSERVED,
     TAG_CONSENSUS,
 )
-from ..utils.artwork_store import dhash_bytes, save_artwork_images, sweep_artwork
+from ..utils.artwork_store import (
+    dhash_bytes,
+    image_workers,
+    picture_digest,
+    sweep_artwork,
+)
 from ..utils.watched_file import WatchedFile
 from ..utils.years import year_from_date
 from ..worker_utils import nudge
@@ -82,7 +87,6 @@ from .id_generator import (
     generate_album_id,
     generate_track_id,
 )
-from .artwork_choice import EMBEDDED_ART, embedded_key
 from .artwork_resolver import ArtworkResolver, Listings
 from .indexer_db import AsyncIndexerDb
 from .source_retries import SourceRetries
@@ -450,6 +454,7 @@ class FileIndexer:
                 reparsed,
             )
 
+        await self._hash_new_covers(available_folders)
         await self._group_albums()
 
         await self.resolve_artwork(available_folders, listings=listings)
@@ -619,6 +624,12 @@ class FileIndexer:
         )
 
         if any(changed_items.values()) or any(removed.values()):
+            await self._hash_new_covers(
+                [
+                    root for root in self.music_folders
+                    if root not in self._source_retries
+                ]
+            )
             await self._group_albums()
         covers_changed = 0
         if any(changed_items.values()) or any(removed.values()) or art_dirs:
@@ -896,8 +907,8 @@ class FileIndexer:
     ) -> Optional[Dict[str, Optional[str]]]:
         """Process a music file and update the database. Returns changed items IDs.
 
-        Everything the file's rows need is read first, and a new album's
-        cover stored. The rows are then written in one transaction, which
+        Everything the file's rows need is read first; its picture is named,
+        not decoded. The rows are then written in one transaction, which
         holds the write lock for the writes alone and leaves all of them or
         none after a crash.
 
@@ -1116,12 +1127,12 @@ class FileIndexer:
             "enriched": 0,
             "last_updated": int(time.time()),
         }
-        art_phash = metadata.get("album_art_phash")
+        art_digest = metadata.get("album_art_digest")
         evidence = {
             "raw_tags": metadata.get("raw_tags"),
             "stream_info": metadata.get("stream_info"),
-            "art_phash": art_phash,
-            "art_type": metadata.get("album_art_type") if art_phash else None,
+            "art_digest": art_digest,
+            "art_type": metadata.get("album_art_type") if art_digest else None,
             "cue_sheet": metadata.get("cue_sheet"),
             "cue_tracks": metadata.get("cue_tracks"),
         }
@@ -1129,7 +1140,7 @@ class FileIndexer:
         # Database calls only: every other writer waits for the transaction.
         async def write_rows() -> Dict[str, Optional[str]]:
             artist_created = await self._write_artist(artist, metadata)
-            album_created = await self._write_album(album, metadata, file_path)
+            album_created = await self._write_album(album, metadata)
             if existing_track is None:
                 await self.db_manager.insert_track(track_data)
             else:
@@ -1206,8 +1217,8 @@ class FileIndexer:
     async def _album_for(
         self, metadata: Dict, from_path, file_path: str, artist_id: str
     ) -> _ParentRow:
-        """The album row this file belongs to, its cover already stored when
-        the row is new.
+        """The album row this file belongs to. Its cover is the cover pass's
+        to store, once the clustering pass has settled the album.
 
         Only a tag titles an album here. A folder name is one folder's worth
         of evidence and the clustering pass at the end of the scan is what
@@ -1234,15 +1245,9 @@ class FileIndexer:
             album_data["year"] = year
         if "genre" in metadata:
             album_data["genre"] = metadata["genre"]
-        if "album_art" in metadata and await asyncio.to_thread(
-            self._save_images, metadata["album_art"], album_id, "album", file_path
-        ):
-            album_data["image_url"] = f"{album_id}.jpg"
         return _ParentRow(album_id, album_data)
 
-    async def _write_album(
-        self, album: _ParentRow, metadata: Dict, file_path: str
-    ) -> bool:
+    async def _write_album(self, album: _ParentRow, metadata: Dict) -> bool:
         """Whether the album row was created."""
         # Looked up again inside the transaction, as for the artist.
         if (
@@ -1251,8 +1256,6 @@ class FileIndexer:
         ):
             return False
         await self.db_manager.insert_album(album.new_row)
-        if album.new_row.get("image_url") and album.id != "unknown_album":
-            await self._record_first_cover(album.id, metadata, file_path)
         if "year" in album.new_row:
             await self._record_origin(
                 "album", album.id, "year",
@@ -1272,27 +1275,6 @@ class FileIndexer:
         await self.db_manager.forget_track_cover_origins(keys["track"])
         if removed:
             logger.info("Removed %d cover file(s) nothing uses any more", removed)
-
-    async def _record_first_cover(
-        self, album_id: str, metadata: Dict, file_path: str
-    ) -> None:
-        """Lets the cover pass keep it unopened when the other tracks agree."""
-        phash = metadata.get("album_art_phash")
-        if phash is None:
-            return
-        await self.db_manager.record_cover_origin(
-            album_id,
-            {
-                "desired": embedded_key(phash),
-                "source": EMBEDDED_ART,
-                "path": file_path,
-                "phash": phash,
-                "picture_type": metadata.get("album_art_type"),
-                "reason": "first file read",
-                "cover_dhash": phash,
-                "folder": None,
-            },
-        )
 
     async def _reparse_paths_on_model_change(
         self, available_folders: List[str], changed_items: Dict[str, Set[str]]
@@ -1442,7 +1424,7 @@ class FileIndexer:
             if cover is not None:
                 metadata["album_art"] = cover.data
                 metadata["album_art_type"] = cover.picture_type
-                metadata["album_art_phash"] = dhash_bytes(cover.data)
+                metadata["album_art_digest"] = picture_digest(cover.data)
             self._augment_with_cue(storage, file_path, metadata)
             return metadata
         except UnplayableFile as e:
@@ -1779,10 +1761,11 @@ class FileIndexer:
                 logger.debug(f"Could not re-read the cover of {file_path}: {e}")
                 missed = True
                 continue
-            phash = (
-                await asyncio.to_thread(dhash_bytes, cover.data) if cover else None
+            reread.append(
+                (track_id, picture_digest(cover.data), cover.picture_type)
+                if cover
+                else (track_id, None, None)
             )
-            reread.append((track_id, phash, cover.picture_type if phash else None))
         await self.db_manager.set_art_evidence(reread)
         if not missed:
             await self.db_manager.set_indexer_state(
@@ -1790,12 +1773,50 @@ class FileIndexer:
             )
         return len(reread)
 
-    def _save_images(
-        self, image_data: bytes, entity_id: str, entity_type: str, file_path: str
-    ):
-        return save_artwork_images(
-            self.artwork_path, image_data, entity_id, entity_type, origin=file_path
-        )
+    async def _hash_new_covers(self, available_folders: List[str]) -> int:
+        """Give every embedded picture read since the last pass its dHash,
+        and say how many pictures it went to the files for.
+
+        Each picture is decoded once, from the first file carrying it that
+        reads, however many tracks share it, with one decode per core at a
+        time. One that no file could be read for is left for the next pass.
+        """
+        carriers: Dict[str, List[str]] = {}
+        hashes: Dict[str, Optional[str]] = {}
+        for digest, path, known in await self.db_manager.get_unhashed_covers():
+            if known is not None:
+                hashes[digest] = known
+            elif self.storage.root_of(path, available_folders) is not None:
+                carriers.setdefault(digest, []).append(path)
+        workers = asyncio.Semaphore(image_workers())
+
+        async def decode(digest: str, paths: List[str]) -> None:
+            async with workers:
+                read, phash = await asyncio.to_thread(self._hash_cover, digest, paths)
+            if read:
+                hashes[digest] = phash
+
+        await asyncio.gather(*(decode(d, paths) for d, paths in carriers.items()))
+        await self.db_manager.set_cover_hashes(hashes)
+        return len(carriers)
+
+    def _hash_cover(
+        self, digest: str, paths: List[str]
+    ) -> Tuple[bool, Optional[str]]:
+        """Whether any file carrying the picture could be read, and its
+        dHash: None when it will not decode, or when no file carries it any
+        more."""
+        read = False
+        for path in paths:
+            try:
+                cover = self._embedded_cover(self.storage.for_path(path), path)
+            except OSError as e:
+                logger.debug(f"Could not read the cover of {path}: {e}")
+                continue
+            read = True
+            if cover is not None and picture_digest(cover.data) == digest:
+                return True, dhash_bytes(cover.data)
+        return read, None
 
     async def resolve_artwork(
         self,
@@ -1805,7 +1826,10 @@ class FileIndexer:
     ) -> int:
         """Give every album the cover its local art decides, and every track
         whose own embedded cover differs that picture, before the online
-        sources are asked for any; see :class:`ArtworkResolver`."""
+        sources are asked for any; see :class:`ArtworkResolver`. Pictures
+        read since the last pass are hashed first, since the decision
+        compares them."""
+        await self._hash_new_covers(available_folders)
         changed = await self.artwork_resolver.resolve(
             available_folders, listings, dirty_dirs
         )
