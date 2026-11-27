@@ -34,7 +34,9 @@ async def indexer(tmp_path):
 
 
 def _instrument(fi, monkeypatch):
-    """Record process_file/cleanup calls without touching the database."""
+    """Record the files read and the cleanups, without touching the
+    database. A watched file is processed on its own; a folder's files are
+    read for the batch to write together."""
     processed, cleanups = [], []
 
     async def fake_process(path, listed=None, force=False):
@@ -46,6 +48,7 @@ def _instrument(fi, monkeypatch):
         return {"tracks": 0, "albums": 0, "artists": 0}
 
     monkeypatch.setattr(fi, "process_file", fake_process)
+    monkeypatch.setattr(fi, "_read_file", fake_process)
     monkeypatch.setattr(fi, "cleanup_stale_tracks", fake_cleanup)
     return processed, cleanups
 

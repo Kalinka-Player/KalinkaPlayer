@@ -12,6 +12,7 @@ from typing import (
     AbstractSet,
     Any,
     AsyncIterator,
+    Awaitable,
     BinaryIO,
     Callable,
     Dict,
@@ -91,6 +92,7 @@ from .id_generator import (
 from .artwork_resolver import ArtworkResolver, Listings
 from .indexer_db import AsyncIndexerDb
 from .source_retries import SourceRetries
+from .write_pacer import WritePacer
 
 
 # V/A-compilation classification (thresholds, folder heuristics, title
@@ -791,6 +793,10 @@ class FileIndexer:
         """Index files a walk has already listed, reporting progress as they
         go.
 
+        The files are read one after another, and what they read is written
+        a batch at a time, each batch one transaction (see
+        :class:`WritePacer`).
+
         A file that cannot be read is tried again on the next scan, and said
         once per call rather than once per file: a folder the service cannot
         read would otherwise fill the log every scan. If its folder has
@@ -799,15 +805,15 @@ class FileIndexer:
         will not come.
         """
         unreadable: List[Tuple[str, OSError]] = []
+        pacer = WritePacer()
+        read: List[Tuple[str, Callable[[], Awaitable[Dict]]]] = []
         for position, listed in enumerate(files):
             file_path = listed.path
             try:
-                result_changes = await self.process_file(file_path, listed=listed)
-                if result_changes:
-                    self._scan_changed += 1
-                    for key, value in result_changes.items():
-                        if value:
-                            changed_items[key].add(value)
+                write = await self._read_file(file_path, listed=listed)
+                if write is not None:
+                    read.append((file_path, write))
+                    pacer.queued()
             except OSError as e:
                 status = await self._root_status_of(file_path)
                 if status is not None and not status.available:
@@ -824,9 +830,14 @@ class FileIndexer:
                 unreadable.append((file_path, e))
             except Exception as e:
                 logger.exception(f"Error processing file {file_path}: {str(e)}")
+            if pacer.waiting_too_long():
+                await self._write_read_files(read, changed_items, pacer)
+                read = []
             if self._scan_active:
                 self._scan_processed += 1
                 await self._publish_scan_progress()
+        if read:
+            await self._write_read_files(read, changed_items, pacer)
         if unreadable:
             first, error = unreadable[0]
             logger.warning(
@@ -836,6 +847,49 @@ class FileIndexer:
                 first,
                 error,
             )
+
+    async def _write_read_files(
+        self,
+        read: List[Tuple[str, Callable[[], Awaitable[Dict]]]],
+        changed_items: Dict[str, Set[str]],
+        pacer: WritePacer,
+    ) -> None:
+        """Write the rows of files read, as one transaction. When that fails,
+        each file's are written on its own, so one file cannot lose the
+        rows of the others."""
+        started = time.monotonic()
+
+        async def write_all() -> List[Optional[Dict]]:
+            return [await write() for _, write in read]
+
+        try:
+            async with shared_connection(self.config.db_path):
+                outcomes = await in_one_transaction(self.config.db_path, write_all)
+        except Exception as e:
+            logger.debug(
+                "Writing %d file(s) together failed (%s); writing each alone",
+                len(read),
+                e,
+            )
+            outcomes = [await self._write_read_file(path, write) for path, write in read]
+        pacer.written(time.monotonic() - started)
+        for changes in outcomes:
+            if changes:
+                self._scan_changed += 1
+                for key, value in changes.items():
+                    if value:
+                        changed_items[key].add(value)
+
+    async def _write_read_file(
+        self, file_path: str, write: Callable[[], Awaitable[Dict]]
+    ) -> Optional[Dict]:
+        """One file's rows on their own; None when they could not be written."""
+        try:
+            async with shared_connection(self.config.db_path):
+                return await in_one_transaction(self.config.db_path, write)
+        except Exception as e:
+            logger.exception(f"Error processing file {file_path}: {str(e)}")
+            return None
 
     def _source_root(self, path: str) -> Optional[str]:
         """Use the innermost source, matching credential and cleanup routing."""
@@ -966,10 +1020,28 @@ class FileIndexer:
     ) -> Optional[Dict[str, Optional[str]]]:
         """Process a music file and update the database. Returns changed items IDs.
 
-        Everything the file's rows need is read first; its picture is named,
-        not decoded. The rows are then written in one transaction, which
-        holds the write lock for the writes alone and leaves all of them or
-        none after a crash.
+        Everything the file's rows need is read first (:meth:`_read_file`).
+        The rows are then written in one transaction, which holds the write
+        lock for the writes alone and leaves all of them or none after a
+        crash.
+        """
+        write = await self._read_file(file_path, force=force, listed=listed)
+        if write is None:
+            return None
+        async with shared_connection(self.config.db_path):
+            changes = await in_one_transaction(self.config.db_path, write)
+        logger.debug(f"Processed file: {file_path}")
+        return changes
+
+    async def _read_file(
+        self,
+        file_path: str,
+        force: bool = False,
+        listed: Optional[DirEntry] = None,
+    ) -> Optional[Callable[[], Awaitable[Dict[str, Optional[str]]]]]:
+        """Read everything a music file's rows need, and give back what
+        writes them, inside a transaction the caller begins; None when there
+        is nothing to write. Its picture is named, not decoded.
 
         @param listed What a directory listing reported about the file. When
             it already shows the size and mtime the library holds, the file
@@ -1135,6 +1207,9 @@ class FileIndexer:
             )
             return None
 
+        # A batch holds many files' rows until it is written; the digest is
+        # all that is kept of the picture.
+        metadata.pop("album_art", None)
         metadata["file_path"] = file_path
         metadata["file_size"] = file_size
         metadata["modified_time"] = modified_time
@@ -1238,10 +1313,7 @@ class FileIndexer:
             }
 
         filled = _PathFill(set(), set(), False)
-        async with shared_connection(self.config.db_path):
-            changes = await in_one_transaction(self.config.db_path, write_rows)
-        logger.debug(f"Processed file: {file_path}")
-        return changes
+        return write_rows
 
     def _artist_for(self, metadata: Dict, from_path) -> _ParentRow:
         """The artist row this file belongs to.

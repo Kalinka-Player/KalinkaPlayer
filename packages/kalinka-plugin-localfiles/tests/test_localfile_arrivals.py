@@ -26,8 +26,10 @@ from kalinka_plugin_localfiles.enricher.acoustid_plugin import AcoustIdPlugin
 from kalinka_plugin_localfiles.enricher.enricher import MetadataEnricher
 from kalinka_plugin_localfiles.enricher.enricher_db import AsyncEnricherDb
 from kalinka_plugin_localfiles.filename_model import parse_music_path
+from kalinka_plugin_localfiles.indexer import indexer as indexer_module
 from kalinka_plugin_localfiles.indexer.indexer import FileIndexer
 from kalinka_plugin_localfiles.indexer.indexer_db import AsyncIndexerDb
+from kalinka_plugin_localfiles.indexer.write_pacer import WritePacer
 from kalinka_plugin_localfiles.input_module_db import LocalFilesInputModuleDb
 
 
@@ -312,6 +314,79 @@ async def test_a_new_file_is_written_in_one_commit(
         changes = await fi.process_file(path)
     assert all(changes.values())
     assert statements.count("COMMIT") == 1
+
+
+def _album_of(music, tracks, album="Album"):
+    return [
+        _write(
+            music / "Artist" / album / f"{n:02d}.flac",
+            artist="Artist", album=album, title=f"T{n}", tracknumber=str(n), date="2001",
+        )
+        for n in range(1, tracks + 1)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_scan_writes_the_files_it_reads_in_a_few_transactions(
+    library, monkeypatch
+):
+    """A commit per file is a write of the log per file; on a card that is
+    most of what a scan costs."""
+    fi, music, config = library
+    _album_of(music, 40)
+    batches = []
+    write = fi._write_read_files
+
+    async def counted(read, *args):
+        batches.append(len(read))
+        return await write(read, *args)
+
+    monkeypatch.setattr(fi, "_write_read_files", counted)
+    await fi.run_scan()
+
+    assert sum(batches) == 40 and len(batches) <= 3
+    assert _row_counts(config)["tracks"] == 40
+
+
+@pytest.mark.asyncio
+async def test_tracks_reach_the_library_while_the_rest_are_read(
+    library, monkeypatch
+):
+    fi, music, config = library
+    _album_of(music, 6)
+    monkeypatch.setattr(indexer_module, "WritePacer", lambda: WritePacer(first=2))
+    in_library_when_read = []
+    read = fi._read_file
+
+    async def look_then_read(path, **kwargs):
+        in_library_when_read.append(_row_counts(config)["tracks"])
+        return await read(path, **kwargs)
+
+    monkeypatch.setattr(fi, "_read_file", look_then_read)
+    await fi.run_scan()
+
+    # The first two were written quickly, so the next batch is four.
+    assert in_library_when_read == [0, 0, 2, 2, 2, 2]
+    assert _row_counts(config)["tracks"] == 6
+
+
+@pytest.mark.asyncio
+async def test_a_file_whose_rows_fail_does_not_lose_its_batch(library, monkeypatch):
+    fi, music, config = library
+    paths = _album_of(music, 4)
+    insert_track = fi.db_manager.insert_track
+
+    async def refuse_one(data):
+        if data["file_path"] == paths[1]:
+            raise sqlite3.IntegrityError("refused")
+        await insert_track(data)
+
+    monkeypatch.setattr(fi.db_manager, "insert_track", refuse_one)
+    await fi.run_scan()
+
+    with closing(sqlite3.connect(config.db_path)) as conn:
+        indexed = {row[0] for row in conn.execute("SELECT file_path FROM tracks")}
+    assert indexed == set(paths) - {paths[1]}
 
 
 @pytest.mark.asyncio
@@ -630,3 +705,20 @@ async def test_complete_fields_do_not_skip_fingerprint_artist_rescue(
         "recording",
         1,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_batch_waiting_to_be_written_holds_no_picture(library):
+    """A batch may hold hundreds of files; their pictures would not fit in
+    a small board's memory."""
+    fi, music, config = library
+    path = _new_album_track(music)
+
+    write = await fi._read_file(path)
+
+    held = [
+        cell.cell_contents
+        for cell in write.__closure__ or ()
+        if isinstance(cell.cell_contents, dict)
+    ]
+    assert held and not any("album_art" in value for value in held)
