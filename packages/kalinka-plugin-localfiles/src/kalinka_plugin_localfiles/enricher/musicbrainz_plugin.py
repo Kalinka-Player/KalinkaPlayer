@@ -1,4 +1,3 @@
-import asyncio
 import logging
 import musicbrainzngs
 import re
@@ -96,14 +95,19 @@ def _prefer_illustrated(scored: List[tuple]) -> List[tuple]:
     return [illustrated, *[t for t in scored if t is not illustrated]]
 
 
+#: The match score of an artist, release or recording a file's tags name.
+TAG_ID_SCORE = 100
+
+
 class MusicBrainzPlugin(EnricherPlugin):
     """MusicBrainz metadata enrichment plugin"""
 
     # 2: outages record no outcome; similarity is judged against MB aliases;
     # and a tie within the ambiguity margin prefers a release the Cover Art
-    # Archive can illustrate. Rows any of those would now answer differently
-    # re-open on this bump.
-    ENRICHER_VERSION = 2
+    # Archive can illustrate. 3: an id a file's tags carry is looked up
+    # rather than searched for. Rows any of those would now answer
+    # differently re-open on this bump.
+    ENRICHER_VERSION = 3
 
     def __init__(self, config: LocalFilesConfig, db_manager):
         self.config = config
@@ -395,6 +399,10 @@ class MusicBrainzPlugin(EnricherPlugin):
                 )
             )
 
+            tagged = await self._artist_by_tag_id(artist, search_name)
+            if tagged is not None:
+                return tagged
+
             result = await mb_call(
                 musicbrainzngs.search_artists,
                 search_name,
@@ -420,36 +428,7 @@ class MusicBrainzPlugin(EnricherPlugin):
                 )
                 return None
 
-            # Get more details from artist
-            artist_mbid = best_match["id"]
-
-            # Update artist data
-            updates = {
-                "mbid": artist_mbid,
-                "match_score": score,
-                "match_similarity": round(similarity * 100),
-            }
-
-            # Country of origin (ISO 3166-1 alpha-2, e.g. "IT") drives
-            # nationality queries. `area`/`begin-area` (a place name) is the
-            # fallback for acts MB has no country code for — common for
-            # Soviet-era / historical artists. Both already ride along in the
-            # search response, so this costs no extra request.
-            country = best_match.get("country")
-            area = best_match.get("area") or best_match.get("begin-area") or {}
-            area_name = area.get("name") if isinstance(area, dict) else None
-
-            # Every resolvable field is emitted as a claim only — resolution is
-            # the sole writer (updates carries just identity + match metadata).
-            # The canonical name re-cases a matching local name ("THE BEATLES"
-            # -> "The Beatles") but never replaces a different one; country/area
-            # are external-first and fill uncontested (no competing local tag).
-            claims = inferred_claims(
-                f"musicbrainz:{artist_mbid}",
-                {"name": best_match.get("name"), "country": country, "area": area_name},
-            )
-
-            return {"updates": updates, "mbid": artist_mbid, "claims": claims}
+            return self._identified_artist(best_match, score, similarity)
 
         except musicbrainzngs.NetworkError as e:
             raise_musicbrainz_unreachable(e)
@@ -458,6 +437,75 @@ class MusicBrainzPlugin(EnricherPlugin):
         except Exception as e:
             logger.error(f"Error enriching artist {artist['name']}: {str(e)}")
             return None
+
+    def _identified_artist(self, best_match: Dict, score: int, similarity: float) -> Dict:
+        """What the enricher records of the artist a local one was matched
+        to: its identity, and every field it resolves as a claim."""
+        artist_mbid = best_match["id"]
+        updates = {
+            "mbid": artist_mbid,
+            "match_score": score,
+            "match_similarity": round(similarity * 100),
+        }
+
+        # Country of origin (ISO 3166-1 alpha-2, e.g. "IT") drives
+        # nationality queries. `area`/`begin-area` (a place name) is the
+        # fallback for acts MB has no country code for — common for
+        # Soviet-era / historical artists. Both already ride along in the
+        # search response, so this costs no extra request.
+        country = best_match.get("country")
+        area = best_match.get("area") or best_match.get("begin-area") or {}
+        area_name = area.get("name") if isinstance(area, dict) else None
+
+        # Every resolvable field is emitted as a claim only — resolution is
+        # the sole writer (updates carries just identity + match metadata).
+        # The canonical name re-cases a matching local name ("THE BEATLES"
+        # -> "The Beatles") but never replaces a different one; country/area
+        # are external-first and fill uncontested (no competing local tag).
+        claims = inferred_claims(
+            f"musicbrainz:{artist_mbid}",
+            {"name": best_match.get("name"), "country": country, "area": area_name},
+        )
+
+        return {"updates": updates, "mbid": artist_mbid, "claims": claims}
+
+    async def _artist_by_tag_id(self, artist: Dict, name: str) -> Optional[Dict]:
+        """The artist its tracks' tags name by MusicBrainz id, looked up by
+        that id, when its name or an alias is close to ``name``; None to
+        search for it instead.
+
+        @raise musicbrainzngs.NetworkError When MusicBrainz cannot be
+            reached, as a search would.
+        """
+        mbid = artist.get("tag_artist_id")
+        if not mbid:
+            return None
+        try:
+            found = (
+                await mb_call(
+                    musicbrainzngs.get_artist_by_id, mbid, includes=["aliases"]
+                )
+            )["artist"]
+        except musicbrainzngs.ResponseError as e:
+            logger.info(
+                "MusicBrainz has no artist %s that the tags of %r name (%s); "
+                "searching instead",
+                mbid,
+                artist["name"],
+                e,
+            )
+            return None
+        similarity = self._best_name_similarity(name, found, "name")
+        if similarity < self.string_similarity_threshold:
+            logger.info(
+                "The tags of %r name MusicBrainz artist %s, which is %r; "
+                "searching instead",
+                artist["name"],
+                mbid,
+                found.get("name"),
+            )
+            return None
+        return self._identified_artist(found, TAG_ID_SCORE, similarity)
 
     def _shortlist_releases(
         self,
@@ -533,6 +581,23 @@ class MusicBrainzPlugin(EnricherPlugin):
 
             logger.debug(f"Enriching album: {album['title']} by {album['artist_name']}")
 
+            # Local tracklist for alignment (Phase 3): fetched once and reused
+            # for every candidate, so alignment costs no extra MB requests —
+            # stage B already retrieves each candidate's recordings. Alignment
+            # only *adds* evidence, so a failure here degrades to the
+            # pre-alignment scoring rather than costing the album its match.
+            try:
+                local_tracks = await self.db_manager.get_album_tracks_for_alignment(
+                    album["id"]
+                )
+            except Exception as e:
+                logger.debug(f"Could not load local tracklist for alignment: {e}")
+                local_tracks = []
+
+            tagged = await self._album_by_tag_id(album, local_tracks)
+            if tagged is not None:
+                return tagged
+
             result = await mb_call(
                 musicbrainzngs.search_releases,
                 album["title"],
@@ -565,19 +630,6 @@ class MusicBrainzPlugin(EnricherPlugin):
             # Fetching the winner's recordings is something we'd do anyway
             # below; doing it for two extras costs ~2 additional MB calls
             # per album but lets us tell std/deluxe/reissue apart.
-            # Local tracklist for alignment (Phase 3): fetched once and reused
-            # for every candidate, so alignment costs no extra MB requests —
-            # stage B already retrieves each candidate's recordings. Alignment
-            # only *adds* evidence, so a failure here degrades to the
-            # pre-alignment scoring rather than costing the album its match.
-            try:
-                local_tracks = await self.db_manager.get_album_tracks_for_alignment(
-                    album["id"]
-                )
-            except Exception as e:
-                logger.debug(f"Could not load local tracklist for alignment: {e}")
-                local_tracks = []
-
             scored: List[Tuple[Dict, float, float, Dict]] = []
             candidate_rows: List[Dict] = []
             for cand, base_score, similarity in shortlist[:3]:
@@ -664,12 +716,7 @@ class MusicBrainzPlugin(EnricherPlugin):
                     and row["coverage"] >= TRACKLIST_ACCEPT_COVERAGE
                     else "candidate"
                 )
-            try:
-                await self.db_manager.save_release_candidates(
-                    album["id"], "musicbrainz", candidate_rows
-                )
-            except Exception as e:  # observability must never break enrichment
-                logger.debug(f"Could not save release candidates: {e}")
+            await self._save_candidates(album["id"], candidate_rows)
 
             if held:
                 logger.info(
@@ -679,72 +726,7 @@ class MusicBrainzPlugin(EnricherPlugin):
                 )
                 return None
 
-            updates = {
-                "mbid": release_mbid,
-                "match_score": int(best.get("ext:score", 0)),
-                "match_similarity": round(best_similarity * 100),
-            }
-
-            genre = None
-            if mb_release_data.get("tag-list"):
-                sorted_tags = sorted(
-                    mb_release_data["tag-list"],
-                    key=lambda x: int(x.get("count", 0)),
-                    reverse=True,
-                )
-                genre = sorted_tags[0]["name"]
-
-            year = None
-            if "date" in mb_release_data:
-                try:
-                    year = int(mb_release_data["date"].split("-")[0])
-                except (ValueError, IndexError):
-                    pass
-
-            # Lyrics language (ISO 639-3, e.g. "ita") — drives language queries
-            # and disambiguates nationality ones (an Italian-language track by a
-            # non-Italian artist).
-            text_rep = mb_release_data.get("text-representation") or {}
-            language = text_rep.get("language")
-
-            # First-release year of the *release group* — the era this music is
-            # from, as opposed to `year` (this pressing/reissue). A 2010
-            # compilation of 80s songs keeps year=2010 but original_year=198x, so
-            # "80s" era queries match the music, not the CD manufacturing date.
-            rg = mb_release_data.get("release-group") or {}
-            original_year = None
-            first_release = rg.get("first-release-date")
-            if first_release:
-                try:
-                    original_year = int(first_release.split("-")[0])
-                except (ValueError, IndexError):
-                    pass
-
-            # Cache the release detail so the per-track enrichment below
-            # (which needs the same tracklist to look up each recording's
-            # disc/track position) doesn't refetch — one extra API call
-            # per album vs N calls per album of N tracks.
-            self._release_cache[release_mbid] = mb_release_data
-
-            # Every resolvable field is emitted as a claim only — resolution is
-            # the sole writer (updates carries just identity + match metadata).
-            # Title re-cases a matching local title but never replaces a
-            # different one (a fuzzy match can misidentify the edition).
-            # genre/year/language have a competing local tag (observed) that
-            # outranks this inferred claim, so the local value wins when present;
-            # original_year has no local tag, so MB fills it uncontested.
-            claims = inferred_claims(
-                f"musicbrainz:{release_mbid}",
-                {
-                    "title": mb_release_data.get("title") or best.get("title"),
-                    "genre": genre,
-                    "year": year,
-                    "original_year": original_year,
-                    "language": language,
-                },
-            )
-
-            return {"updates": updates, "mbid": release_mbid, "claims": claims}
+            return self._identified_release(best, best_similarity, mb_release_data)
 
         except musicbrainzngs.NetworkError as e:
             raise_musicbrainz_unreachable(e)
@@ -753,6 +735,149 @@ class MusicBrainzPlugin(EnricherPlugin):
         except Exception as e:
             logger.error(f"Error enriching album {album['title']}: {str(e)}")
             return None
+
+    def _identified_release(
+        self, best: Dict, best_similarity: float, mb_release_data: Dict
+    ) -> Dict:
+        """What the enricher records of the release an album was matched to:
+        its identity, and every field it resolves as a claim."""
+        release_mbid = best["id"]
+        updates = {
+            "mbid": release_mbid,
+            "match_score": int(best.get("ext:score", 0)),
+            "match_similarity": round(best_similarity * 100),
+        }
+
+        genre = None
+        if mb_release_data.get("tag-list"):
+            sorted_tags = sorted(
+                mb_release_data["tag-list"],
+                key=lambda x: int(x.get("count", 0)),
+                reverse=True,
+            )
+            genre = sorted_tags[0]["name"]
+
+        year = None
+        if "date" in mb_release_data:
+            try:
+                year = int(mb_release_data["date"].split("-")[0])
+            except (ValueError, IndexError):
+                pass
+
+        # Lyrics language (ISO 639-3, e.g. "ita") — drives language queries
+        # and disambiguates nationality ones (an Italian-language track by a
+        # non-Italian artist).
+        text_rep = mb_release_data.get("text-representation") or {}
+        language = text_rep.get("language")
+
+        # First-release year of the *release group* — the era this music is
+        # from, as opposed to `year` (this pressing/reissue). A 2010
+        # compilation of 80s songs keeps year=2010 but original_year=198x, so
+        # "80s" era queries match the music, not the CD manufacturing date.
+        rg = mb_release_data.get("release-group") or {}
+        original_year = None
+        first_release = rg.get("first-release-date")
+        if first_release:
+            try:
+                original_year = int(first_release.split("-")[0])
+            except (ValueError, IndexError):
+                pass
+
+        # Cache the release detail so the per-track enrichment below
+        # (which needs the same tracklist to look up each recording's
+        # disc/track position) doesn't refetch — one extra API call
+        # per album vs N calls per album of N tracks.
+        self._release_cache[release_mbid] = mb_release_data
+
+        # Every resolvable field is emitted as a claim only — resolution is
+        # the sole writer (updates carries just identity + match metadata).
+        # Title re-cases a matching local title but never replaces a
+        # different one (a fuzzy match can misidentify the edition).
+        # genre/year/language have a competing local tag (observed) that
+        # outranks this inferred claim, so the local value wins when present;
+        # original_year has no local tag, so MB fills it uncontested.
+        claims = inferred_claims(
+            f"musicbrainz:{release_mbid}",
+            {
+                "title": mb_release_data.get("title") or best.get("title"),
+                "genre": genre,
+                "year": year,
+                "original_year": original_year,
+                "language": language,
+            },
+        )
+
+        return {"updates": updates, "mbid": release_mbid, "claims": claims}
+
+    async def _album_by_tag_id(
+        self, album: Dict, local_tracks: List[Dict]
+    ) -> Optional[Dict]:
+        """The release its tracks' tags name by MusicBrainz id, looked up by
+        that id, when its title is close to the album's or its tracklist
+        lines up with the album's; None to search for it instead.
+
+        @raise musicbrainzngs.NetworkError When MusicBrainz cannot be
+            reached, as a search would.
+        """
+        mbid = album.get("tag_release_id")
+        if not mbid:
+            return None
+        try:
+            release = (
+                await mb_call(
+                    musicbrainzngs.get_release_by_id,
+                    mbid,
+                    includes=["recordings", "artist-credits", "tags", "release-groups"],
+                )
+            )["release"]
+        except musicbrainzngs.ResponseError as e:
+            logger.info(
+                "MusicBrainz has no release %s that the tags of %r name (%s); "
+                "searching instead",
+                mbid,
+                album["title"],
+                e,
+            )
+            return None
+        similarity = self._string_similarity(album["title"], release.get("title", ""))
+        alignment = self._align_release(local_tracks, release)
+        if (
+            similarity < self.string_similarity_threshold
+            and alignment.coverage < TRACKLIST_ACCEPT_COVERAGE
+        ):
+            logger.info(
+                "The tags of %r name MusicBrainz release %s, which is %r and "
+                "does not line up with it; searching instead",
+                album["title"],
+                mbid,
+                release.get("title"),
+            )
+            return None
+        await self._save_candidates(
+            album["id"],
+            [
+                {
+                    "release_id": mbid,
+                    "rg_id": (release.get("release-group") or {}).get("id"),
+                    "score": TAG_ID_SCORE,
+                    "coverage": alignment.coverage,
+                    "track_map": alignment.track_map,
+                    "status": "accepted"
+                    if alignment.coverage >= TRACKLIST_ACCEPT_COVERAGE
+                    else "candidate",
+                }
+            ],
+        )
+        return self._identified_release(
+            {"id": mbid, "ext:score": TAG_ID_SCORE}, similarity, release
+        )
+
+    async def _save_candidates(self, album_id: str, rows: List[Dict]) -> None:
+        """Record the releases an album was matched against, for review."""
+        try:
+            await self.db_manager.save_release_candidates(album_id, "musicbrainz", rows)
+        except Exception as e:  # observability must never break enrichment
+            logger.debug(f"Could not save release candidates: {e}")
 
     async def _get_release_detail(self, release_mbid: str) -> Optional[Dict]:
         """Return the recordings-include release detail for ``release_mbid``.
@@ -989,6 +1114,16 @@ class MusicBrainzPlugin(EnricherPlugin):
 
             # ---- Path 0: accepted release candidate's track_map ----
             mapped = await self._lookup_track_in_accepted_map(track)
+            tagged = track.get("tag_recording_id")
+            if tagged:
+                # The recording the file's own tags name; the map still
+                # places it on the release.
+                updates = {
+                    **(mapped or {}).get("updates", {}),
+                    "mbid": tagged,
+                    "match_score": TAG_ID_SCORE,
+                }
+                return {"updates": updates, "mbid": tagged}
             if mapped is not None:
                 return mapped
 
