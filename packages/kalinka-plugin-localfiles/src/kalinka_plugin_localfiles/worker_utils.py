@@ -16,7 +16,7 @@ import queue
 import random
 import sqlite3
 from contextvars import ContextVar
-from typing import Iterator, Optional
+from typing import Awaitable, Callable, Iterator, List, Optional, Sequence, TypeVar
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -131,6 +131,34 @@ def retry_db_locked(cls):
         if inspect.iscoroutinefunction(member):
             setattr(cls, name, retry_on_locked(member))
     return cls
+
+
+_Item = TypeVar("_Item")
+_Result = TypeVar("_Result")
+
+
+async def map_bounded(
+    items: Sequence[_Item],
+    work: Callable[[_Item], Awaitable[_Result]],
+    limit: int,
+) -> List[_Result]:
+    """``work`` over every item, at most ``limit`` at a time, the results
+    in the items' order. The first failure cancels what is still running
+    and is raised as it was."""
+    results: List[_Result] = [None] * len(items)  # type: ignore[list-item]
+    pending = iter(enumerate(items))
+
+    async def worker() -> None:
+        for index, item in pending:
+            results[index] = await work(item)
+
+    try:
+        async with asyncio.TaskGroup() as group:
+            for _ in range(min(max(limit, 1), len(items))):
+                group.create_task(worker())
+    except BaseExceptionGroup as failed:
+        raise failed.exceptions[0] from None
+    return results
 
 
 def stage_status(

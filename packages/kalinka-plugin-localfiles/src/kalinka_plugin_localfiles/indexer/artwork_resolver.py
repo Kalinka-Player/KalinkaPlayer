@@ -41,9 +41,11 @@ from ..utils.artwork_store import (
     artwork_lock,
     dhash_bytes,
     dhash_image,
+    image_workers,
     store_artwork_from_file,
     store_artwork_images,
 )
+from ..worker_utils import map_bounded
 from kalinka_plugin_sdk.media.folder_art import (
     EXACT,
     NAMED,
@@ -101,6 +103,9 @@ class ArtworkResolver:
     @param library_roots The configured music folders; never an album's.
     @param read_cover Reads a file's embedded cover, raising OSError when
         the file cannot be read.
+    @note Albums, and then the track covers that differ from them, are
+        resolved one per core at a time; each album's cover is decided and
+        written under its :func:`artwork_lock`.
     """
 
     def __init__(
@@ -172,11 +177,14 @@ class ArtworkResolver:
         reachable = {
             album_id: tracks for album_id, tracks in reachable.items() if tracks
         }
-        changed = 0
-        for album_id in sorted(reachable):
-            if album_id == "unknown_album" or album_id not in covers:
-                continue
-            if await self._resolve_album(
+        albums = [
+            album_id
+            for album_id in sorted(reachable)
+            if album_id != "unknown_album" and album_id in covers
+        ]
+
+        async def resolve(album_id: str) -> bool:
+            return await self._resolve_album(
                 album_id,
                 members[album_id],
                 owned[album_id],
@@ -187,8 +195,9 @@ class ArtworkResolver:
                 listings,
                 children,
                 dirty_dirs,
-            ):
-                changed += 1
+            )
+
+        changed = sum(await map_bounded(albums, resolve, image_workers()))
         await self._resolve_tracks(
             reachable, {row["id"]: row["image_url"] for row in rows}
         )
@@ -211,6 +220,7 @@ class ArtworkResolver:
         stored = await self.db.get_track_cover_origins()
         cached = await asyncio.to_thread(self._cached_covers, "track")
         wanted: Dict[str, Optional[str]] = {}
+        to_store: List[Tuple[str, List[Member]]] = []
         for album_id, tracks in members.items():
             cover = albums.get(album_id) or {}
             for track in tracks:
@@ -228,15 +238,19 @@ class ArtworkResolver:
                     (record.get("failed") and record.get("tracks") == tried)
                     or (not record.get("failed") and key in cached)
                 ):
-                    saved = await self._store_track_cover(key, group)
-                    if saved is None:
-                        for track in group:
-                            wanted[track.track_id] = current.get(track.track_id)
-                        continue
-                    record = {"failed": not saved}
-                if not record.get("failed"):
+                    to_store.append((key, group))
+                elif not record.get("failed"):
                     for track in group:
                         wanted[track.track_id] = f"{key}.jpg"
+        saved = await map_bounded(
+            to_store, lambda item: self._store_track_cover(*item), image_workers()
+        )
+        for (key, group), outcome in zip(to_store, saved):
+            for track in group:
+                if outcome is None:
+                    wanted[track.track_id] = current.get(track.track_id)
+                elif outcome:
+                    wanted[track.track_id] = f"{key}.jpg"
         await self.db.set_track_images(
             [
                 (image_url, track_id)

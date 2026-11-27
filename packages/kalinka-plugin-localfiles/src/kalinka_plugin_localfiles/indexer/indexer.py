@@ -63,7 +63,7 @@ from ..utils.artwork_store import (
 )
 from ..utils.watched_file import WatchedFile
 from ..utils.years import year_from_date
-from ..worker_utils import nudge
+from ..worker_utils import map_bounded, nudge
 from ..storage import (
     PROBE_TIMEOUT_S,
     ChangeKind,
@@ -2085,16 +2085,15 @@ class FileIndexer:
                 hashes[digest] = known
             elif self.storage.root_of(path, available_folders) is not None:
                 carriers.setdefault(digest, []).append(path)
-        workers = asyncio.Semaphore(image_workers())
+        async def decode(carrier: Tuple[str, List[str]]) -> Tuple[bool, Optional[str]]:
+            outcome = await asyncio.to_thread(self._hash_cover, *carrier)
+            await self._organized(1)
+            return outcome
 
-        async def decode(digest: str, paths: List[str]) -> None:
-            async with workers:
-                read, phash = await asyncio.to_thread(self._hash_cover, digest, paths)
+        decoded = await map_bounded(list(carriers.items()), decode, image_workers())
+        for digest, (read, phash) in zip(carriers, decoded):
             if read:
                 hashes[digest] = phash
-            await self._organized(1)
-
-        await asyncio.gather(*(decode(d, paths) for d, paths in carriers.items()))
         await self.db_manager.set_cover_hashes(hashes)
         return len(carriers)
 
