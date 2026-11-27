@@ -3,7 +3,7 @@ import os
 import time
 import aiosqlite
 import logging
-from typing import List, Dict, Mapping, Optional, Any, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 
 from ..album_stats_db import AlbumStatsDb
@@ -272,20 +272,24 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
         columns are written as read: a read failure raises before this, so a
         missing picture is a removed one. A picture's dHash is kept while
         its digest is unchanged; a new one waits for
-        :meth:`set_cover_hashes`."""
+        :meth:`set_cover_hashes`. ``tag_gaps`` lists what the tags left for
+        the path to say, which :meth:`write_path_fill` records next."""
         raw_tags = evidence.get("raw_tags")
         stream_info = evidence.get("stream_info")
         cue_tracks = evidence.get("cue_tracks")
+        tag_gaps = evidence.get("tag_gaps")
         async with self._open() as conn:
             await conn.execute(
                 """
                 INSERT INTO track_evidence
                     (track_id, raw_tags, stream_info, art_digest, art_type,
-                     cue_sheet, cue_tracks, import_batch, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     tag_gaps, cue_sheet, cue_tracks, import_batch, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(track_id) DO UPDATE SET
                     raw_tags     = excluded.raw_tags,
                     stream_info  = excluded.stream_info,
+                    tag_gaps     = excluded.tag_gaps,
+                    path_parse   = NULL,
                     art_phash    = CASE
                         WHEN excluded.art_digest = track_evidence.art_digest
                         THEN track_evidence.art_phash END,
@@ -305,6 +309,7 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
                     json.dumps(stream_info) if stream_info is not None else None,
                     evidence.get("art_digest"),
                     evidence.get("art_type"),
+                    json.dumps(tag_gaps) if tag_gaps else None,
                     evidence.get("cue_sheet"),
                     json.dumps(cue_tracks) if cue_tracks is not None else None,
                     evidence.get("import_batch"),
@@ -317,14 +322,14 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
         """All tracks paired with their track_evidence (empty dict if none),
         for the clustering pass."""
         _ev_cols = ("raw_tags", "stream_info", "art_phash", "cue_sheet",
-                    "cue_tracks", "import_batch")
+                    "cue_tracks", "import_batch", "path_parse")
         async with self._open() as conn:
             conn.row_factory = aiosqlite.Row
             cur = await conn.execute(
                 """
                 SELECT t.*, ar.name AS artist_name,
                        e.raw_tags, e.stream_info, e.art_phash,
-                       e.cue_sheet, e.cue_tracks, e.import_batch
+                       e.cue_sheet, e.cue_tracks, e.import_batch, e.path_parse
                 FROM tracks t
                 LEFT JOIN artists ar ON ar.id = t.artist_id
                 LEFT JOIN track_evidence e ON e.track_id = t.id
@@ -783,11 +788,13 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
         return row[0] if row and row[0] else None
 
     async def get_tracks_named_by_their_path(self, source: str) -> List[Dict]:
-        """Tracks whose title nothing but their own path ever supplied.
+        """Tracks whose title nothing but their own path ever supplied, read
+        before what their tags left out was recorded.
 
-        These are the only rows a new model may re-derive: a tag or an
-        external match resolved every other title, and re-deriving one of
-        those would undo it.
+        These are the only rows a new model may re-derive by reading them
+        again: a tag or an external match resolved every other title, and
+        re-deriving one of those would undo it. A row whose gaps were
+        recorded is re-derived from its path alone (:meth:`write_path_fill`).
         """
         async with self._open() as conn:
             conn.row_factory = aiosqlite.Row
@@ -799,11 +806,97 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
                   ON o.entity_type = 'track'
                  AND o.entity_id = t.id
                  AND o.field = 'title'
-                WHERE o.source = ?
+                LEFT JOIN track_evidence e ON e.track_id = t.id
+                WHERE o.source = ? AND e.tag_gaps IS NULL
                 """,
                 (source,),
             )
             return [dict(r) for r in await cursor.fetchall()]
+
+    async def get_tracks_awaiting_path_fill(
+        self,
+        stale_model: Optional[str] = None,
+        track_ids: Optional[Iterable[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Tracks whose tags left something out that their path has not yet
+        been asked for: ``id``, ``file_path``, ``tag_gaps`` and the
+        ``path_parse`` an older model left, if any.
+
+        @param stale_model Also those last filled by any model but this one.
+        @param track_ids Only these.
+        """
+        where = (
+            "e.tag_gaps IS NOT NULL AND (e.path_parse IS NULL "
+            "OR json_extract(e.path_parse, '$.model') IS NOT ?)"
+            if stale_model is not None
+            else "e.tag_gaps IS NOT NULL AND e.path_parse IS NULL"
+        )
+        params: List[Any] = [stale_model] if stale_model is not None else []
+        ids = list(track_ids) if track_ids is not None else None
+        if ids is not None:
+            where += f" AND e.track_id IN ({','.join('?' * len(ids))})"
+            params += ids
+        async with self._open() as conn:
+            cursor = await conn.execute(
+                "SELECT t.id, t.file_path, e.tag_gaps, e.path_parse "
+                "FROM track_evidence e JOIN tracks t ON t.id = e.track_id "
+                f"WHERE {where} ORDER BY t.file_path",
+                params,
+            )
+            return [
+                {
+                    "id": track_id,
+                    "file_path": path,
+                    "tag_gaps": json.loads(gaps),
+                    "path_parse": json.loads(parse) if parse else None,
+                }
+                for track_id, path, gaps, parse in await cursor.fetchall()
+            ]
+
+    async def get_path_fields(
+        self, track_ids: Iterable[str]
+    ) -> Dict[str, Dict[str, Any]]:
+        """Each track's fields a path can supply, and its album, by id."""
+        ids = list(track_ids)
+        if not ids:
+            return {}
+        async with self._open() as conn:
+            conn.row_factory = aiosqlite.Row
+            cursor = await conn.execute(
+                "SELECT id, title, artist_id, track_number, disc_number, "
+                "album_id FROM tracks "
+                f"WHERE id IN ({','.join('?' * len(ids))})",
+                ids,
+            )
+            return {row["id"]: dict(row) for row in await cursor.fetchall()}
+
+    async def write_path_fill(
+        self, track_id: str, fields: Mapping[str, Any], path_parse: str
+    ) -> None:
+        """Give a track the ``fields`` its path supplied, and record what
+        the path said. A changed track is enriched again."""
+        async with self._open() as conn:
+            if fields:
+                await conn.execute(
+                    f"UPDATE tracks SET {', '.join(f'{name} = ?' for name in fields)}, "
+                    "enriched = 0, last_updated = ? WHERE id = ?",
+                    [*fields.values(), int(time.time()), track_id],
+                )
+            await conn.execute(
+                "UPDATE track_evidence SET path_parse = ? WHERE track_id = ?",
+                (path_parse, track_id),
+            )
+            await conn.commit()
+
+    async def fill_album_year(self, album_id: str, year: int) -> bool:
+        """Give an album without a year this one, and say whether it took."""
+        async with self._open() as conn:
+            cursor = await conn.execute(
+                "UPDATE albums SET year = ? WHERE id = ? AND year IS NULL",
+                (year, album_id),
+            )
+            await conn.commit()
+            return cursor.rowcount > 0
 
     async def get_scan_progress(self) -> Optional[Dict]:
         """Read the scan progress published by :meth:`set_scan_progress`.
