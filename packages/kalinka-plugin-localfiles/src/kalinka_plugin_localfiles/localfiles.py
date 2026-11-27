@@ -2165,6 +2165,12 @@ class LocalFilesInputModule(InputModule):
             "scanning": scanning,
             "last_scan_at": scan.get("last_scan_at"),
         }
+        # Zero between scans, so it never moves what is done of the pipeline.
+        organizing = scan.get("organizing") or {}
+        organizing_total = organizing.get("total", 0) if scanning else 0
+        result["organizing"] = stage_status(
+            organizing_total, done=min(organizing.get("done", 0), organizing_total)
+        )
 
         if self.config.enricher.enabled:
             try:
