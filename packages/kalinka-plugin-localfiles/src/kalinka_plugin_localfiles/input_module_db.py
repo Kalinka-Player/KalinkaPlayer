@@ -543,6 +543,8 @@ class LocalFilesInputModuleDb:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA busy_timeout=5000")
+        # Playlists and play history are written here, and no scan can write them again.
+        conn.execute("PRAGMA synchronous=FULL")
         conn.create_function("fold", 1, _sql_fold, deterministic=True)
         conn.create_function("has_genre", 2, _sql_has_genre, deterministic=True)
         return conn
