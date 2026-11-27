@@ -10,6 +10,8 @@ library as it changes, and a pass over an unchanged album opens nothing.
 import json
 import os
 import sqlite3
+import threading
+import time
 from contextlib import closing
 
 import numpy as np
@@ -22,6 +24,7 @@ from PIL import Image
 
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_schema import init_db
+from kalinka_plugin_localfiles.indexer import artwork_resolver
 from kalinka_plugin_localfiles.indexer.indexer import FileIndexer, _worth_indexing
 from kalinka_plugin_localfiles.indexer.indexer_db import AsyncIndexerDb
 from kalinka_plugin_localfiles.storage import ChangeKind
@@ -602,6 +605,41 @@ class TestChanges:
 
 
 class TestCost:
+    @pytest.mark.asyncio
+    async def test_albums_are_covered_one_per_core_at_a_time(
+        self, indexer, monkeypatch
+    ):
+        """A small board's four cores decode four covers at once; a single
+        core one."""
+        fi, db, music_dir, config = indexer
+        for n in range(6):
+            await _index(
+                fi,
+                _flac(music_dir / f"Album {n}" / "01.flac", f"Album {n}",
+                      cover=patterned_png(n + 1)),
+            )
+        running = peak = 0
+        lock = threading.Lock()
+        store = artwork_resolver.store_artwork_images
+
+        def counted(*args, **kwargs):
+            nonlocal running, peak
+            with lock:
+                running += 1
+                peak = max(peak, running)
+            time.sleep(0.05)
+            try:
+                return store(*args, **kwargs)
+            finally:
+                with lock:
+                    running -= 1
+
+        monkeypatch.setattr(artwork_resolver, "store_artwork_images", counted)
+        monkeypatch.setattr(artwork_resolver, "image_workers", lambda: 3)
+
+        assert await fi.resolve_artwork([str(music_dir)]) == 6
+        assert peak == 3
+
     @pytest.mark.asyncio
     async def test_a_second_pass_opens_nothing(self, indexer, monkeypatch):
         fi, db, music_dir, config = indexer
