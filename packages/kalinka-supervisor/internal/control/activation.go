@@ -73,6 +73,10 @@ func NewSetupHandler(setup NetworkSetup, port func() int, webDir string) http.Ha
 			}
 			return
 		}
+		// The bundle is megabytes; revalidate it rather than re-download it on each reload.
+		if name != "index.html" {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		files.ServeHTTP(w, r)
 	})
 }

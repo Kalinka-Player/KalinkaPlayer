@@ -313,3 +313,31 @@ func TestActivationPageLoadsItsStylesheetAndIconFromTheHotspot(t *testing.T) {
 		}
 	}
 }
+
+func TestWebBuildAssetsRevalidateWhileThePageStaysUncached(t *testing.T) {
+	dir := stageWebBuild(t, map[string]string{
+		"index.html":               "app",
+		"activate.html":            "page",
+		"main.dart.js":             "bundle",
+		"canvaskit/canvaskit.wasm": "wasm",
+	})
+	h := NewSetupHandler(nil, func() int { return 8000 }, dir)
+	for path, want := range map[string]string{
+		"/main.dart.js":             "no-cache",
+		"/canvaskit/canvaskit.wasm": "no-cache",
+		"/?setup=network":           "no-store",
+		"/activate":                 "no-store",
+	} {
+		w := serve(h, http.MethodGet, path, "", func(r *http.Request) { r.Host = wifi.APAddress })
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s = HTTP %d: %s", path, w.Code, w.Body.String())
+		}
+		if got := w.Header().Get("Cache-Control"); got != want {
+			t.Errorf("%s Cache-Control %q; want %q", path, got, want)
+		}
+	}
+	w := serve(h, http.MethodGet, "/main.dart.js", "", func(r *http.Request) { r.Host = wifi.APAddress })
+	if w.Header().Get("Last-Modified") == "" {
+		t.Errorf("main.dart.js has no Last-Modified to revalidate against")
+	}
+}
