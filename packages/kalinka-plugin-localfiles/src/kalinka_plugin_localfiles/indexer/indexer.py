@@ -26,6 +26,7 @@ from typing import (
 
 from pathlib import Path
 
+import mutagen
 from mutagen.mp3 import MP3
 from mutagen.flac import FLAC
 from mutagen.oggvorbis import OggVorbis
@@ -69,6 +70,7 @@ from ..storage import (
     ChangeKind,
     ChangeWatcher,
     DirEntry,
+    FileStat,
     FileStorage,
     RootStatus,
     StorageResolver,
@@ -83,14 +85,14 @@ from ..utils.name_utils import (
     clean_display_name,
     repair_tag_text,
 )
-from .cue import find_cue_for, parse_cue
+from .cue import CueSheets
 from .id_generator import (
     generate_artist_id,
     generate_album_id,
     generate_track_id,
 )
 from .artwork_resolver import ArtworkResolver, Listings
-from .indexer_db import AsyncIndexerDb
+from .indexer_db import AsyncIndexerDb, IndexedKeys
 from .source_retries import SourceRetries
 from .startup_walk import StartupWalk
 from .tag_ids import TAG_IDS_VERSION, tag_ids_from_raw
@@ -111,6 +113,20 @@ from ..clustering.classify import (  # noqa: E402
 
 # Base64 images, kept out of the evidence as APIC frames are for ID3.
 _PICTURE_COMMENTS = ("metadata_block_picture", "coverart")
+
+
+def _comment_lists(comments) -> Dict[str, List[str]]:
+    """Each key's values, read in one pass: mutagen's Vorbis comments, a
+    list of (key, value) pairs, look every key up by walking all of them."""
+    if isinstance(comments, mutagen.FileType):
+        comments = comments.tags or []
+    if isinstance(comments, list):
+        lists: Dict[str, List[str]] = {}
+        for key, value in comments:
+            lists.setdefault(key.lower(), []).append(value)
+        return lists
+    return {key: list(comments[key]) for key in comments.keys()}
+
 
 #: Bumped whenever the embedded-cover readers start choosing differently, so
 #: the covers of files already indexed are read once more. 1: ID3 pictures
@@ -233,6 +249,8 @@ _PLACEHOLDER_IDS = ("unknown_artist", "unknown_album")
 _PATHS_PER_FILL = 64
 # Stored tags read per transaction when a library's MusicBrainz ids are kept.
 _TAGS_PER_BACKFILL = 500
+# Fewer files cost less looked up one by one than every key the library holds loaded.
+_FILES_WORTH_LOADING_KEYS = 64
 
 
 #: The track columns a path can supply, by the tag gap each one fills.
@@ -283,6 +301,15 @@ def _filename_model_identity() -> str:
     )
 
 
+def _settled(stat: FileStat, quiescence_seconds: float) -> bool:
+    """Whether a file has gone unchanged long enough to be read. A negative
+    age is a clock ahead of ours, which says nothing either way."""
+    if quiescence_seconds <= 0:
+        return True
+    age = time.time() - stat.mtime_ns / 1_000_000_000
+    return not 0 <= age < quiescence_seconds
+
+
 def _indexed_as(track: Optional[Dict[str, Any]], size: int, mtime: int) -> bool:
     """Whether the library's row for a file records this size and mtime."""
     return (
@@ -303,6 +330,21 @@ class _ParentRow:
     new_row: Optional[Dict[str, Any]] = None
 
 
+class _WrittenTogether:
+    """What the files one transaction writes have already seen to, so the
+    rest of them need not: the artists and albums looked up or created,
+    the artist origins recorded, and the albums whose statistics are
+    brought up to date once all of them are written."""
+
+    __slots__ = ("artists", "artist_origins", "albums", "stale_albums")
+
+    def __init__(self) -> None:
+        self.artists: Set[str] = set()
+        self.artist_origins: Set[Tuple[str, bool]] = set()
+        self.albums: Set[str] = set()
+        self.stale_albums: Set[str] = set()
+
+
 class _PathFill(NamedTuple):
     """What one pass of :meth:`FileIndexer._fill_from_paths` did."""
 
@@ -315,6 +357,9 @@ class _PathFill(NamedTuple):
 
 
 class FileIndexer:
+    #: The cue sheets of the files being indexed, while a batch of them is.
+    _cue_sheets: Optional[CueSheets] = None
+
     def __init__(
         self,
         config: LocalFilesConfig,
@@ -813,13 +858,29 @@ class FileIndexer:
         for the next scan too, rather than each paying for a connection that
         will not come.
         """
+        self._cue_sheets = CueSheets()
+        try:
+            await self._index_listed(files, changed_items)
+        finally:
+            self._cue_sheets = None
+
+    async def _index_listed(
+        self, files: List[DirEntry], changed_items: Dict[str, Set[str]]
+    ) -> None:
         unreadable: List[Tuple[str, OSError]] = []
         pacer = WritePacer()
-        read: List[Tuple[str, Callable[[], Awaitable[Dict]]]] = []
+        read: List[Tuple[str, Callable[..., Awaitable[Dict]]]] = []
+        indexed = (
+            await self.db_manager.get_indexed_keys()
+            if len(files) > _FILES_WORTH_LOADING_KEYS
+            else None
+        )
         for position, listed in enumerate(files):
             file_path = listed.path
             try:
-                write = await self._read_file(file_path, listed=listed)
+                write = await self._read_file(
+                    file_path, listed=listed, indexed=indexed
+                )
                 if write is not None:
                     read.append((file_path, write))
                     pacer.queued()
@@ -859,7 +920,7 @@ class FileIndexer:
 
     async def _write_read_files(
         self,
-        read: List[Tuple[str, Callable[[], Awaitable[Dict]]]],
+        read: List[Tuple[str, Callable[..., Awaitable[Dict]]]],
         changed_items: Dict[str, Set[str]],
         pacer: WritePacer,
     ) -> None:
@@ -869,7 +930,10 @@ class FileIndexer:
         started = time.monotonic()
 
         async def write_all() -> List[Optional[Dict]]:
-            return [await write() for _, write in read]
+            together = _WrittenTogether()
+            outcomes = [await write(together) for _, write in read]
+            await self._wrote_together(together)
+            return outcomes
 
         try:
             async with shared_connection(self.config.db_path):
@@ -889,8 +953,13 @@ class FileIndexer:
                     if value:
                         changed_items[key].add(value)
 
+    async def _wrote_together(self, together: _WrittenTogether) -> None:
+        """Finish what the files written together left until all were."""
+        for album_id in together.stale_albums:
+            await self.db_manager.update_album_stats(album_id)
+
     async def _write_read_file(
-        self, file_path: str, write: Callable[[], Awaitable[Dict]]
+        self, file_path: str, write: Callable[..., Awaitable[Dict]]
     ) -> Optional[Dict]:
         """One file's rows on their own; None when they could not be written."""
         try:
@@ -1047,7 +1116,8 @@ class FileIndexer:
         file_path: str,
         force: bool = False,
         listed: Optional[DirEntry] = None,
-    ) -> Optional[Callable[[], Awaitable[Dict[str, Optional[str]]]]]:
+        indexed: Optional[IndexedKeys] = None,
+    ) -> Optional[Callable[..., Awaitable[Dict[str, Optional[str]]]]]:
         """Read everything a music file's rows need, and give back what
         writes them, inside a transaction the caller begins; None when there
         is nothing to write. Its picture is named, not decoded.
@@ -1056,6 +1126,8 @@ class FileIndexer:
             it already shows the size and mtime the library holds, the file
             is not measured again: on a share, a scan of an unchanged
             library then costs a round trip per folder rather than per file.
+        @param indexed What the library held when the scan began; a file it
+            has no rows for is then not looked up.
         """
         # Access boundary: never index a file whose canonical path escapes the
         # configured music folders — e.g. a symlink sitting under a watched
@@ -1074,17 +1146,52 @@ class FileIndexer:
         # event. Only the retry scheduler claims and removes that deadline.
         if file_path in self._deferred_files:
             return None
-        if not force and await self._listed_as_indexed(file_path, listed):
+        known_path = indexed is None or file_path in indexed.track_paths
+        if not force and known_path and await self._listed_as_indexed(file_path, listed):
             logger.debug(f"File unchanged, skipping: {file_path}")
             return None
 
+        storage = self.storage.for_path(file_path)
+        quiescence_seconds = self.config.quiescence_seconds
+
+        def read_then_measure() -> Tuple[Optional[Dict], Optional[FileStat]]:
+            metadata = self._extract_metadata(storage, file_path)
+            # A writer can resume after the quiescence check, including during parsing.
+            try:
+                return metadata, storage.stat(file_path)
+            except FileNotFoundError:
+                return metadata, None
+
+        # A file the library has no rows for, that has settled and cannot be
+        # one moved here, is read in the same trip off the loop that measures it.
+        unseen = (
+            indexed is not None
+            and not known_path
+            and file_path not in indexed.failed_paths
+        )
+
+        def measure() -> Tuple[Optional[FileStat], Optional[Tuple]]:
+            try:
+                stat = storage.stat(file_path)
+            except FileNotFoundError:
+                return None, None
+            if (
+                unseen
+                and _settled(stat, quiescence_seconds)
+                and (
+                    stat.identity is None
+                    or (stat.identity.device, stat.identity.inode)
+                    not in indexed.identities
+                )
+            ):
+                return stat, read_then_measure()
+            return stat, None
+
         # A file that is gone is nothing to index. Any other failure to
         # measure it is the storage's, and the caller decides what that means.
-        storage = self.storage.for_path(file_path)
-        try:
-            stat = await asyncio.to_thread(storage.stat, file_path)
-        except FileNotFoundError as e:
-            logger.debug(f"File disappeared before processing: {file_path} ({e})")
+        stat, read_already = await asyncio.to_thread(measure)
+        if stat is None:
+            logger.debug(f"File disappeared before processing: {file_path}")
             self._vanished.add(file_path)
             return None
 
@@ -1097,33 +1204,31 @@ class FileIndexer:
         # unsynchronised NAS reports; waiting out the skew would stall the scan
         # for hours per file, and the heuristic cannot say anything either way.
         # Exact mtime: whole seconds would make a file up to a second older.
-        quiescence_seconds = self.config.quiescence_seconds
-        if quiescence_seconds > 0:
+        if not _settled(stat, quiescence_seconds):
             age = time.time() - stat.mtime_ns / 1_000_000_000
-            if 0 <= age < quiescence_seconds:
-                await asyncio.sleep(quiescence_seconds - age)
-                try:
-                    stat_after = await asyncio.to_thread(storage.stat, file_path)
-                except FileNotFoundError:
-                    logger.debug(
-                        f"File disappeared during quiescence wait: {file_path}"
-                    )
-                    self._vanished.add(file_path)
-                    return None
-                if (
-                    stat_after.size != stat.size
-                    or stat_after.mtime_ns != stat.mtime_ns
-                ):
-                    logger.debug(
-                        f"File still being written, deferring: {file_path} "
-                        f"(size {stat.size}->{stat_after.size}, "
-                        f"mtime {stat.mtime}->{stat_after.mtime})"
-                    )
-                    self._deferred_files[file_path] = (
-                        time.monotonic() + max(1.0, quiescence_seconds)
-                    )
-                    return None
-                stat = stat_after
+            await asyncio.sleep(quiescence_seconds - age)
+            try:
+                stat_after = await asyncio.to_thread(storage.stat, file_path)
+            except FileNotFoundError:
+                logger.debug(
+                    f"File disappeared during quiescence wait: {file_path}"
+                )
+                self._vanished.add(file_path)
+                return None
+            if (
+                stat_after.size != stat.size
+                or stat_after.mtime_ns != stat.mtime_ns
+            ):
+                logger.debug(
+                    f"File still being written, deferring: {file_path} "
+                    f"(size {stat.size}->{stat_after.size}, "
+                    f"mtime {stat.mtime}->{stat_after.mtime})"
+                )
+                self._deferred_files[file_path] = (
+                    time.monotonic() + max(1.0, quiescence_seconds)
+                )
+                return None
+            stat = stat_after
 
         file_size = stat.size
         modified_time = stat.mtime
@@ -1136,10 +1241,16 @@ class FileIndexer:
         # tracks table stays on second-resolution modified_time.
         mtime_ns = stat.mtime_ns
 
-        existing_track = await self.db_manager.get_track_by_path(file_path)
+        existing_track = (
+            await self.db_manager.get_track_by_path(file_path) if known_path else None
+        )
         # Storage that will not identify a file cannot have a move detected
         # on it; such a rename reads as a new file plus a stale row.
-        if existing_track is None and identity is not None:
+        if (
+            existing_track is None
+            and identity is not None
+            and (indexed is None or (device_id, inode) in indexed.identities)
+        ):
             # Move/rename detection: an unknown path whose (device, inode)
             # matches a known file — with the same size and the old path gone —
             # is that file after a rename, not a new one. Re-point the paths
@@ -1175,7 +1286,11 @@ class FileIndexer:
         # still being uploaded changes size/mtime between scans, so it keeps
         # a different key here and is retried until it stabilizes — only a
         # genuinely broken, unchanging file stays parked.
-        failure = await self.db_manager.get_failure(file_path)
+        failure = (
+            await self.db_manager.get_failure(file_path)
+            if indexed is None or file_path in indexed.failed_paths
+            else None
+        )
         if (
             failure
             and failure["modified_time"] == mtime_ns
@@ -1187,13 +1302,10 @@ class FileIndexer:
             )
             return None
 
-        metadata = await asyncio.to_thread(
-            self._extract_metadata, storage, file_path
+        metadata, after_read = read_already or await asyncio.to_thread(
+            read_then_measure
         )
-        # A writer can resume after the quiescence check, including during parsing.
-        try:
-            after_read = await asyncio.to_thread(storage.stat, file_path)
-        except FileNotFoundError:
+        if after_read is None:
             self._vanished.add(file_path)
             return None
         if (
@@ -1238,7 +1350,7 @@ class FileIndexer:
             else None
         )
         artist = self._artist_for(metadata, None)
-        album = await self._album_for(metadata, file_path, artist.id)
+        album = self._album_for(metadata, file_path, artist.id)
         track_number = metadata.get("track_number")
         disc_number = metadata.get("disc_number")
         tagged_title = metadata.get("title")
@@ -1283,9 +1395,13 @@ class FileIndexer:
         }
 
         # Database calls only: every other writer waits for the transaction.
-        async def write_rows() -> Dict[str, Optional[str]]:
-            artist_created = await self._write_artist(artist, metadata)
-            album_created = await self._write_album(album, metadata)
+        async def write_rows(
+            together: Optional[_WrittenTogether] = None,
+        ) -> Dict[str, Optional[str]]:
+            alone = together is None
+            together = together or _WrittenTogether()
+            artist_created = await self._write_artist(artist, metadata, together)
+            album_created = await self._write_album(album, metadata, together)
             if existing_track is None:
                 await self.db_manager.insert_track(track_data)
             else:
@@ -1311,10 +1427,13 @@ class FileIndexer:
                     _filename_model_identity(),
                     filled,
                 )
-            await self.db_manager.update_album_stats(album.id)
+            together.stale_albums.add(album.id)
             # Successfully indexed — drop any stale failure record (e.g. an
             # earlier partial upload that has since completed).
-            await self.db_manager.clear_failure(file_path)
+            if indexed is None or file_path in indexed.failed_paths:
+                await self.db_manager.clear_failure(file_path)
+            if alone:
+                await self._wrote_together(together)
             created = next(iter(filled.artists), None)
             return {
                 "artists": artist.id if artist_created else created,
@@ -1350,23 +1469,37 @@ class FileIndexer:
             },
         )
 
-    async def _write_artist(self, artist: _ParentRow, metadata: Dict) -> bool:
+    async def _write_artist(
+        self,
+        artist: _ParentRow,
+        metadata: Dict,
+        together: Optional[_WrittenTogether] = None,
+    ) -> bool:
         """Whether the artist row was created."""
-        # Checked in the transaction, or INSERT OR REPLACE wipes a newer row.
-        created = await self.db_manager.get_artist_by_id(artist.id) is None
-        if created:
-            await self.db_manager.insert_artist(artist.new_row)
-        await self._record_origin(
-            "artist", artist.id, "name",
-            from_tag=bool(metadata.get("artist")), path_source=FOLDER_NAME,
-        )
+        together = together or _WrittenTogether()
+        created = False
+        if artist.id not in together.artists:
+            # Checked in the transaction, or INSERT OR REPLACE wipes a newer row.
+            created = await self.db_manager.get_artist_by_id(artist.id) is None
+            if created:
+                await self.db_manager.insert_artist(artist.new_row)
+            together.artists.add(artist.id)
+        from_tag = bool(metadata.get("artist"))
+        if (artist.id, from_tag) not in together.artist_origins:
+            await self._record_origin(
+                "artist", artist.id, "name",
+                from_tag=from_tag, path_source=FOLDER_NAME,
+            )
+            together.artist_origins.add((artist.id, from_tag))
         return created
 
-    async def _album_for(
+    def _album_for(
         self, metadata: Dict, file_path: str, artist_id: str
     ) -> _ParentRow:
-        """The album row this file belongs to. Its cover is the cover pass's
-        to store, once the clustering pass has settled the album.
+        """The album row this file belongs to, as it is created should the
+        library not have it yet; the transaction writing the file's rows
+        looks. Its cover is the cover pass's to store, once the clustering
+        pass has settled the album.
 
         Only a tag titles an album here. A folder name is one folder's worth
         of evidence and the clustering pass at the end of the scan is what
@@ -1378,10 +1511,6 @@ class FileIndexer:
         raw = self._repair_tag_text(metadata.get("album", "Unknown Album"))
         title = clean_display_name(raw) or "Unknown Album"
         album_id = generate_album_id(title, album_folder_for_path(file_path))
-
-        if await self.db_manager.get_album_by_id(album_id) is not None:
-            return _ParentRow(album_id)
-
         album_data: Dict[str, Any] = {
             "id": album_id,
             "title": title,
@@ -1396,13 +1525,15 @@ class FileIndexer:
             album_data["genre"] = metadata["genre"]
         return _ParentRow(album_id, album_data)
 
-    async def _write_album(self, album: _ParentRow, metadata: Dict) -> bool:
+    async def _write_album(
+        self, album: _ParentRow, metadata: Dict, together: _WrittenTogether
+    ) -> bool:
         """Whether the album row was created."""
-        # Looked up again inside the transaction, as for the artist.
-        if (
-            album.new_row is None
-            or await self.db_manager.get_album_by_id(album.id) is not None
-        ):
+        if album.id in together.albums:
+            return False
+        together.albums.add(album.id)
+        # Checked in the transaction, as for the artist.
+        if await self.db_manager.get_album_by_id(album.id) is not None:
             return False
         await self.db_manager.insert_album(album.new_row)
         if "year" in album.new_row:
@@ -1740,10 +1871,11 @@ class FileIndexer:
         """Fill blank fields from a sibling .cue (embedded tags still win) and
         stash the tracklist as evidence. Untagged single-file rips carry their
         real metadata in the .cue, not the folder name."""
-        cue_path = find_cue_for(storage, file_path)
+        sheets = self._cue_sheets or CueSheets()
+        cue_path = sheets.find_for(storage, file_path)
         if not cue_path:
             return
-        sheet = parse_cue(storage, cue_path)
+        sheet = sheets.parse(storage, cue_path)
         if sheet is None:
             return
 
@@ -1917,6 +2049,7 @@ class FileIndexer:
             whatever the container.
         @param info The mutagen stream information of the audio.
         """
+        comments = _comment_lists(comments)
         metadata["duration"] = int(info.length)
         if "title" in comments:
             metadata["title"] = comments["title"][0]
@@ -1948,8 +2081,8 @@ class FileIndexer:
         # Every Vorbis comment verbatim (incl. albumartist/compilation) +
         # stream info. Keys can repeat, so values are lists.
         metadata["raw_tags"] = {
-            key: list(comments[key])
-            for key in comments.keys()
+            key: values
+            for key, values in comments.items()
             if key not in _PICTURE_COMMENTS
         }
         metadata["stream_info"] = {

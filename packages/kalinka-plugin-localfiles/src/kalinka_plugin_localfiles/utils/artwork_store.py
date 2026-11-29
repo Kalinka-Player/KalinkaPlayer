@@ -133,10 +133,22 @@ def dhash_image(img: Image.Image) -> str:
     return f"{bits:016x}"
 
 
+_DIGESTED_END = 8 * 1024
+
+
 def picture_digest(image_data: bytes) -> str:
-    """Names an encoded picture by its bytes, without decoding it. Files
-    carrying the same picture share it, so it is decoded once for all."""
-    return hashlib.blake2b(image_data, digest_size=16).hexdigest()
+    """Names an encoded picture without decoding it, by its length and its
+    first and last 8 KiB: two pictures that differ differ there, in the
+    headers or in the last of the compressed data, and a scan of a sleeve
+    can run to megabytes. Files carrying the same picture share it, so it
+    is decoded once for all."""
+    digest = hashlib.blake2b(len(image_data).to_bytes(8, "little"), digest_size=16)
+    if len(image_data) <= 2 * _DIGESTED_END:
+        digest.update(image_data)
+    else:
+        digest.update(image_data[:_DIGESTED_END])
+        digest.update(image_data[-_DIGESTED_END:])
+    return digest.hexdigest()
 
 
 def image_workers() -> int:

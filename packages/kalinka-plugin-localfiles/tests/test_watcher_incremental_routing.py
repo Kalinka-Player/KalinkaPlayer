@@ -39,7 +39,7 @@ def _instrument(fi, monkeypatch):
     read for the batch to write together."""
     processed, cleanups = [], []
 
-    async def fake_process(path, listed=None, force=False):
+    async def fake_process(path, listed=None, force=False, indexed=None):
         processed.append(path)
         return None
 

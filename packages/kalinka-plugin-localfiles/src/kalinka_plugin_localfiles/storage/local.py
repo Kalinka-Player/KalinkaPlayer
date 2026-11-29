@@ -11,6 +11,7 @@ inotify.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 from pathlib import Path
@@ -98,10 +99,19 @@ class LocalStorage(FileStorage):
         walked around."""
         if not path:
             return False
-        try:
-            target = str(Path(path).expanduser().resolve())
-        except (OSError, RuntimeError, ValueError):
+        expanded = os.path.expanduser(path)
+        if expanded.startswith("~"):
             return False
+        try:
+            target = os.path.realpath(expanded)
+        except (OSError, ValueError):
+            return False
+        # realpath passes over a symlink loop; a stat shows it, as Path.resolve does.
+        try:
+            os.stat(target)
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                return False
         return any(is_within(target, root) for root in roots)
 
     def listdir(self, path: str) -> list[DirEntry]:
