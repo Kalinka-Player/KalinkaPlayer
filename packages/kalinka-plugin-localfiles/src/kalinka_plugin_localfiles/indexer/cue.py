@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from ..storage import FileStorage
 
@@ -144,35 +144,61 @@ def parse_cue(storage: FileStorage, path: str) -> Optional[CueSheet]:
     return sheet
 
 
-def find_cue_for(storage: FileStorage, audio_path: str) -> Optional[str]:
-    """Locate a sibling .cue describing this audio file.
+class CueSheets:
+    """Finds and parses the cue sheets beside audio files, listing each
+    directory and parsing each sheet once: a scan reads every file of an
+    album folder in turn, and each would otherwise list it again.
 
-    Prefers a same-stem .cue (the common single-file-rip layout); otherwise
-    scans the directory for a .cue whose FILE line references this file.
-    One directory listing either way, which is what keeps it affordable
-    over a share.
+    @note Keeps what it listed and parsed for as long as it lives, so it is
+        made for one scan; one thread uses it at a time.
     """
-    directory = os.path.dirname(audio_path)
-    base = os.path.basename(audio_path)
-    stem = os.path.splitext(base)[0]
 
-    try:
-        entries = storage.listdir(directory)
-    except OSError:
+    def __init__(self) -> None:
+        self._listed: Dict[str, List] = {}
+        self._parsed: Dict[str, Optional[CueSheet]] = {}
+
+    def find_for(self, storage: FileStorage, audio_path: str) -> Optional[str]:
+        """Locate a sibling .cue describing this audio file.
+
+        Prefers a same-stem .cue (the common single-file-rip layout);
+        otherwise scans the directory for a .cue whose FILE line references
+        this file. One directory listing either way, which is what keeps it
+        affordable over a share.
+        """
+        directory = os.path.dirname(audio_path)
+        base = os.path.basename(audio_path)
+        stem = os.path.splitext(base)[0]
+
+        candidates = self._listed.get(directory)
+        if candidates is None:
+            try:
+                entries = storage.listdir(directory)
+            except OSError:
+                return None
+            candidates = [e for e in entries if e.name.lower().endswith(".cue")]
+            self._listed[directory] = candidates
+
+        same_stem = stem.lower() + ".cue"
+        for entry in candidates:
+            if entry.name.lower() == same_stem:
+                return entry.path
+
+        # sorted() so several cue files resolve deterministically (listing order
+        # is storage-defined).
+        for entry in sorted(candidates, key=lambda e: e.name):
+            sheet = self.parse(storage, entry.path)
+            if sheet and any(
+                os.path.basename(f.name).lower() == base.lower() for f in sheet.files
+            ):
+                return entry.path
         return None
 
-    same_stem = stem.lower() + ".cue"
-    candidates = [entry for entry in entries if entry.name.lower().endswith(".cue")]
-    for entry in candidates:
-        if entry.name.lower() == same_stem:
-            return entry.path
+    def parse(self, storage: FileStorage, cue_path: str) -> Optional[CueSheet]:
+        if cue_path not in self._parsed:
+            self._parsed[cue_path] = parse_cue(storage, cue_path)
+        return self._parsed[cue_path]
 
-    # sorted() so several cue files resolve deterministically (listing order
-    # is storage-defined).
-    for entry in sorted(candidates, key=lambda e: e.name):
-        sheet = parse_cue(storage, entry.path)
-        if sheet and any(
-            os.path.basename(f.name).lower() == base.lower() for f in sheet.files
-        ):
-            return entry.path
-    return None
+
+def find_cue_for(storage: FileStorage, audio_path: str) -> Optional[str]:
+    """:meth:`CueSheets.find_for`, listing afresh."""
+    return CueSheets().find_for(storage, audio_path)

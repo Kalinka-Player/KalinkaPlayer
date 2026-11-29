@@ -16,6 +16,7 @@ import aiosqlite
 import pytest
 
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
+from kalinka_plugin_localfiles import db_connection
 from kalinka_plugin_localfiles.db_connection import (
     LibraryDb,
     apply_library_pragmas,
@@ -25,6 +26,7 @@ from kalinka_plugin_localfiles.db_connection import (
 from kalinka_plugin_localfiles.db_schema import init_db
 from kalinka_plugin_localfiles.input_module_db import LocalFilesInputModuleDb
 from kalinka_plugin_localfiles.worker_utils import retry_on_locked
+from statement_trace import trace_statements
 
 
 class _Notes(LibraryDb):
@@ -94,7 +96,7 @@ def _create(path) -> str:
 async def _traced(connection) -> list:
     """Every statement ``connection`` runs from now on."""
     statements = []
-    await connection.set_trace_callback(statements.append)
+    await trace_statements(connection, statements)
     return statements
 
 
@@ -165,7 +167,7 @@ class TestWhenConnectionsAreShared:
         async with shared_connection(db_path):
             await _Notes(db_path).add("a")
         [connection] = opened
-        with pytest.raises(ValueError):
+        with pytest.raises(sqlite3.ProgrammingError):
             await connection.execute("SELECT 1")
 
 
@@ -243,7 +245,7 @@ class TestWhatACallCanStillRelyOn:
                 raise sqlite3.ProgrammingError("cannot close")
 
             with monkeypatch.context() as patched:
-                patched.setattr(aiosqlite.Cursor, "close", failing_close)
+                patched.setattr(db_connection._SharedCursor, "close", failing_close)
                 with pytest.raises(sqlite3.ProgrammingError):
                     await notes.add("lost", commit=False)
             await notes.add("kept")

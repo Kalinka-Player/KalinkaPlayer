@@ -10,6 +10,7 @@ they were read needs no file opened again.
 
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
@@ -66,6 +67,8 @@ def tag_ids_from_raw(raw_tags: Optional[Mapping[str, Any]]) -> TagIds:
     return TagIds(**single, **many)
 
 
+# A library's files repeat a few dozen tag names between them.
+@functools.lru_cache(maxsize=1024)
 def _normalized(name: str) -> str:
     key = name.lower()
     if key.startswith("txxx:"):

@@ -29,6 +29,7 @@ Keeping these in one place avoids drift between the indexer's
 
 from __future__ import annotations
 
+import functools
 import html
 import os
 import re
@@ -137,6 +138,8 @@ def repair_mojibake(text: str, legacy_encoding: Optional[str] = None) -> str:
     return candidate
 
 
+# Every file of an album repeats its artist and album, and these are pure.
+@functools.lru_cache(maxsize=4096)
 def repair_tag_text(text: str, legacy_encoding: Optional[str] = None) -> str:
     """The full tag-repair chain — mojibake, web entities, dotted
     abbreviations — for any name or title headed for the library."""
@@ -145,6 +148,7 @@ def repair_tag_text(text: str, legacy_encoding: Optional[str] = None) -> str:
     )
 
 
+@functools.lru_cache(maxsize=4096)
 def clean_display_name(name: str) -> str:
     """Sanitize a name before it's stored in the DB.
 
@@ -197,6 +201,7 @@ def fold_diacritics(name: str) -> str:
     return "".join(c for c in n if not unicodedata.combining(c))
 
 
+@functools.lru_cache(maxsize=4096)
 def normalize_for_id(name: str) -> str:
     """Aggressive normalization used only for ID hashing.
 

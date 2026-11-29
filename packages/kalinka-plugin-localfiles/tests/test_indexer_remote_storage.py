@@ -838,11 +838,11 @@ class TestReadingThroughOutages:
         read = indexer._read_file
         processed = []
 
-        async def then_switch_off(path, force=False, listed=None):
+        async def then_switch_off(path, **kwargs):
             processed.append(path)
             if len(processed) == 2:
                 vault.available = False
-            return await read(path, force=force, listed=listed)
+            return await read(path, **kwargs)
 
         indexer._read_file = then_switch_off
         await indexer.run_scan()

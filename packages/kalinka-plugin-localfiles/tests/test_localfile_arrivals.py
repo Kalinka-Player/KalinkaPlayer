@@ -18,6 +18,7 @@ from mutagen.flac import FLAC, Picture
 from mutagen.id3 import PictureType
 
 from art_images import patterned_png
+from statement_trace import trace_statements
 from kalinka_plugin_localfiles import db_connection
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_connection import shared_connection
@@ -282,15 +283,16 @@ def _new_album_track(music):
 
 def _trace(monkeypatch, events):
     """Record in ``events`` every statement a library connection runs."""
-    connected = db_connection._connected
+    for opener in ("_connected", "_shared_sqlite"):
+        connected = getattr(db_connection, opener)
 
-    @asynccontextmanager
-    async def traced(db_path):
-        async with connected(db_path) as conn:
-            await conn.set_trace_callback(events.append)
-            yield conn
+        @asynccontextmanager
+        async def traced(db_path, connected=connected):
+            async with connected(db_path) as conn:
+                await trace_statements(conn, events)
+                yield conn
 
-    monkeypatch.setattr(db_connection, "_connected", traced)
+        monkeypatch.setattr(db_connection, opener, traced)
 
 
 def _row_counts(config):
@@ -463,8 +465,8 @@ async def test_rows_another_writer_adds_before_the_transaction_are_kept(
     album_for = fi._album_for
     added = {}
 
-    async def then_another_writer(*args):
-        album = await album_for(*args)
+    def then_another_writer(*args):
+        album = album_for(*args)
         assert album.new_row is not None
         artist_id = args[-1]
         added.update(artist=artist_id, album=album.id)

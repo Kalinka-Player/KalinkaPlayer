@@ -3,7 +3,17 @@ import os
 import time
 import aiosqlite
 import logging
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import (
+    Any,
+    Dict,
+    FrozenSet,
+    Iterable,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 
 
 from ..album_stats_db import AlbumStatsDb
@@ -17,6 +27,16 @@ logger = logging.getLogger(__name__.split(".")[-1])
 
 #: Where an album's cover decision is kept: the provenance of its image.
 _COVER_FIELD = "image_url"
+
+
+class IndexedKeys(NamedTuple):
+    """The paths and file identities the library held rows for when a scan
+    began. A key not among them has nothing to look up; one among them is
+    looked up as usual, since its row may have changed since."""
+
+    track_paths: FrozenSet[str]
+    identities: FrozenSet[Tuple[str, str]]
+    failed_paths: FrozenSet[str]
 
 
 @retry_db_locked
@@ -52,6 +72,23 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
             )
             row = await cursor.fetchone()
             return dict(row) if row else None
+
+    async def get_indexed_keys(self) -> IndexedKeys:
+        async with self._open() as conn:
+            async with conn.execute("SELECT file_path FROM tracks") as cursor:
+                paths = frozenset(row[0] for row in await cursor.fetchall())
+            async with conn.execute(
+                "SELECT device_id, inode FROM library_file "
+                "WHERE device_id IS NOT NULL AND inode IS NOT NULL"
+            ) as cursor:
+                identities = frozenset(
+                    (row[0], row[1]) for row in await cursor.fetchall()
+                )
+            async with conn.execute(
+                "SELECT file_path FROM indexer_failures"
+            ) as cursor:
+                failed = frozenset(row[0] for row in await cursor.fetchall())
+        return IndexedKeys(paths, identities, failed)
 
     async def get_track_by_id(self, track_id: str) -> Optional[Dict]:
         """Get track information by ID"""

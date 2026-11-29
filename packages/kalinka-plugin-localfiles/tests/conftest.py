@@ -12,6 +12,7 @@ import sqlite3
 import aiosqlite
 import pytest
 
+from kalinka_plugin_localfiles.db_connection import SharedSqlite
 from kalinka_plugin_localfiles.enricher import mb_client
 
 
@@ -22,16 +23,24 @@ def _no_musicbrainz_pacing(monkeypatch):
 
 @pytest.fixture
 def opened(monkeypatch):
-    """Every library-database connection opened while the test runs."""
+    """Every library-database connection opened while the test runs, a
+    call's own or a shared one."""
     connections = []
     connect = aiosqlite.connect
+    connect_shared = SharedSqlite.connect
 
     def counting(*args, **kwargs):
         connection = connect(*args, **kwargs)
         connections.append(connection)
         return connection
 
+    async def counting_shared(db_path):
+        connection = await connect_shared(db_path)
+        connections.append(connection)
+        return connection
+
     monkeypatch.setattr(aiosqlite, "connect", counting)
+    monkeypatch.setattr(SharedSqlite, "connect", counting_shared)
     return connections
 
 
