@@ -6,7 +6,9 @@ import math
 import time
 import logging
 import asyncio
+import contextlib
 import multiprocessing
+from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass
 from typing import (
     AbstractSet,
@@ -16,7 +18,9 @@ from typing import (
     BinaryIO,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
+    Iterator,
     List,
     NamedTuple,
     Optional,
@@ -251,6 +255,9 @@ _PATHS_PER_FILL = 64
 _TAGS_PER_BACKFILL = 500
 # Fewer files cost less looked up one by one than every key the library holds loaded.
 _FILES_WORTH_LOADING_KEYS = 64
+# Files a worker reads per task, and the most workers a scan starts.
+_READ_AHEAD_CHUNK = 24
+_READ_AHEAD_WORKERS = 4
 
 
 #: The track columns a path can supply, by the tag gap each one fills.
@@ -310,6 +317,63 @@ def _settled(stat: FileStat, quiescence_seconds: float) -> bool:
     return not 0 <= age < quiescence_seconds
 
 
+def _measure_and_read(
+    indexer: "FileIndexer",
+    file_path: str,
+    read: bool,
+    identities: FrozenSet[Tuple[str, str]],
+) -> Tuple[Optional[FileStat], Optional[Tuple[Optional[Dict], Optional[FileStat]]]]:
+    """Measure a file and, when ``read`` and it has settled and is no file
+    of the library's moved here, read it in the same go: its stat, and its
+    metadata with its stat once read. A stat of None is a file gone."""
+    storage = indexer.storage.for_path(file_path)
+    try:
+        stat = storage.stat(file_path)
+    except FileNotFoundError:
+        return None, None
+    if (
+        read
+        and _settled(stat, indexer.config.quiescence_seconds)
+        and (
+            stat.identity is None
+            or (stat.identity.device, stat.identity.inode) not in identities
+        )
+    ):
+        return stat, _read_then_measure(indexer, storage, file_path)
+    return stat, None
+
+
+def _read_then_measure(
+    indexer: "FileIndexer", storage: FileStorage, file_path: str
+) -> Tuple[Optional[Dict], Optional[FileStat]]:
+    metadata = indexer._extract_metadata(storage, file_path)
+    # A batch holds many files' rows until it is written; the digest is
+    # all that is kept of the picture.
+    if metadata:
+        metadata.pop("album_art", None)
+    # A writer can resume after the quiescence check, including during parsing.
+    try:
+        return metadata, storage.stat(file_path)
+    except FileNotFoundError:
+        return metadata, None
+
+
+#: The indexer whose files forked workers read ahead; set before they fork.
+_reading_ahead_for: Optional["FileIndexer"] = None
+
+
+def _read_ahead(paths: List[str], identities: FrozenSet[Tuple[str, str]]) -> List:
+    """In a worker: :func:`_measure_and_read` of each of ``paths``, or None
+    for one that failed, which the scan then reads itself."""
+    results = []
+    for path in paths:
+        try:
+            results.append(_measure_and_read(_reading_ahead_for, path, True, identities))
+        except Exception:  # noqa: BLE001 - the scan's own read reports it
+            results.append(None)
+    return results
+
+
 def _indexed_as(track: Optional[Dict[str, Any]], size: int, mtime: int) -> bool:
     """Whether the library's row for a file records this size and mtime."""
     return (
@@ -343,6 +407,60 @@ class _WrittenTogether:
         self.artist_origins: Set[Tuple[str, bool]] = set()
         self.albums: Set[str] = set()
         self.stale_albums: Set[str] = set()
+
+
+class ReadAhead:
+    """Files read by forked worker processes ahead of a scan, a chunk of
+    them per task, each handed to the scan as it comes to it.
+
+    Reading a file's tags is Python through and through, so one process
+    reads one file at a time whatever the cores; the scan itself still
+    writes every row. A worker gives back what :func:`_measure_and_read`
+    would have, or None for a file the scan should read itself.
+
+    @note Made and closed by one scan, on the event loop's thread.
+    """
+
+    def __init__(
+        self, paths: Iterable[str], identities: FrozenSet[Tuple[str, str]], workers: int
+    ):
+        self._pool = ProcessPoolExecutor(
+            workers, mp_context=multiprocessing.get_context("fork")
+        )
+        self._waiting: Dict[str, Tuple[Future, int]] = {}
+        chunk: List[str] = []
+        # Each chunk goes as soon as it is full, so the first are read while
+        # the rest are still being checked.
+        for path in paths:
+            chunk.append(path)
+            if len(chunk) == _READ_AHEAD_CHUNK:
+                self._submit(chunk, identities)
+                chunk = []
+        if chunk:
+            self._submit(chunk, identities)
+
+    def _submit(self, chunk: List[str], identities: FrozenSet[Tuple[str, str]]) -> None:
+        future = self._pool.submit(_read_ahead, chunk, identities)
+        for n, path in enumerate(chunk):
+            self._waiting[path] = (future, n)
+
+    async def take(self, path: str) -> Optional[Tuple]:
+        """What a worker read of ``path``, or None if none was asked to or
+        it could not."""
+        waiting = self._waiting.pop(path, None)
+        if waiting is None:
+            return None
+        future, n = waiting
+        try:
+            results = (
+                future.result() if future.done() else await asyncio.wrap_future(future)
+            )
+        except Exception:  # noqa: BLE001 - a worker lost; the scan reads it itself
+            return None
+        return results[n]
+
+    def close(self) -> None:
+        self._pool.shutdown(wait=False, cancel_futures=True)
 
 
 class _PathFill(NamedTuple):
@@ -867,19 +985,68 @@ class FileIndexer:
     async def _index_listed(
         self, files: List[DirEntry], changed_items: Dict[str, Set[str]]
     ) -> None:
-        unreadable: List[Tuple[str, OSError]] = []
-        pacer = WritePacer()
-        read: List[Tuple[str, Callable[..., Awaitable[Dict]]]] = []
         indexed = (
             await self.db_manager.get_indexed_keys()
             if len(files) > _FILES_WORTH_LOADING_KEYS
             else None
         )
+        with self._reading_ahead(files, indexed) as ahead:
+            await self._index_each(files, changed_items, indexed, ahead)
+
+    @contextlib.contextmanager
+    def _reading_ahead(
+        self, files: List[DirEntry], indexed: Optional[IndexedKeys]
+    ) -> Iterator[Optional[ReadAhead]]:
+        """Workers reading the new local files of a large batch while the
+        scan goes through them, on a machine with cores to spare. Only files
+        inside the music folders, outside housekeeping and not waited for
+        are handed to them; a share's files never are, since its connection
+        cannot be forked."""
+        workers = image_workers()
+        if indexed is None or workers < 2:
+            yield None
+            return
+        unseen = [
+            entry.path
+            for entry in files
+            if entry.path not in indexed.track_paths
+            and entry.path not in indexed.failed_paths
+        ]
+        if len(unseen) <= _FILES_WORTH_LOADING_KEYS:
+            yield None
+            return
+        paths = (
+            path
+            for path in unseen
+            if path not in self._deferred_files
+            and not self.storage.for_path(path).is_network
+            and not self._in_housekeeping(path)
+            and self.storage.within_roots(path, self.music_folders)
+        )
+        global _reading_ahead_for
+        _reading_ahead_for = self
+        ahead = ReadAhead(paths, indexed.identities, min(workers, _READ_AHEAD_WORKERS))
+        try:
+            yield ahead
+        finally:
+            ahead.close()
+            _reading_ahead_for = None
+
+    async def _index_each(
+        self,
+        files: List[DirEntry],
+        changed_items: Dict[str, Set[str]],
+        indexed: Optional[IndexedKeys],
+        ahead: Optional[ReadAhead],
+    ) -> None:
+        unreadable: List[Tuple[str, OSError]] = []
+        pacer = WritePacer()
+        read: List[Tuple[str, Callable[..., Awaitable[Dict]]]] = []
         for position, listed in enumerate(files):
             file_path = listed.path
             try:
                 write = await self._read_file(
-                    file_path, listed=listed, indexed=indexed
+                    file_path, listed=listed, indexed=indexed, ahead=ahead
                 )
                 if write is not None:
                     read.append((file_path, write))
@@ -1117,6 +1284,7 @@ class FileIndexer:
         force: bool = False,
         listed: Optional[DirEntry] = None,
         indexed: Optional[IndexedKeys] = None,
+        ahead: Optional[ReadAhead] = None,
     ) -> Optional[Callable[..., Awaitable[Dict[str, Optional[str]]]]]:
         """Read everything a music file's rows need, and give back what
         writes them, inside a transaction the caller begins; None when there
@@ -1128,6 +1296,7 @@ class FileIndexer:
             library then costs a round trip per folder rather than per file.
         @param indexed What the library held when the scan began; a file it
             has no rows for is then not looked up.
+        @param ahead Files workers are reading ahead of the scan.
         """
         # Access boundary: never index a file whose canonical path escapes the
         # configured music folders — e.g. a symlink sitting under a watched
@@ -1153,15 +1322,6 @@ class FileIndexer:
 
         storage = self.storage.for_path(file_path)
         quiescence_seconds = self.config.quiescence_seconds
-
-        def read_then_measure() -> Tuple[Optional[Dict], Optional[FileStat]]:
-            metadata = self._extract_metadata(storage, file_path)
-            # A writer can resume after the quiescence check, including during parsing.
-            try:
-                return metadata, storage.stat(file_path)
-            except FileNotFoundError:
-                return metadata, None
-
         # A file the library has no rows for, that has settled and cannot be
         # one moved here, is read in the same trip off the loop that measures it.
         unseen = (
@@ -1169,27 +1329,18 @@ class FileIndexer:
             and not known_path
             and file_path not in indexed.failed_paths
         )
-
-        def measure() -> Tuple[Optional[FileStat], Optional[Tuple]]:
-            try:
-                stat = storage.stat(file_path)
-            except FileNotFoundError:
-                return None, None
-            if (
-                unseen
-                and _settled(stat, quiescence_seconds)
-                and (
-                    stat.identity is None
-                    or (stat.identity.device, stat.identity.inode)
-                    not in indexed.identities
-                )
-            ):
-                return stat, read_then_measure()
-            return stat, None
-
         # A file that is gone is nothing to index. Any other failure to
         # measure it is the storage's, and the caller decides what that means.
-        stat, read_already = await asyncio.to_thread(measure)
+        measured = await ahead.take(file_path) if ahead else None
+        if measured is None:
+            measured = await asyncio.to_thread(
+                _measure_and_read,
+                self,
+                file_path,
+                unseen,
+                indexed.identities if indexed else frozenset(),
+            )
+        stat, read_already = measured
         if stat is None:
             logger.debug(f"File disappeared before processing: {file_path}")
             self._vanished.add(file_path)
@@ -1303,7 +1454,7 @@ class FileIndexer:
             return None
 
         metadata, after_read = read_already or await asyncio.to_thread(
-            read_then_measure
+            _read_then_measure, self, storage, file_path
         )
         if after_read is None:
             self._vanished.add(file_path)
@@ -1328,9 +1479,6 @@ class FileIndexer:
             )
             return None
 
-        # A batch holds many files' rows until it is written; the digest is
-        # all that is kept of the picture.
-        metadata.pop("album_art", None)
         metadata["file_path"] = file_path
         metadata["file_size"] = file_size
         metadata["modified_time"] = modified_time
