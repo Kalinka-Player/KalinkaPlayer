@@ -969,7 +969,7 @@ void AlsaAudioEmitter::setupAudioFormat(
 
   if (isDsd(streamAudioFormat.sampleFormat)) {
     if (!dsdAllowed.load())
-      throw SettingsRefusal("DSD needs Volume control set to Fixed output");
+      throw SettingsRefusal(DSD_FIXED_VOLUME_ERROR);
     if (deviceAccess() != DeviceAccess::Exclusive)
       throw SettingsRefusal(DSD_SHARED_OUTPUT_ERROR);
   }

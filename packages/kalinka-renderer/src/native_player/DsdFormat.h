@@ -19,6 +19,9 @@ inline constexpr char DSD_DISABLED_ERROR[] =
 /// which converts nothing.
 inline constexpr char DSD_DIRECT_ERROR[] =
     "Direct output plays DSD only as native DSD or DoP";
+/// Why DSD is refused while the volume is set anywhere but Fixed output.
+inline constexpr char DSD_FIXED_VOLUME_ERROR[] =
+    "DSD needs Volume control set to Fixed output";
 /// Why DSD is refused on an output that is not the card itself.
 inline constexpr char DSD_SHARED_OUTPUT_ERROR[] =
     "DSD needs an output device marked (direct)";
