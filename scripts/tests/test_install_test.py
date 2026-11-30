@@ -309,12 +309,13 @@ class StandInTests(TemporaryDirectoryTest):
     def test_apt_get_leaves_repository_installs_and_repairs_to_apt(self):
         for args in (
             ("-s", "install", "--no-install-recommends", "--no-upgrade", "nfs-common"),
+            ("-s", "install", "--no-install-recommends", "/tmp/dl/x_1.0_all.deb"),
             ("install", "-y", "--no-install-recommends", "libchromaprint-tools"),
             ("install", "-y", "--no-install-recommends", "-f"),
         ):
             with self.subTest(args=args):
                 self.assertEqual(self.apt(*args).returncode, 0)
-        self.assertEqual(len(_lines(self.apt_calls)), 3)
+        self.assertEqual(len(_lines(self.apt_calls)), 4)
         self.assertFalse(Path(f"{self.apt_get}.fired").exists())
 
     def test_systemctl_records_what_it_is_asked_and_succeeds(self):
