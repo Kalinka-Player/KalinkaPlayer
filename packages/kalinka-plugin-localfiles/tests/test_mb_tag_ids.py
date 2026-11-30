@@ -231,6 +231,64 @@ class TestARecording:
         assert (updates["disc_number"], updates["track_number"]) == (1, 4)
         assert updates["mbid"] == RECORDING_ID
 
+    @pytest.mark.asyncio
+    async def test_without_an_accepted_map_its_slot_on_the_release_places_it(
+        self, monkeypatch
+    ):
+        plugin = _on_matched_release(
+            [("1", "1", "Song of Joy", "other-recording"), ("2", "3", "Stagger Lee", RECORDING_ID)]
+        )
+        _no_search(monkeypatch, "search_recordings")
+
+        result = await plugin.enrich_track(_stagger_lee(title="Stagger Lee (live)"))
+
+        updates = result["updates"]
+        assert (updates["disc_number"], updates["track_number"]) == (2, 3)
+        assert (updates["mbid"], updates["match_score"]) == (RECORDING_ID, TAG_ID_SCORE)
+
+    @pytest.mark.asyncio
+    async def test_a_release_without_its_recording_places_it_by_title(self, monkeypatch):
+        plugin = _on_matched_release(
+            [("1", "1", "Song of Joy", "a"), ("1", "2", "Stagger Lee", "another-take")]
+        )
+        _no_search(monkeypatch, "search_recordings")
+
+        result = await plugin.enrich_track(_stagger_lee())
+
+        updates = result["updates"]
+        assert (updates["disc_number"], updates["track_number"]) == (1, 2)
+        assert updates["mbid"] == RECORDING_ID
+
+
+def _stagger_lee(title="Stagger Lee"):
+    return {
+        "id": "t1",
+        "title": title,
+        "artist_name": "Nick Cave",
+        "album_id": "al1",
+        "tag_recording_id": RECORDING_ID,
+    }
+
+
+def _on_matched_release(slots):
+    """A plugin whose album matched a release with these ``(disc, track,
+    title, recording)`` slots, but whose tracklist no map was accepted for."""
+    plugin = make_mb_plugin()
+    plugin.db_manager.get_album_by_id = async_returning({"title": "X", "mbid": RELEASE_ID})
+    media = {}
+    for disc, position, title, recording in slots:
+        media.setdefault(disc, []).append(
+            {"position": position, "recording": {"id": recording, "title": title}}
+        )
+    release = {
+        "id": RELEASE_ID,
+        "medium-list": [
+            {"position": disc, "track-list": tracks} for disc, tracks in media.items()
+        ],
+    }
+    plugin._get_release_detail = async_returning(release)
+    return plugin
+
 
 @pytest_asyncio.fixture
 async def db(tmp_path):
