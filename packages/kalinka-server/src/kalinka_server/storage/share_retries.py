@@ -56,9 +56,10 @@ class ShareRetries:
     mounts.
 
     A share is let go once it is mounted or refused for any other reason, and
-    once its record is forgotten or set not to mount at start. A try waits
-    while any other request is out: the helper runs them one at a time, and a
-    share that is away holds the rest for a minute.
+    once its record is forgotten, set not to mount at start, or left without a
+    server or export to ask for. A try waits while any other request is out:
+    the helper runs them one at a time, and a share that is away holds the
+    rest for a minute.
 
     @note Lives on the event loop, and its timers on the loop's clock.
     """
@@ -109,7 +110,9 @@ class ShareRetries:
 
     def _wanted(self, record_id: str) -> Optional[NfsMount]:
         record = next((r for r in self._config().mounts if r.id == record_id), None)
-        return record if isinstance(record, NfsMount) and record.at_start else None
+        if not isinstance(record, NfsMount) or not record.at_start:
+            return None
+        return record if record.host and record.export else None
 
     def _wait(self, record: NfsMount, retry: _Retry, error: str) -> None:
         delay = RETRY_DELAYS_S[min(retry.tries, len(RETRY_DELAYS_S) - 1)]
