@@ -6,9 +6,12 @@ import math
 import time
 import logging
 import asyncio
+import collections
 import contextlib
+import functools
+import itertools
 import multiprocessing
-from concurrent.futures import Future, ProcessPoolExecutor
+import signal
 from dataclasses import dataclass
 from typing import (
     AbstractSet,
@@ -17,6 +20,7 @@ from typing import (
     Awaitable,
     BinaryIO,
     Callable,
+    Deque,
     Dict,
     FrozenSet,
     Iterable,
@@ -255,9 +259,12 @@ _PATHS_PER_FILL = 64
 _TAGS_PER_BACKFILL = 500
 # Fewer files cost less looked up one by one than every key the library holds loaded.
 _FILES_WORTH_LOADING_KEYS = 64
-# Files a worker reads per task, and the most workers a scan starts.
 _READ_AHEAD_CHUNK = 24
 _READ_AHEAD_WORKERS = 4
+# Enough to keep the workers reading through a batch write; a few MB of tags.
+_READ_AHEAD_FILES = 2048
+# Longer than any healthy chunk takes, even off a disk spinning up.
+_READ_AHEAD_PATIENCE_S = 30.0
 
 
 #: The track columns a path can supply, by the tag gap each one fills.
@@ -358,17 +365,29 @@ def _read_then_measure(
         return metadata, None
 
 
-#: The indexer whose files forked workers read ahead; set before they fork.
-_reading_ahead_for: Optional["FileIndexer"] = None
+#: The indexer whose files forked workers read ahead, and the identities
+#: of the library's files; set before they fork, so no task carries them.
+_reading_ahead_for: Optional[Tuple["FileIndexer", FrozenSet[Tuple[str, str]]]] = None
 
 
-def _read_ahead(paths: List[str], identities: FrozenSet[Tuple[str, str]]) -> List:
+def _start_reading_ahead() -> None:
+    """In a new worker: leave the server's signals to the server. Through
+    the handlers and wakeup descriptor it inherits, a signal sent to the
+    worker would reach the server's event loop."""
+    with contextlib.suppress(ValueError):
+        signal.set_wakeup_fd(-1)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
+def _read_ahead(paths: List[str]) -> List:
     """In a worker: :func:`_measure_and_read` of each of ``paths``, or None
     for one that failed, which the scan then reads itself."""
+    indexer, identities = _reading_ahead_for
     results = []
     for path in paths:
         try:
-            results.append(_measure_and_read(_reading_ahead_for, path, True, identities))
+            results.append(_measure_and_read(indexer, path, True, identities))
         except Exception:  # noqa: BLE001 - the scan's own read reports it
             results.append(None)
     return results
@@ -418,31 +437,64 @@ class ReadAhead:
     writes every row. A worker gives back what :func:`_measure_and_read`
     would have, or None for a file the scan should read itself.
 
-    @note Made and closed by one scan, on the event loop's thread.
+    At most ``_READ_AHEAD_FILES`` files are out at once, so what is read
+    but not yet written stays small however large the scan. A chunk not back
+    within ``_READ_AHEAD_PATIENCE_S`` of the scan coming to it is read by
+    the scan instead: a worker forked while another thread held a lock it
+    needs waits forever. Closing ends the workers, stuck or not.
+
+    @note Made, used and closed by one scan on the event loop's thread,
+        while :data:`_reading_ahead_for` is set.
     """
 
-    def __init__(
-        self, paths: Iterable[str], identities: FrozenSet[Tuple[str, str]], workers: int
-    ):
-        self._pool = ProcessPoolExecutor(
-            workers, mp_context=multiprocessing.get_context("fork")
+    def __init__(self, paths: Iterable[str], workers: int):
+        self._paths = iter(paths)
+        self._window = max(1, _READ_AHEAD_FILES // _READ_AHEAD_CHUNK)
+        self._loop = asyncio.get_running_loop()
+        self._pool = multiprocessing.get_context("fork").Pool(
+            workers, initializer=_start_reading_ahead
         )
-        self._waiting: Dict[str, Tuple[Future, int]] = {}
-        chunk: List[str] = []
-        # Each chunk goes as soon as it is full, so the first are read while
-        # the rest are still being checked.
-        for path in paths:
-            chunk.append(path)
-            if len(chunk) == _READ_AHEAD_CHUNK:
-                self._submit(chunk, identities)
-                chunk = []
-        if chunk:
-            self._submit(chunk, identities)
+        self._chunks: Deque[Tuple[asyncio.Future, List[str]]] = collections.deque()
+        self._waiting: Dict[str, Tuple[asyncio.Future, int]] = {}
+        self._fill()
 
-    def _submit(self, chunk: List[str], identities: FrozenSet[Tuple[str, str]]) -> None:
-        future = self._pool.submit(_read_ahead, chunk, identities)
-        for n, path in enumerate(chunk):
-            self._waiting[path] = (future, n)
+    def _fill(self) -> None:
+        while len(self._chunks) < self._window:
+            chunk = list(itertools.islice(self._paths, _READ_AHEAD_CHUNK))
+            if not chunk:
+                return
+            future = self._loop.create_future()
+            self._pool.apply_async(
+                _read_ahead,
+                (chunk,),
+                callback=functools.partial(self._settle, future),
+                error_callback=functools.partial(self._settle_unread, future),
+            )
+            self._chunks.append((future, chunk))
+            for n, path in enumerate(chunk):
+                self._waiting[path] = (future, n)
+
+    def _settle(self, future: asyncio.Future, results: Optional[List]) -> None:
+        """In the pool's thread: hand a chunk's results to the scan."""
+        with contextlib.suppress(RuntimeError):  # the loop has closed
+            self._loop.call_soon_threadsafe(_settle_once, future, results)
+
+    def _settle_unread(self, future: asyncio.Future, _error: BaseException) -> None:
+        self._settle(future, None)
+
+    def _passed(self, future: asyncio.Future, n: int) -> None:
+        """The scan has come to the ``n``-th file of ``future``'s chunk, so
+        it is done with every chunk before it, and with this one at its
+        last file."""
+        while self._chunks:
+            head, paths = self._chunks[0]
+            if head is future and n + 1 < len(paths):
+                return
+            self._chunks.popleft()
+            for path in paths:
+                self._waiting.pop(path, None)
+            if head is future:
+                return
 
     async def take(self, path: str) -> Optional[Tuple]:
         """What a worker read of ``path``, or None if none was asked to or
@@ -451,16 +503,28 @@ class ReadAhead:
         if waiting is None:
             return None
         future, n = waiting
-        try:
-            results = (
-                future.result() if future.done() else await asyncio.wrap_future(future)
-            )
-        except Exception:  # noqa: BLE001 - a worker lost; the scan reads it itself
-            return None
-        return results[n]
+        self._passed(future, n)
+        self._fill()
+        if not future.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(future), _READ_AHEAD_PATIENCE_S)
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "A worker reading ahead has not answered in %.0f s; the "
+                    "scan reads its files itself",
+                    _READ_AHEAD_PATIENCE_S,
+                )
+                _settle_once(future, None)
+        results = future.result()
+        return None if results is None else results[n]
 
     def close(self) -> None:
-        self._pool.shutdown(wait=False, cancel_futures=True)
+        self._pool.terminate()
+
+
+def _settle_once(future: asyncio.Future, results: Optional[List]) -> None:
+    if not future.done():
+        future.set_result(results)
 
 
 class _PathFill(NamedTuple):
@@ -1024,12 +1088,14 @@ class FileIndexer:
             and self.storage.within_roots(path, self.music_folders)
         )
         global _reading_ahead_for
-        _reading_ahead_for = self
-        ahead = ReadAhead(paths, indexed.identities, min(workers, _READ_AHEAD_WORKERS))
+        _reading_ahead_for = (self, indexed.identities)
         try:
-            yield ahead
+            ahead = ReadAhead(paths, min(workers, _READ_AHEAD_WORKERS))
+            try:
+                yield ahead
+            finally:
+                ahead.close()
         finally:
-            ahead.close()
             _reading_ahead_for = None
 
     async def _index_each(

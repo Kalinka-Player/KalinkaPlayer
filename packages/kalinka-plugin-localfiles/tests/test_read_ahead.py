@@ -2,8 +2,12 @@
 the scan, on a machine with cores to spare, and indexed as it would be
 without them."""
 
+import asyncio
 import os
+import signal
+import socket
 import sqlite3
+import time
 from contextlib import closing
 
 import numpy as np
@@ -17,6 +21,18 @@ from kalinka_plugin_localfiles.db_schema import init_db
 from kalinka_plugin_localfiles.indexer import indexer as indexer_module
 from kalinka_plugin_localfiles.indexer.indexer import FileIndexer
 from kalinka_plugin_localfiles.indexer.indexer_db import AsyncIndexerDb
+
+
+def _read_as_named(paths):
+    return [("read", path) for path in paths]
+
+
+def _never_answer(paths):
+    time.sleep(60)
+
+
+def _exit_at_once(*_):
+    os._exit(0)
 
 
 def _flac(path, **tags):
@@ -59,10 +75,10 @@ def _handed_to_workers(monkeypatch):
     handed = []
     real = indexer_module.ReadAhead
 
-    def recorded(paths, identities, workers):
+    def recorded(paths, workers):
         paths = list(paths)
         handed.extend(paths)
-        return real(paths, identities, workers)
+        return real(paths, workers)
 
     monkeypatch.setattr(indexer_module, "ReadAhead", recorded)
     return handed
@@ -111,3 +127,66 @@ async def test_a_file_outside_the_music_folders_is_not_handed_to_them(
 
     assert str(music / "Artist" / "Album" / "link.flac") not in handed
     assert all(row[1] != str(music / "Artist" / "Album" / "link.flac") for row in _rows(config))
+
+
+@pytest.mark.asyncio
+async def test_only_a_few_chunks_are_read_ahead_of_the_scan(monkeypatch):
+    """So a first scan never holds every file's tags at once."""
+    monkeypatch.setattr(indexer_module, "_read_ahead", _read_as_named)
+    monkeypatch.setattr(indexer_module, "_READ_AHEAD_CHUNK", 2)
+    monkeypatch.setattr(indexer_module, "_READ_AHEAD_FILES", 4)
+    listed = []
+
+    def paths():
+        for n in range(20):
+            listed.append(n)
+            yield f"/m/{n}.flac"
+
+    ahead = indexer_module.ReadAhead(paths(), workers=2)
+    try:
+        assert len(listed) == 4
+        assert await ahead.take("/m/0.flac") == ("read", "/m/0.flac")
+        assert len(listed) == 4
+        assert await ahead.take("/m/1.flac") == ("read", "/m/1.flac")
+        assert len(listed) == 6
+        assert await ahead.take("/m/5.flac") == ("read", "/m/5.flac")
+        assert len(listed) == 10
+    finally:
+        ahead.close()
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_does_not_answer_leaves_its_files_to_the_scan(monkeypatch):
+    monkeypatch.setattr(indexer_module, "_read_ahead", _never_answer)
+    monkeypatch.setattr(indexer_module, "_READ_AHEAD_PATIENCE_S", 0.2)
+    ahead = indexer_module.ReadAhead(["/m/0.flac", "/m/1.flac"], workers=2)
+    try:
+        assert await asyncio.wait_for(ahead.take("/m/0.flac"), 5) is None
+        assert await asyncio.wait_for(ahead.take("/m/1.flac"), 1) is None
+    finally:
+        started = time.monotonic()
+        ahead.close()
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.asyncio
+async def test_ending_the_workers_signals_nothing_to_the_server(monkeypatch):
+    """A worker inherits the server's signal handlers and wakeup descriptor:
+    the signal that ends it must not reach the server's event loop."""
+    monkeypatch.setattr(indexer_module, "_read_ahead", _read_as_named)
+    server_end, wakeup = socket.socketpair()
+    wakeup.setblocking(False)
+    server_end.setblocking(False)
+    previous_handler = signal.signal(signal.SIGTERM, _exit_at_once)
+    previous_wakeup = signal.set_wakeup_fd(wakeup.fileno())
+    try:
+        ahead = indexer_module.ReadAhead(["/m/0.flac"], workers=2)
+        assert await asyncio.wait_for(ahead.take("/m/0.flac"), 5) == ("read", "/m/0.flac")
+        ahead.close()
+        with pytest.raises(BlockingIOError):
+            server_end.recv(16)
+    finally:
+        signal.set_wakeup_fd(previous_wakeup)
+        signal.signal(signal.SIGTERM, previous_handler)
+        server_end.close()
+        wakeup.close()
