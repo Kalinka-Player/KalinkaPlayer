@@ -717,7 +717,7 @@ class FileIndexer:
                 "Removed stale tracks from database, proceeding with enrichment for valid tracks only"
             )
 
-        await self._begin_organizing()
+        await self._begin_organizing(available_folders)
         await self._fill_from_paths(available_folders)
         await self._backfill_tag_ids()
         reparsed = await self._reparse_paths_on_model_change(
@@ -733,7 +733,7 @@ class FileIndexer:
         await self._group_albums()
         await self._organized(1)
 
-        await self.resolve_artwork(available_folders, listings=listings)
+        await self._decide_covers(available_folders, listings=listings)
         await self._sweep_artwork()
         await self._organized(1)
 
@@ -918,7 +918,7 @@ class FileIndexer:
                 self._source_root(path)
                 for _, path in active_changes
             }
-            covers_changed = await self.resolve_artwork(
+            covers_changed = await self._decide_covers(
                 [
                     root for root in self.music_folders
                     if root in roots and root not in self._source_retries
@@ -1243,11 +1243,28 @@ class FileIndexer:
             ]
         return found
 
-    async def _begin_organizing(self) -> None:
-        """Count what a full scan has left once every file is read."""
-        paths = len(await self.db_manager.get_tracks_awaiting_path_fill())
+    async def _begin_organizing(self, available_folders: List[str]) -> None:
+        """Count what a full scan has left once every file is read: each
+        track under ``available_folders`` its path fills in, the ones an
+        older filename model filled too if the model has changed, each
+        picture to decode, the grouping and the covers."""
+        model = _filename_model_identity()
+        changed = await self.db_manager.get_filename_model_identity() != model
+
+        def reachable(path: str) -> bool:
+            return self.storage.root_of(path, available_folders) is not None
+
+        paths = sum(
+            1
+            for row in await self.db_manager.get_tracks_awaiting_path_fill(
+                model if changed else None
+            )
+            if reachable(row["file_path"])
+        )
         pictures = {
-            digest for digest, _, _ in await self.db_manager.get_unhashed_covers()
+            digest
+            for digest, path, known in await self.db_manager.get_unhashed_covers()
+            if known is None and reachable(path)
         }
         self._organizing = [paths + len(pictures) + 2, 0]
         await self._publish_scan_progress(force=True)
@@ -2480,6 +2497,15 @@ class FileIndexer:
         read since the last pass are hashed first, since the decision
         compares them."""
         await self._hash_new_covers(available_folders)
+        return await self._decide_covers(available_folders, listings, dirty_dirs)
+
+    async def _decide_covers(
+        self,
+        available_folders: List[str],
+        listings: Optional[Listings] = None,
+        dirty_dirs: AbstractSet[str] = frozenset(),
+    ) -> int:
+        """:meth:`resolve_artwork` once the pictures are hashed."""
         changed = await self.artwork_resolver.resolve(
             available_folders, listings, dirty_dirs
         )

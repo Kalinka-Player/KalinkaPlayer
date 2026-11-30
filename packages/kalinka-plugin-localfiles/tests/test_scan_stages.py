@@ -112,3 +112,75 @@ async def test_the_embedder_is_woken_once_the_tracks_are_in(library, monkeypatch
     await fi.run_scan()
 
     assert events[0] == "nudge" and "parse" in events
+
+
+def _organizing_states(fi, monkeypatch):
+    states = []
+    organized = fi._organized
+
+    async def recorded(units):
+        await organized(units)
+        states.append(tuple(fi._organizing))
+
+    monkeypatch.setattr(fi, "_organized", recorded)
+    return states
+
+
+async def _read_without_organizing(fi):
+    """Index the files as the first half of a scan does, and stop there."""
+    music = fi.music_folders[0]
+    fi._batch_fills_paths = True
+    for n in (1, 2):
+        await fi.process_file(f"{music}/Artist/Album/0{n} Song.flac")
+    fi._batch_fills_paths = False
+
+
+@pytest.mark.asyncio
+async def test_organizing_ends_with_all_of_it_done(library, monkeypatch):
+    fi, _ = library
+    states = _organizing_states(fi, monkeypatch)
+
+    await fi.run_scan()
+
+    assert states[-1] == (5, 5)
+
+
+@pytest.mark.asyncio
+async def test_what_lies_under_an_unreachable_folder_is_not_counted(library):
+    fi, _ = library
+    await _read_without_organizing(fi)
+
+    await fi._begin_organizing([])
+    assert fi._organizing == [2, 0]
+    await fi._begin_organizing(fi.music_folders)
+    assert fi._organizing == [5, 0]
+
+
+@pytest.mark.asyncio
+async def test_a_new_filename_model_s_refill_is_counted(library, monkeypatch):
+    fi, _ = library
+    await fi.run_scan()
+    monkeypatch.setattr(indexer_module, "_filename_model_identity", lambda: "newer")
+    states = _organizing_states(fi, monkeypatch)
+
+    await fi.run_scan()
+
+    assert states[0][0] == 4 and states[-1] == (4, 4)
+
+
+@pytest.mark.asyncio
+async def test_a_picture_no_file_can_be_read_for_is_tried_once_a_scan(
+    library, monkeypatch
+):
+    fi, _ = library
+    tried = []
+
+    def unreadable(digest, paths):
+        tried.append(digest)
+        return False, None
+
+    monkeypatch.setattr(fi, "_hash_cover", unreadable)
+
+    await fi.run_scan()
+
+    assert len(tried) == 1
