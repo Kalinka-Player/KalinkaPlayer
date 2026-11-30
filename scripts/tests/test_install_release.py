@@ -49,6 +49,7 @@ class ReleaseInstallerTests(unittest.TestCase):
             DPKG_LOCKED="0",
             REPAIR_REMOVES="",
             REPAIR_FAILS="0",
+            HELD="",
             APT_REMOVES="",
         )
         self.installed = {}
@@ -107,6 +108,8 @@ assert all(p.is_file() for p in packages), packages
 names = [p.name.split("_")[0] for p in packages]
 refused = json.loads((root / "refused.json").read_text())
 broken = [name for name in names if name in refused]
+# apt refuses to change a held package only under -y.
+held = [n for n in names if n in os.environ["HELD"].split() and "-y" in args]
 states = json.loads((root / "status.json").read_text())
 # What apt removes when the bundle comes without it.
 removes = [
@@ -118,6 +121,12 @@ if "-s" in args:
     # A simulation takes no lock and installs nothing, so it goes in a log of its own.
     with (root / "simulations.jsonl").open("a") as log:
         log.write(json.dumps(names) + "\\n")
+    if held:
+        print("The following held packages will be changed:")
+        print("  " + " ".join(held))
+        print("E: Held packages were changed and -y was used without "
+              "--allow-change-held-packages.")
+        sys.exit(100)
     if not broken:
         for package in removes:
             print(f"Remv {package} [{states[package].split()[1]}]")
@@ -138,7 +147,7 @@ if "-s" in args:
     sys.exit(100)
 with (root / "apt.jsonl").open("a") as log:
     log.write(json.dumps(args) + "\\n")
-if packages and (broken or os.environ["FAIL_BUNDLE"] == "1"):
+if packages and (broken or held or os.environ["FAIL_BUNDLE"] == "1"):
     sys.exit(100)
 if "-f" in args and os.environ["REPAIR_FAILS"] == "1":
     sys.exit(100)
@@ -348,6 +357,24 @@ else:
             result.stderr,
         )
         self.assertNotIn("stays, not upgraded", result.stderr)
+
+    def test_a_held_plugin_is_left_out_rather_than_changed_by_the_fallback(self):
+        """The install's -y makes apt refuse what its simulation must refuse too."""
+        self.refused = {}
+        self.installed = {BLUETOOTH: "installed 5.16.0"}
+        self.env["HELD"] = BLUETOOTH
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_packages(self.base_names + [self.web], left_out=[self.bluetooth])
+        self.assert_one_apt_install(result)
+        self.assertIn(
+            self.quoted(
+                "E: Held packages were changed and -y was used without "
+                "--allow-change-held-packages."
+            )
+            + "   Its installed 5.16.0 stays, not upgraded to 5.17.0.\n",
+            result.stderr,
+        )
 
     def test_ubuntu_2404_leaves_bluetooth_out_by_the_same_rule(self):
         result = self.run_installer()

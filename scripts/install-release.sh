@@ -348,8 +348,9 @@ dpkg_state() {  # dpkg_state <package> -> "<status> <version>", or nothing when 
 }
 
 apt_simulation() {  # apt_simulation <deb>... -> apt's report; fails where apt would refuse them
-  # In C, so that a note quoting apt is in the script's English.
-  LC_ALL=C apt-get -s install --no-install-recommends "$@" 2>&1
+  # In C, so that a note quoting apt is in the script's English. With -y as in
+  # the install below: only then does apt refuse to change a held package.
+  LC_ALL=C apt-get -s -y install --no-install-recommends "$@" 2>&1
 }
 
 apt_removes() {  # apt_removes <package> < apt's report -> whether apt would remove <package>
