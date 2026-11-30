@@ -429,6 +429,7 @@ async def test_the_pause_between_tries_grows_to_five_minutes_and_stays_there(tmp
         "mount.nfs: Network is unreachable",
         "mount.nfs: Failed to resolve server nas.local: Name or service not known",
         "mount.nfs: Resource temporarily unavailable",
+        "media-kalinka-rec_away.mount: Mounting timed out. Terminating.",
     ],
 )
 async def test_a_share_whose_server_was_not_there_is_asked_for_again(tmp_path, said):

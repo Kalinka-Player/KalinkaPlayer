@@ -58,7 +58,8 @@ class _Box:
         monkeypatch.setattr(module, "_service_ids", lambda: (998, 997))
         monkeypatch.setattr(module.subprocess, "run", self._run)
         monkeypatch.setattr(module.time, "sleep", lambda _s: None)
-        #: What journalctl answers, by its --unit argument.
+        #: What journalctl answers, by its --unit argument: a list is one
+        #: answer per read, the last kept for every read after it.
         self.journal: dict = {}
         self._write_mountinfo()
 
@@ -72,7 +73,10 @@ class _Box:
         if command[0] == "systemd-escape":
             return subprocess.CompletedProcess(command, 0, "media-kalinka-rec_nas.mount\n", "")
         if command[0] == "journalctl":
-            return subprocess.CompletedProcess(command, 0, self.journal.get(command[1], ""), "")
+            said = self.journal.get(command[1], "")
+            if isinstance(said, list):
+                said = said.pop(0) if len(said) > 1 else said[0]
+            return subprocess.CompletedProcess(command, 0, said, "")
         if command[0] in self.failing or command[0] in self.failing_once:
             self.failing_once.discard(command[0])
             return subprocess.CompletedProcess(command, 1, "", "it broke")
@@ -431,6 +435,37 @@ def test_a_failed_mount_is_reported_in_the_mount_programs_words(box):
     assert box.result("rec_nas")["error"] == "mount.nfs4: access denied by server while mounting nas:/music"
     (escape,) = box.commands("systemd-escape")
     assert escape[-1].endswith("/media/kalinka/rec_nas")
+
+
+def test_the_mount_programs_words_are_waited_for_while_journald_lags(box):
+    """At boot, journald can take seconds to have the line."""
+    box.failing.add("systemd-mount")
+    box.journal["--unit=media-kalinka-rec_nas.mount"] = [""] * (box.module.JOURNAL_READS - 1) + [
+        "mount.nfs4: Connection timed out\n"
+    ]
+    box.request("rec_nas", action="mount", fstype="nfs4", source="nas:/music")
+
+    box.module.apply_requests()
+
+    assert box.result("rec_nas")["error"] == "mount.nfs4: Connection timed out"
+
+
+def test_a_mount_stopped_at_its_timeout_is_reported_in_systemds_words(box):
+    """Killed before it said anything, the mount program leaves only systemd's lines."""
+    box.failing.add("systemd-mount")
+    box.journal["--unit=media-kalinka-rec_nas.mount"] = (
+        "Mounting media-kalinka-rec_nas.mount - /media/kalinka/rec_nas...\n"
+        "media-kalinka-rec_nas.mount: Mounting timed out. Terminating.\n"
+        "media-kalinka-rec_nas.mount: Mount process exited, code=killed, status=15/TERM\n"
+        "media-kalinka-rec_nas.mount: Failed with result 'timeout'.\n"
+        "Failed to mount media-kalinka-rec_nas.mount - /media/kalinka/rec_nas.\n"
+    )
+    box.request("rec_nas", action="mount", fstype="nfs4", source="nas:/music")
+
+    box.module.apply_requests()
+
+    assert box.result("rec_nas")["error"] == "media-kalinka-rec_nas.mount: Mounting timed out. Terminating."
+    assert len(box.commands("journalctl")) == 1
 
 
 def test_a_second_stick_plugged_in_at_boot_with_the_same_uuid_mounts_beside_it(box):
