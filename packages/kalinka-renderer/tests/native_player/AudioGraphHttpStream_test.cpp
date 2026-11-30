@@ -3,16 +3,14 @@
 #include <curl/curl.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
-#include <spdlog/sinks/ostream_sink.h>
-#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <fstream>
 #include <iterator>
 #include <memory>
-#include <sstream>
 #include <vector>
 
+#include "CapturedLog.h"
 #include "LocalHttpServer.h"
 #include "TestHelpers.h"
 
@@ -33,22 +31,6 @@ std::vector<uint8_t> fileContent(const std::string &path) {
   return {std::istreambuf_iterator<char>(file),
           std::istreambuf_iterator<char>()};
 }
-
-/// Takes what the default logger writes for as long as it lives.
-class CapturedLog {
-public:
-  CapturedLog() : previous(spdlog::default_logger()) {
-    spdlog::set_default_logger(std::make_shared<spdlog::logger>(
-        "captured", std::make_shared<spdlog::sinks::ostream_sink_mt>(out)));
-  }
-  ~CapturedLog() { spdlog::set_default_logger(previous); }
-
-  std::string str() const { return out.str(); }
-
-private:
-  std::ostringstream out;
-  std::shared_ptr<spdlog::logger> previous;
-};
 } // namespace
 
 class AudioGraphHttpStreamTest : public ::testing::Test {
