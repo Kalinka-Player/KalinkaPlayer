@@ -390,8 +390,6 @@ case "$2" in
   *) echo "   $pkg $version" ;;
 esac
 """,
-    # The downloaded plugins declare no dependency, so none is left out.
-    "dpkg-deb": "#!/usr/bin/env bash\n",
     "sudo": '#!/usr/bin/env bash\nexec "$@"\n',
     "systemctl": '#!/usr/bin/env bash\necho "$*" >> "$STUB_STATE/systemctl.log"\n',
 }

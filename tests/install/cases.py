@@ -58,7 +58,7 @@ RELEASE_LOOKUP = ">> Looking up"
 MISSING_EXTRA = "could not be installed, so"
 MISSING_DEB = "did not install: dpkg reports it as"
 SKIPPED = ">> note: skipping "
-LEFT_OUT = SKIPPED + "{package}, as it needs "
+LEFT_OUT = SKIPPED + "{package}, which apt cannot install here:"
 SAID_DONE = ">> Done."
 OLD_PYTHON = "error: Kalinka needs Python 3.11 or newer, and {system} has Python {python}."
 SUPPORTED = (
@@ -530,12 +530,13 @@ def bookworm():
     ):
         output = install()
         check(FALLBACK not in output, "apt refused the downloaded packages")
-        skipped = [line for line in output.splitlines() if line.startswith(SKIPPED)]
+        lines = output.splitlines()
+        notes = [i for i, line in enumerate(lines) if line.startswith(SKIPPED)]
+        quoted = lines[notes[0] + 1 : notes[0] + 2] if notes else []
         check(
-            len(skipped) == 1
-            and skipped[0].startswith(LEFT_OUT.format(package=BLUETOOTH))
-            and "bluez" in skipped[0],
-            f"it did not leave out {BLUETOOTH} alone, naming its BlueZ: {skipped}",
+            [lines[i] for i in notes] == [LEFT_OUT.format(package=BLUETOOTH)]
+            and any("bluez" in line for line in quoted),
+            f"it did not leave out {BLUETOOTH} alone, quoting apt on its BlueZ",
         )
         check(RENDERER_WARNING in output, "no warning that the renderer did not come")
         check_installed(latest, output, web=True, renderer=False, left_out={BLUETOOTH})

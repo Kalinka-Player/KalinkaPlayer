@@ -6,8 +6,8 @@
 # with apt so system dependencies are pulled in automatically. Every package
 # in the bundle — server, plugins, SDK — is pure Python and arch-independent
 # (_all), so the same artifacts install on any machine.
-# A plugin that needs a newer system package than apt offers is left out, as
-# the Bluetooth plugin is on Debian 12 and Ubuntu 24.04, whose BlueZ is older.
+# A plugin apt cannot install beside the rest of the bundle is left out, as the
+# Bluetooth plugin is on Debian 12 and Ubuntu 24.04, whose BlueZ is too old.
 #
 # Some pieces ship on their own release trains and are installed alongside,
 # each best-effort so a lookup failure only warns:
@@ -347,50 +347,47 @@ dpkg_state() {  # dpkg_state <package> -> "<status> <version>", or nothing when 
   printf '%s' "${state% }"
 }
 
-apt_offers() {  # apt_offers <package> -> the version apt would install, or nothing
-  local line
-  # Other locales translate the field's name.
-  while read -r line; do
+apt_simulation() {  # apt_simulation <deb>... -> apt's report; fails where apt would refuse them
+  # In C, so that a note quoting apt is in the script's English.
+  LC_ALL=C apt-get -s install --no-install-recommends "$@" 2>&1
+}
+
+apt_refusal() {  # apt_refusal <package> < apt's report -> its lines about <package>, else its first error
+  local line mine=0 said=0 error=""
+  while IFS= read -r line; do
     case "$line" in
-      "Candidate: (none)") return 0 ;;
-      "Candidate: "*) printf '%s' "${line#Candidate: }"; return 0 ;;
+      " $1 : "* | " $1:"*" : "*) mine=1 line="${line#* : }" ;;
+      "  "*) ;;
+      *) mine=0 ;;
     esac
-  done < <(LC_ALL=C apt-cache policy "$1" 2>/dev/null)
-}
-
-offered_version() {  # offered_version <package> -> the bundle's version of it, else apt's
-  local deb
-  for deb in "$TMPDIR_DL/$1"_*.deb; do
-    [ -e "$deb" ] && { deb_version "$deb"; return 0; }
+    if [ "$mine" = 1 ]; then
+      echo "   ${line#"${line%%[! ]*}"}"
+      said=1
+    elif [ -z "$error" ] && [[ $line == E:* || $line == Error:* ]]; then
+      error="$line"
+    fi
   done
-  apt_offers "$1"
+  [ "$said" = 1 ] || [ -z "$error" ] || echo "   $error"
 }
 
-# Only versioned ones are judged: apt can meet any other through a package that provides it.
-VERSIONED_DEPENDENCY='^ *([a-z0-9][a-z0-9+.-]*)(:[a-z0-9-]+)? *\((<<|<=|=|>=|>>) *([^ )]+)\) *$'
-
-unmet_dependencies() {  # unmet_dependencies <deb> -> a line for each versioned dependency nothing offered meets
-  local depends relation relations name op wanted offered
-  depends="$(dpkg-deb -f "$1" Depends 2>/dev/null)" || return 0
-  IFS=, read -ra relations <<< "${depends//$'\n'/ }"
-  for relation in "${relations[@]}"; do
-    [[ $relation =~ $VERSIONED_DEPENDENCY ]] || continue
-    name="${BASH_REMATCH[1]}" op="${BASH_REMATCH[3]}" wanted="${BASH_REMATCH[4]}"
-    offered="$(offered_version "$name")"
-    [ -n "$offered" ] && dpkg --compare-versions "$offered" "$op" "$wanted" && continue
-    echo "$name ($op $wanted) but apt offers ${offered:-none}"
-  done
-}
-
-# One plugin apt cannot satisfy fails the whole bundle's install, as BlueZ did on Debian 12.
+# One plugin apt cannot install fails the whole bundle's install, as BlueZ did on Debian 12.
 leave_out_unmet_plugins() {
-  local deb package unmet state
-  for deb in "$TMPDIR_DL"/kalinka-plugin-*.deb; do
+  local deb package report state rest=() plugins=()
+  for deb in "$TMPDIR_DL"/*.deb; do
+    case "$(deb_package "$deb")" in
+      kalinka-plugin-sdk) rest+=("$deb") ;;
+      kalinka-plugin-*) plugins+=("$deb") ;;
+      *) rest+=("$deb") ;;
+    esac
+  done
+  apt_simulation "${rest[@]}" "${plugins[@]}" >/dev/null && return 0
+  # Leaving plugins out cannot help a bundle apt refuses without them, and the install below says why.
+  apt_simulation "${rest[@]}" >/dev/null || return 0
+  for deb in "${plugins[@]}"; do
+    report="$(apt_simulation "${rest[@]}" "$deb")" && continue
     package="$(deb_package "$deb")"
-    [ "$package" != kalinka-plugin-sdk ] || continue
-    unmet="$(unmet_dependencies "$deb")"
-    [ -n "$unmet" ] || continue
-    echo ">> note: skipping $package, as it needs ${unmet//$'\n'/; }." >&2
+    echo ">> note: skipping $package, which apt cannot install here:" >&2
+    apt_refusal "$package" <<< "$report" >&2
     state="$(dpkg_state "$package")"
     [ "${state%% *}" != installed ] \
       || echo "   Its installed ${state#installed } stays, not upgraded to $(deb_version "$deb")." >&2

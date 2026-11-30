@@ -1,7 +1,10 @@
 #!/bin/sh
 # apt-get whose first install of downloaded packages fails, as apt's does when
-# it cannot resolve them; every other call is apt-get's own.
+# it cannot resolve them; every other call, a simulation too, is apt-get's own.
 if [ ! -e "$0.fired" ]; then
+  case " $* " in
+    *" -s "*) exec /usr/bin/apt-get "$@" ;;
+  esac
   for arg in "$@"; do
     case "$arg" in
       */*.deb)
