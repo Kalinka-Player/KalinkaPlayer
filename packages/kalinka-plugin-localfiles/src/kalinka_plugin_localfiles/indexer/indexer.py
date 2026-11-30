@@ -354,8 +354,7 @@ def _read_then_measure(
     indexer: "FileIndexer", storage: FileStorage, file_path: str
 ) -> Tuple[Optional[Dict], Optional[FileStat]]:
     metadata = indexer._extract_metadata(storage, file_path)
-    # A batch holds many files' rows until it is written; the digest is
-    # all that is kept of the picture.
+    # A batch holds rows until written, so the digest stands in for the picture.
     if metadata:
         metadata.pop("album_art", None)
     # A writer can resume after the quiescence check, including during parsing.
@@ -573,8 +572,7 @@ class FileIndexer:
         self._source_retries = SourceRetries()
         # Listed by a walk but not there when processed, e.g. a dangling link.
         self._vanished: Set[str] = set()
-        # Inside a scan or a batch of watched changes, which parse the paths
-        # of all the files they read together, once every file is read.
+        # A scan or watched batch parses its files' paths together, once all are read.
         self._batch_fills_paths = False
         # Scan progress (full scans only): total from the pre-count walk,
         # processed incremented per file. Published to the indexer_state
@@ -585,8 +583,7 @@ class FileIndexer:
         self._scan_total = 0
         self._scan_processed = 0
         self._scan_changed = 0
-        # What a full scan has left to do once every file is read, and has
-        # done of it: paths to fill, pictures to hash, grouping and covers.
+        # [total, done] of what a full scan does once every file is read.
         self._organizing = [0, 0]
         self._last_scan_at: Optional[float] = None
         self._scan_progress_written_at = 0.0
@@ -1407,8 +1404,7 @@ class FileIndexer:
 
         storage = self.storage.for_path(file_path)
         quiescence_seconds = self.config.quiescence_seconds
-        # A file the library has no rows for, that has settled and cannot be
-        # one moved here, is read in the same trip off the loop that measures it.
+        # One trip off the loop measures and reads a file the library cannot have yet.
         unseen = (
             indexed is not None
             and not known_path
@@ -1569,8 +1565,7 @@ class FileIndexer:
         metadata["modified_time"] = modified_time
         metadata["last_updated"] = int(time.time())
 
-        # A scan fills in what the path says once it has read every file
-        # (_fill_from_paths), so that reading a library is not held up by it.
+        # A scan parses paths once every file is read; a lone file's is parsed here.
         gaps = _tag_gaps(metadata, file_path)
         said = (
             self._path_fields(
@@ -1830,8 +1825,7 @@ class FileIndexer:
         changed_items["artists"] |= refilled.artists
 
         if reread or refilled.tracks:
-            # A re-derived track may move onto a differently-named artist,
-            # leaving the old row with nothing in it.
+            # A re-derived track may leave its old artist or album empty.
             await self.db_manager.delete_orphaned_albums_and_artists()
         # Recording it now would close the door on the tracks whose root was
         # not mounted; they are brought up to date once a scan can reach them.

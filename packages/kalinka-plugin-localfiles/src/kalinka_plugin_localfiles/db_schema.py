@@ -676,8 +676,7 @@ async def init_db(db_path: str) -> None:
             "CREATE INDEX IF NOT EXISTS idx_track_evidence_unhashed_art "
             "ON track_evidence (art_digest) WHERE art_phash IS NULL"
         )
-        # NULL on rows read before their paths were parsed apart from the
-        # scan, or before the MusicBrainz ids in their tags were kept.
+        # NULL on the rows read before these were kept.
         for column in (
             "tag_gaps",
             "path_parse",
