@@ -57,6 +57,8 @@ APP_LOOKUP = ">> Looking up the latest app packages"
 RELEASE_LOOKUP = ">> Looking up"
 MISSING_EXTRA = "could not be installed, so"
 MISSING_DEB = "did not install: dpkg reports it as"
+SKIPPED = ">> note: skipping "
+LEFT_OUT = SKIPPED + "{package}, as it needs "
 SAID_DONE = ">> Done."
 OLD_PYTHON = "error: Kalinka needs Python 3.11 or newer, and {system} has Python {python}."
 SUPPORTED = (
@@ -64,6 +66,7 @@ SUPPORTED = (
     "or Ubuntu 24.04"
 )
 SERVER_NOT_INSTALLED = "error: {tag} is not installed: dpkg reports kalinka-server as"
+BLUETOOTH = "kalinka-plugin-bluetooth"
 
 
 class CheckFailed(Exception):
@@ -374,15 +377,13 @@ def package_state(package):
     return result.stdout.strip() if result.returncode == 0 else "unknown to dpkg"
 
 
-def check_installed(release, output, *, web, renderer):
+def check_installed(release, output, *, web, renderer, left_out=()):
     tag = release["tag_name"]
     check(DONE.format(tag=tag) in output, f"the script did not report {tag} installed")
     for package, version in sorted(bundle(release).items()):
         state = package_state(package)
-        check(
-            state == f"installed {version}",
-            f"{package} is {state}, not installed {version}",
-        )
+        wanted = "unknown to dpkg" if package in left_out else f"installed {version}"
+        check(state == wanted, f"{package} is {state}, not {wanted}")
     for package, wanted in (("kalinka-web", web), ("kalinka-renderer", renderer)):
         state = package_state(package)
         check(
@@ -520,7 +521,33 @@ def old_python():
         check(state == "unknown to dpkg", f"kalinka-server is {state}")
 
 
-SYSTEMS = {"debian": fresh_debian, "dietpi": dietpi_like, "old-python": old_python}
+def bookworm():
+    latest = published_releases()[0]
+    check(BLUETOOTH in bundle(latest), f"{latest['tag_name']} has no {BLUETOOTH}")
+    with step(
+        f"install {latest['tag_name']}, whose Bluetooth plugin needs a newer BlueZ "
+        "than Bookworm's, without it and through apt alone"
+    ):
+        output = install()
+        check(FALLBACK not in output, "apt refused the downloaded packages")
+        skipped = [line for line in output.splitlines() if line.startswith(SKIPPED)]
+        check(
+            len(skipped) == 1
+            and skipped[0].startswith(LEFT_OUT.format(package=BLUETOOTH))
+            and "bluez" in skipped[0],
+            f"it did not leave out {BLUETOOTH} alone, naming its BlueZ: {skipped}",
+        )
+        check_installed(latest, output, web=True, renderer=False, left_out={BLUETOOTH})
+        check_started("kalinka.service")
+        check_server_answers(latest)
+
+
+SYSTEMS = {
+    "debian": fresh_debian,
+    "dietpi": dietpi_like,
+    "old-python": old_python,
+    "bookworm": bookworm,
+}
 
 
 def main(argv):

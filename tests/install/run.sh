@@ -11,7 +11,7 @@
 set -uo pipefail
 
 # The systems system.sh can make, and cases.py has cases for.
-systems=(debian dietpi old-python)
+systems=(debian dietpi old-python bookworm)
 
 refuse() {
   echo "run.sh: $*" >&2
