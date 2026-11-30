@@ -1,13 +1,31 @@
 """The shared connection runs a statement in the caller's thread only while
-it holds the write lock, when nothing it runs can wait for the lock."""
+it holds the write lock, when nothing it runs can wait for the lock, and on
+its own thread otherwise, one statement at a time even when a caller is
+cancelled."""
 
 import asyncio
 import sqlite3
 import threading
+import time
 
 import pytest
 
-from kalinka_plugin_localfiles.db_connection import SharedSqlite
+from kalinka_plugin_localfiles.db_connection import (
+    LibraryDb,
+    SharedSqlite,
+    in_one_transaction,
+    shared_connection,
+)
+
+
+class _Notes(LibraryDb):
+    def __init__(self, db_path):
+        self.db_path = db_path
+
+    async def count(self):
+        async with self._open() as conn:
+            cursor = await conn.execute("SELECT count(*) FROM notes")
+            return (await cursor.fetchone())[0]
 
 
 @pytest.fixture
@@ -36,8 +54,7 @@ async def test_statements_holding_the_write_lock_stay_in_the_callers_thread(db_p
     threads = dict(seen)
     assert threads["INSERT INTO notes VALUES ('a')"] == here
     assert threads["BEGIN IMMEDIATE"] != here
-    assert threads["COMMIT"] != here
-    assert threads["SELECT * FROM notes"] != here
+    assert threads["BEGIN IMMEDIATE"] == threads["COMMIT"] == threads["SELECT * FROM notes"]
 
 
 @pytest.mark.asyncio
@@ -71,3 +88,55 @@ async def test_waiting_for_the_lock_leaves_the_loop_free(db_path):
     finally:
         holder.close()
         await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_caller_waits_for_its_statement_to_end(db_path):
+    """Otherwise the next caller's statement would run beside it."""
+    conn = await SharedSqlite.connect(db_path)
+    ended = []
+
+    def slow():
+        time.sleep(0.3)
+        ended.append(True)
+        return 1
+
+    conn._conn.create_function("slow", 0, slow)
+    try:
+        running = asyncio.create_task(conn.execute("SELECT slow()"))
+        await asyncio.sleep(0.05)
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        assert ended == [True]
+    finally:
+        await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_a_transaction_cancelled_while_it_waits_for_the_lock_leaves_none_held(
+    db_path,
+):
+    holder = sqlite3.connect(db_path, check_same_thread=False)
+    holder.execute("BEGIN IMMEDIATE")
+
+    async def work():
+        raise AssertionError("ran without the lock it waited for")
+
+    try:
+        async with shared_connection(db_path):
+            waiting = asyncio.create_task(in_one_transaction(db_path, work))
+            await asyncio.sleep(0.05)
+            waiting.cancel()
+            asyncio.get_running_loop().call_later(0.2, holder.rollback)
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+            assert await _Notes(db_path).count() == 0
+        other = sqlite3.connect(db_path, timeout=0)
+        try:
+            other.execute("BEGIN IMMEDIATE")
+            other.rollback()
+        finally:
+            other.close()
+    finally:
+        holder.close()
