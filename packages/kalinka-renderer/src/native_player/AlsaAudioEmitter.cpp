@@ -1236,8 +1236,7 @@ void AlsaAudioEmitter::setLatencyBasedBufferSize(snd_pcm_hw_params_t *params) {
 size_t AlsaAudioEmitter::readAndConvertFrames(void *dest, size_t bytes) {
   if (isDsd(currentStreamAudioFormat.sampleFormat)) {
     if (!dsdAllowed.load())
-      throw std::runtime_error(
-          "DSD requires fixed volume; software gain cannot alter DSD");
+      throw std::runtime_error(DSD_FIXED_VOLUME_ERROR);
     const auto count = inputNode->read(dest, bytes);
     const auto frames = snd_pcm_bytes_to_frames(pcm.handle, count);
     stampDop(dest, frames);

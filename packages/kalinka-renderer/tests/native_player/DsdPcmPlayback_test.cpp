@@ -249,12 +249,14 @@ TEST_F(DsdPcmPlaybackTest, DirectOutputSaysDsdNeedsFixedOutput) {
   std::optional<std::string> refusal;
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(30);
-  while (!refusal && std::chrono::steady_clock::now() < deadline) {
-    const auto state = monitor->waitState();
-    EXPECT_FALSE(state.deviceInfo) << "nothing may convert it to play";
-    if (state.state == AudioGraphNodeState::ERROR)
-      refusal = state.error ? state.error->message : "";
-    if (state.state == AudioGraphNodeState::FINISHED)
+  while (!refusal) {
+    const auto state = monitor->waitStateUntil(deadline);
+    if (!state)
+      break;
+    EXPECT_FALSE(state->deviceInfo) << "nothing may convert it to play";
+    if (state->state == AudioGraphNodeState::ERROR)
+      refusal = state->error ? state->error->message : "";
+    if (state->state == AudioGraphNodeState::FINISHED)
       break;
   }
   player.stop();

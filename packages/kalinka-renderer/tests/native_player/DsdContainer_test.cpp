@@ -541,7 +541,6 @@ TEST(DsdPlayback, ActiveVolumeIsRefusedBeforeEmittingDsd) {
     }
     ASSERT_EQ(state.state, AudioGraphNodeState::ERROR);
     ASSERT_TRUE(state.error);
-    EXPECT_EQ(state.error->message,
-              "DSD needs Volume control set to Fixed output");
+    EXPECT_EQ(state.error->message, DSD_FIXED_VOLUME_ERROR);
   }
 }
