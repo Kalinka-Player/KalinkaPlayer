@@ -89,7 +89,7 @@ async def test_files_read_ahead_are_indexed_as_they_would_be_without(
     library, tmp_path, monkeypatch
 ):
     fi, music, config = library
-    monkeypatch.setattr(indexer_module, "image_workers", lambda: 2)
+    monkeypatch.setattr(indexer_module, "background_workers", lambda: 3)
     handed = _handed_to_workers(monkeypatch)
     await fi.run_scan()
     ahead = _rows(config)
@@ -97,7 +97,7 @@ async def test_files_read_ahead_are_indexed_as_they_would_be_without(
     other = tmp_path / "other.db"
     config_alone = config.model_copy(update={"db_path": str(other)})
     await init_db(str(other))
-    monkeypatch.setattr(indexer_module, "image_workers", lambda: 1)
+    monkeypatch.setattr(indexer_module, "background_workers", lambda: 1)
     await FileIndexer(config_alone, AsyncIndexerDb(config_alone)).run_scan()
 
     assert len(handed) == 5
@@ -105,9 +105,11 @@ async def test_files_read_ahead_are_indexed_as_they_would_be_without(
 
 
 @pytest.mark.asyncio
-async def test_one_core_starts_no_workers(library, monkeypatch):
+async def test_no_workers_start_unless_two_cores_are_left_beside_the_scan(
+    library, monkeypatch
+):
     fi, music, config = library
-    monkeypatch.setattr(indexer_module, "image_workers", lambda: 1)
+    monkeypatch.setattr(indexer_module, "background_workers", lambda: 2)
     handed = _handed_to_workers(monkeypatch)
     await fi.run_scan()
     assert handed == [] and len(_rows(config)) == 5
@@ -120,7 +122,7 @@ async def test_a_file_outside_the_music_folders_is_not_handed_to_them(
     fi, music, config = library
     outside = _flac(tmp_path / "elsewhere" / "secret.flac", title="S")
     os.symlink(outside, music / "Artist" / "Album" / "link.flac")
-    monkeypatch.setattr(indexer_module, "image_workers", lambda: 2)
+    monkeypatch.setattr(indexer_module, "background_workers", lambda: 3)
     handed = _handed_to_workers(monkeypatch)
 
     await fi.run_scan()

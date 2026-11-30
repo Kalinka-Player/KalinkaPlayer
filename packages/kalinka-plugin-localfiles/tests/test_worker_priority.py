@@ -8,7 +8,7 @@ import textwrap
 
 import pytest
 
-from kalinka_plugin_localfiles.worker_utils import BACKGROUND_NICE
+from kalinka_plugin_localfiles.worker_utils import BACKGROUND_NICE, background_workers
 
 
 def test_every_thread_of_a_lowered_worker_runs_at_background_priority():
@@ -72,3 +72,9 @@ def test_background_workers_lower_their_priority_before_starting_work(
 
     assert calls == ["lower", "work"]
 
+
+
+@pytest.mark.parametrize("cores, workers", [(1, 1), (2, 1), (4, 3), (8, 7)])
+def test_the_library_leaves_a_core_free_for_playback(cores, workers, monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(cores)))
+    assert background_workers() == workers

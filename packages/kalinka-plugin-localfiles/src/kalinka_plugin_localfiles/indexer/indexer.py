@@ -66,13 +66,12 @@ from ..resolution.resolver import (
 )
 from ..utils.artwork_store import (
     dhash_bytes,
-    image_workers,
     picture_digest,
     sweep_artwork,
 )
 from ..utils.watched_file import WatchedFile
 from ..utils.years import year_from_date
-from ..worker_utils import map_bounded, nudge
+from ..worker_utils import background_workers, map_bounded, nudge
 from ..storage import (
     PROBE_TIMEOUT_S,
     ChangeKind,
@@ -1065,7 +1064,8 @@ class FileIndexer:
         inside the music folders, outside housekeeping and not waited for
         are handed to them; a share's files never are, since its connection
         cannot be forked."""
-        workers = image_workers()
+        # The scan's own loop keeps one of the library's cores busy.
+        workers = min(background_workers() - 1, _READ_AHEAD_WORKERS)
         if indexed is None or workers < 2:
             yield None
             return
@@ -1089,7 +1089,7 @@ class FileIndexer:
         global _reading_ahead_for
         _reading_ahead_for = (self, indexed.identities)
         try:
-            ahead = ReadAhead(paths, min(workers, _READ_AHEAD_WORKERS))
+            ahead = ReadAhead(paths, workers)
             try:
                 yield ahead
             finally:
@@ -2439,8 +2439,9 @@ class FileIndexer:
         and say how many pictures it went to the files for.
 
         Each picture is decoded once, from the first file carrying it that
-        reads, however many tracks share it, with one decode per core at a
-        time. One that no file could be read for is left for the next pass.
+        reads, however many tracks share it, with :func:`background_workers`
+        decodes at a time. One that no file could be read for is left for
+        the next pass.
         """
         carriers: Dict[str, List[str]] = {}
         hashes: Dict[str, Optional[str]] = {}
@@ -2454,7 +2455,7 @@ class FileIndexer:
             await self._organized(1)
             return outcome
 
-        decoded = await map_bounded(list(carriers.items()), decode, image_workers())
+        decoded = await map_bounded(list(carriers.items()), decode, background_workers())
         for digest, (read, phash) in zip(carriers, decoded):
             if read:
                 hashes[digest] = phash
