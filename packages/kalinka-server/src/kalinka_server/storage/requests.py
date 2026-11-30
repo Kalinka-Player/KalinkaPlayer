@@ -110,6 +110,13 @@ class MountRequests:
             asked = list(self._sent)
         return any(self.pending(volume_id) for volume_id in asked)
 
+    def queued(self, volume_id: str) -> bool:
+        """Whether the last request for ``volume_id`` still waits in the
+        helper's directory, timed out or not: the helper takes each one away
+        once it has run it."""
+        sent = self._sent.get(volume_id)
+        return sent is not None and os.path.exists(os.path.join(self._requests_dir, f"{sent[0]}.{volume_id}.json"))
+
     def outcome(self, volume_id: str) -> Optional[RequestOutcome]:
         """The helper's last answer for ``volume_id``, or a timeout once the
         request has waited too long; None when nothing was asked."""

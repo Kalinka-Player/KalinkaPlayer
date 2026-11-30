@@ -97,6 +97,9 @@ class _Box:
         self.media.mkdir()
         self.requests_dir = tmp_path / "requests"
         self.requests_dir.mkdir()
+        #: Where the requests answered go, as the helper takes them away.
+        self.taken_dir = tmp_path / "taken"
+        self.taken_dir.mkdir()
         self.results_dir = tmp_path / "results"
         self.results_dir.mkdir()
         self.marker = tmp_path / "state" / "no-automount"
@@ -120,12 +123,17 @@ class _Box:
             later=self.timers,
         )
 
+    def _files(self, volume_id):
+        """Every request for ``volume_id``, queued or taken, in the order asked."""
+        found = [*self.requests_dir.glob(f"*.{volume_id}.json"), *self.taken_dir.glob(f"*.{volume_id}.json")]
+        return sorted(found, key=lambda p: p.name)
+
     def asked(self, volume_id):
         """What was asked for ``volume_id``, in order."""
-        return [json.loads(p.read_text())["action"] for p in sorted(self.requests_dir.glob(f"*.{volume_id}.json"))]
+        return [json.loads(p.read_text())["action"] for p in self._files(volume_id)]
 
     def _latest(self, volume_id):
-        return json.loads(sorted(self.requests_dir.glob(f"*.{volume_id}.json"))[-1].read_text())
+        return json.loads(self._files(volume_id)[-1].read_text())
 
     def request(self, volume_id):
         """The latest request for ``volume_id``, as the helper reads it."""
@@ -134,13 +142,18 @@ class _Box:
         return asked
 
     def answer(self, volume_id, ok, error=None, at=None):
+        """Answers the latest request for ``volume_id``, and takes it out of
+        the queue, as the helper does."""
         import time
 
+        latest = self._files(volume_id)[-1]
         (self.results_dir / f"{volume_id}.json").write_text(
             json.dumps(
-                {"ok": ok, "error": error, "seq": self._latest(volume_id)["seq"], "at": at or time.time() + 1}
+                {"ok": ok, "error": error, "seq": json.loads(latest.read_text())["seq"], "at": at or time.time() + 1}
             )
         )
+        if latest.parent == self.requests_dir:
+            latest.replace(self.taken_dir / latest.name)
 
 
 def test_volumes_are_the_music_folder_drives_and_mounts(tmp_path):
@@ -523,6 +536,27 @@ async def test_a_try_waits_while_another_request_is_out(tmp_path):
     box.timers.run()
     await box.manager.refresh()
     assert box.asked("rec_away") == ["mount", "mount"]
+    await box.manager.stop()
+
+
+@pytest.mark.parametrize("mounted, asked", [(False, ["mount", "mount"]), (True, ["mount"])])
+async def test_a_try_waits_for_the_helper_to_take_the_shares_last_request(tmp_path, monkeypatch, mounted, asked):
+    """The helper is not running, so the request at start timed out unanswered."""
+    box = _Box(tmp_path, config=StorageConfig(mounts=[AWAY]))
+    await box.manager.start()
+    monkeypatch.setattr(requests_mod, "ANSWER_TIMEOUT_S", 0.0)
+    await box.manager.refresh()
+
+    box.timers.run()
+    box.timers.run()
+    assert box.asked("rec_away") == ["mount"]
+    assert box.timers.waiting() == [BUSY_WAIT_S]
+
+    box.answer("rec_away", ok=mounted, error=None if mounted else TIMED_OUT)
+    box.timers.run()
+    await box.manager.refresh()
+
+    assert box.asked("rec_away") == asked
     await box.manager.stop()
 
 
