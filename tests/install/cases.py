@@ -537,6 +537,7 @@ def bookworm():
             and "bluez" in skipped[0],
             f"it did not leave out {BLUETOOTH} alone, naming its BlueZ: {skipped}",
         )
+        check(RENDERER_WARNING in output, "no warning that the renderer did not come")
         check_installed(latest, output, web=True, renderer=False, left_out={BLUETOOTH})
         check_started("kalinka.service")
         check_server_answers(latest)
