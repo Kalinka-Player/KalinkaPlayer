@@ -1,6 +1,7 @@
 """The volumes the storage manager lists, and the mounts it asks for."""
 
 import json
+import logging
 
 import pytest
 from kalinka_plugin_sdk.mounts import list_mounts
@@ -12,8 +13,10 @@ from kalinka_plugin_sdk.storage import (
 )
 
 from kalinka_server.config_model import DiskMount, NfsMount, StorageConfig
+from kalinka_server.storage import requests as requests_mod
 from kalinka_server.storage.manager import Adopter, StorageManager
 from kalinka_server.storage.requests import MountRequests
+from kalinka_server.storage.share_retries import BUSY_WAIT_S
 
 MOUNTINFO = "\n".join(
     [
@@ -48,6 +51,39 @@ def _udev(tmp_path):
     return str(data)
 
 
+class _Timer:
+    def __init__(self, delay, callback):
+        self.delay = delay
+        self.callback = callback
+        self.cancelled = False
+
+    def cancel(self):
+        self.cancelled = True
+
+
+class _Timers:
+    """The event loop's timers, run by hand."""
+
+    def __init__(self):
+        self.set: list[_Timer] = []
+        #: Every delay asked for, in order.
+        self.delays: list[float] = []
+
+    def __call__(self, delay, callback):
+        timer = _Timer(delay, callback)
+        self.set.append(timer)
+        self.delays.append(delay)
+        return timer
+
+    def waiting(self):
+        return [timer.delay for timer in self.set if not timer.cancelled]
+
+    def run(self):
+        due, self.set = [timer for timer in self.set if not timer.cancelled], []
+        for timer in due:
+            timer.callback()
+
+
 class _Box:
     def __init__(self, tmp_path, config=None, mountinfo=MOUNTINFO, adopters=()):
         self.config = config or StorageConfig(
@@ -67,6 +103,7 @@ class _Box:
         self.remembered = tmp_path / "state" / "mount-when-present"
         self.mountinfo = mountinfo
         self.space = (31_000_000_000, 12_000_000_000)
+        self.timers = _Timers()
         self.manager = StorageManager(
             config=lambda: self.config,
             media_dir=str(self.media),
@@ -80,7 +117,12 @@ class _Box:
             statvfs=lambda _p: self.space,
             fstab=str(tmp_path / "fstab"),
             sys_dev_block=str(tmp_path / "sysdev"),
+            later=self.timers,
         )
+
+    def asked(self, volume_id):
+        """What was asked for ``volume_id``, in order."""
+        return [json.loads(p.read_text())["action"] for p in sorted(self.requests_dir.glob(f"*.{volume_id}.json"))]
 
     def _latest(self, volume_id):
         return json.loads(sorted(self.requests_dir.glob(f"*.{volume_id}.json"))[-1].read_text())
@@ -305,6 +347,177 @@ async def test_a_record_changed_while_not_mounted_is_left_unmounted(tmp_path):
     await box.manager.config_changed()
 
     assert [json.loads(p.read_text())["action"] for p in box.requests_dir.glob("*.rec_disk.json")] == ["mount"]
+
+
+AWAY = NfsMount(id="rec_away", label="Away", host="nas.local", export="/export/away")
+AWAY_MOUNTED = "\n60 1 0:61 / /media/kalinka/rec_away ro - nfs4 nas.local:/export/away ro"
+TIMED_OUT = "mount.nfs: Connection timed out"
+
+
+async def _away_at_start(tmp_path, error=TIMED_OUT, mounts=(AWAY,)):
+    """A box whose share's mount at start failed with ``error``."""
+    box = _Box(tmp_path, config=StorageConfig(mounts=list(mounts)))
+    await box.manager.start()
+    box.answer("rec_away", ok=False, error=error)
+    await box.manager.refresh()
+    return box
+
+
+async def _tried(box, error=TIMED_OUT):
+    """Lets the waiting try go out, and answers it with ``error``."""
+    box.timers.run()
+    await box.manager.refresh()
+    box.answer("rec_away", ok=False, error=error)
+    await box.manager.refresh()
+
+
+async def test_a_share_that_did_not_answer_at_start_is_asked_for_again_until_it_mounts(tmp_path):
+    box = await _away_at_start(tmp_path)
+    first = box.request("rec_away")
+
+    assert box.timers.waiting() == [30.0]
+    away = box.manager.volume("rec_away")
+    assert (away.state, away.error) == (VolumeState.FAILED, TIMED_OUT)
+
+    box.timers.run()
+    await box.manager.refresh()
+    assert box.asked("rec_away") == ["mount", "mount"] and box.request("rec_away") == first
+    assert box.manager.volume("rec_away").state == VolumeState.MOUNTING
+
+    box.mountinfo += AWAY_MOUNTED
+    box.answer("rec_away", ok=True)
+    await box.manager.refresh()
+
+    assert box.manager.volume("rec_away").state == VolumeState.MOUNTED
+    assert box.timers.waiting() == []
+    await box.manager.stop()
+
+
+async def test_the_pause_between_tries_grows_to_five_minutes_and_stays_there(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="share_retries")
+    box = await _away_at_start(tmp_path)
+
+    for _ in range(5):
+        await _tried(box)
+    await box.manager.stop()
+
+    assert box.timers.delays == [30.0, 60.0, 120.0, 300.0, 300.0, 300.0]
+    assert box.asked("rec_away") == ["mount"] * 6
+    said = [r.getMessage() for r in caplog.records if r.name == "share_retries"]
+    assert said[0] == f"nas.local:/export/away did not mount: {TIMED_OUT}; trying again in 30 s"
+    assert [line.rsplit(" in ", 1)[1] for line in said] == ["30 s", "60 s", "120 s", "300 s", "300 s", "300 s"]
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "mount.nfs: Connection refused",
+        "mount.nfs4: No route to host",
+        "mount.nfs: Network is unreachable",
+        "mount.nfs: Failed to resolve server nas.local: Name or service not known",
+        "mount.nfs: Resource temporarily unavailable",
+    ],
+)
+async def test_a_share_whose_server_was_not_there_is_asked_for_again(tmp_path, said):
+    box = await _away_at_start(tmp_path, error=said)
+
+    assert box.timers.waiting() == [30.0]
+    await box.manager.stop()
+
+
+async def test_a_share_the_helper_never_answered_for_is_asked_for_again(tmp_path, monkeypatch):
+    box = _Box(tmp_path, config=StorageConfig(mounts=[AWAY]))
+    await box.manager.start()
+    monkeypatch.setattr(requests_mod, "ANSWER_TIMEOUT_S", 0.0)
+
+    await box.manager.refresh()
+
+    assert box.manager.volume("rec_away").error == requests_mod.UNANSWERED
+    assert box.timers.waiting() == [30.0]
+    await box.manager.stop()
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "mount.nfs4: access denied by server while mounting nas.local:/export/away",
+        "mount.nfs4: mounting nas.local:/export/away failed, reason given by server: No such file or directory",
+        "mount.nfs4: Protocol not supported",
+    ],
+)
+async def test_a_share_refused_for_another_reason_is_not_asked_for_again(tmp_path, said):
+    box = await _away_at_start(tmp_path, error=said)
+
+    assert box.timers.waiting() == []
+    away = box.manager.volume("rec_away")
+    assert (away.state, away.error) == (VolumeState.FAILED, said)
+    assert box.asked("rec_away") == ["mount"]
+    await box.manager.stop()
+
+
+async def _forget(box):
+    box.config = StorageConfig()
+    await box.manager.config_changed()
+
+
+async def _switch_off(box):
+    box.config = StorageConfig(mounts=[AWAY.model_copy(update={"at_start": False})])
+    await box.manager.config_changed()
+
+
+async def _mount_by_hand(box):
+    assert box.manager.mount("rec_away")
+
+
+async def _unmount_by_hand(box):
+    assert box.manager.unmount("rec_away")
+
+
+@pytest.mark.parametrize("act", [_forget, _switch_off, _mount_by_hand, _unmount_by_hand])
+@pytest.mark.parametrize("try_out", [False, True], ids=["between tries", "while a try is out"])
+async def test_forgetting_switching_off_or_acting_by_hand_ends_the_tries(tmp_path, act, try_out):
+    box = await _away_at_start(tmp_path)
+    if try_out:
+        box.timers.run()
+        await box.manager.refresh()
+
+    await act(box)
+    asked = box.asked("rec_away")
+    box.answer("rec_away", ok=False, error=TIMED_OUT)
+    await box.manager.refresh()
+    box.timers.run()
+
+    assert box.timers.waiting() == []
+    assert box.asked("rec_away") == asked
+    await box.manager.stop()
+
+
+async def test_a_share_that_turns_up_mounted_between_tries_is_asked_for_no_more(tmp_path):
+    box = await _away_at_start(tmp_path)
+
+    box.mountinfo += AWAY_MOUNTED
+    await box.manager.refresh()
+    box.timers.run()
+
+    assert box.timers.waiting() == []
+    assert box.asked("rec_away") == ["mount"]
+    await box.manager.stop()
+
+
+async def test_a_try_waits_while_another_request_is_out(tmp_path):
+    box = await _away_at_start(tmp_path, mounts=(AWAY, DiskMount(id="rec_disk", fs_uuid="1111-2222", at_start=False)))
+    box.manager.mount("rec_disk")
+
+    box.timers.run()
+    box.timers.run()
+    assert box.asked("rec_away") == ["mount"]
+    assert box.timers.waiting() == [BUSY_WAIT_S]
+
+    box.answer("rec_disk", ok=False, error="no filesystem with UUID 1111-2222")
+    box.timers.run()
+    await box.manager.refresh()
+    assert box.asked("rec_away") == ["mount", "mount"]
+    await box.manager.stop()
 
 
 async def test_the_drives_kept_with_their_switch_on_are_left_where_the_helper_reads_them(tmp_path):

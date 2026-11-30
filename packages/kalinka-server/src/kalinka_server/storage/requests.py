@@ -104,6 +104,12 @@ class MountRequests:
             return False
         return not self._overdue(at)
 
+    def busy(self) -> bool:
+        """Whether any request is out, for whichever volume."""
+        with self._lock:
+            asked = list(self._sent)
+        return any(self.pending(volume_id) for volume_id in asked)
+
     def outcome(self, volume_id: str) -> Optional[RequestOutcome]:
         """The helper's last answer for ``volume_id``, or a timeout once the
         request has waited too long; None when nothing was asked."""
