@@ -233,11 +233,18 @@ void ConfigService::apply(const renderer_pb::ConfigUpdate &update,
     for (const int i : refused)
       attempt(update.settings(i), *out.mutable_outcomes(i));
   }
-  for (const int i : refused)
-    if (const auto &outcome = out.outcomes(i); !outcome.applied())
-      spdlog::warn("Refusing config write {} = '{}': {}",
-                   update.settings(i).path(), update.settings(i).value(),
-                   outcome.error());
+  for (const int i : refused) {
+    const auto &setting = update.settings(i);
+    const auto &outcome = out.outcomes(i);
+    if (outcome.applied())
+      continue;
+    if (findField(before, setting.path()) == nullptr)
+      spdlog::warn("Refusing config write to unknown setting '{}'",
+                   setting.path());
+    else
+      spdlog::warn("Refusing config write {} = '{}': {}", setting.path(),
+                   setting.value(), outcome.error());
+  }
 
   // Re-read: a player may normalise what it was given, and the options may
   // look different once it has been applied.
