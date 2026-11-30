@@ -337,6 +337,17 @@ else:
             ],
         )
         self.assertIn("kalinka-v5.17.0 installed", result.stdout)
+        self.assertNotIn("stays, not upgraded", result.stderr)
+
+    def test_a_left_out_plugin_already_installed_is_said_to_stay_as_it_was(self):
+        self.offered = DEBIAN_12
+        self.installed = {"kalinka-plugin-bluetooth": "installed 5.16.0"}
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_packages(self.base_names + [self.web], left_out=[self.bluetooth])
+        self.assertIn(
+            "   Its installed 5.16.0 stays, not upgraded to 5.17.0.\n", result.stderr
+        )
 
     def test_ubuntu_2404_leaves_bluetooth_out_by_the_same_rule(self):
         result = self.run_installer()

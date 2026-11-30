@@ -384,13 +384,16 @@ unmet_dependencies() {  # unmet_dependencies <deb> -> a line for each versioned 
 
 # One plugin apt cannot satisfy fails the whole bundle's install, as BlueZ did on Debian 12.
 leave_out_unmet_plugins() {
-  local deb package unmet
+  local deb package unmet state
   for deb in "$TMPDIR_DL"/kalinka-plugin-*.deb; do
     package="$(deb_package "$deb")"
     [ "$package" != kalinka-plugin-sdk ] || continue
     unmet="$(unmet_dependencies "$deb")"
     [ -n "$unmet" ] || continue
     echo ">> note: skipping $package, as it needs ${unmet//$'\n'/; }." >&2
+    state="$(dpkg_state "$package")"
+    [ "${state%% *}" != installed ] \
+      || echo "   Its installed ${state#installed } stays, not upgraded to $(deb_version "$deb")." >&2
     rm -f "$deb"
   done
 }
