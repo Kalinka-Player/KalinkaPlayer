@@ -20,6 +20,7 @@ from typing import (
     Awaitable,
     BinaryIO,
     Callable,
+    ContextManager,
     Deque,
     Dict,
     FrozenSet,
@@ -52,7 +53,7 @@ from kalinka_plugin_sdk.media.tags import TAG_READERS, EmbeddedCover, TagReader
 from kalinka_plugin_sdk.media.unplayable import READERS_VERSION, UnplayableFile
 from ..config_model import LocalFilesConfig
 from ..db_connection import in_one_transaction, shared_connection
-from ..scan_control import ScanControl
+from ..scan_control import IndexerBusy, ScanControl
 from ..filename_model import get_parser, names_a_vinyl_side, parse_music_path
 from ..filename_model.assembler import ASSEMBLER_VERSION, PathMetadata
 from kalinka_plugin_sdk.files import in_housekeeping, is_housekeeping_dir
@@ -237,8 +238,7 @@ async def trigger_enricher_update(data):
 
     logger.debug(f"Triggering enricher update with data: {data}")
 
-    # clap_audio waits only on the index — wake the embedder even when the
-    # enricher is disabled.
+    # Even with the enricher off: the audio is embedded once the files are organized.
     nudge(_embedder_nudge_queue)
 
     if _enricher_queue is None:
@@ -545,9 +545,11 @@ class FileIndexer:
         config: LocalFilesConfig,
         db_manager: AsyncIndexerDb,
         storage: Optional[StorageResolver] = None,
+        busy: Optional[IndexerBusy] = None,
     ):
         self.config = config
         self.db_manager = db_manager
+        self._busy = busy
         # Every file this class reads goes through the resolver, so a music
         # folder may be a path on this machine or a share it talks to
         # itself. Injectable so a test can drive the indexer over storage
@@ -609,20 +611,24 @@ class FileIndexer:
 
         The whole check shares one database connection.
         """
-        async with shared_connection(self.config.db_path):
-            previous = await self.db_manager.get_scan_progress()
-            self._last_scan_at = (previous or {}).get("last_scan_at")
-            self._scan_total = self._scan_processed = self._scan_changed = 0
-            self._organizing = [0, 0]
-            self._scan_active = self._batch_fills_paths = True
-            await self._publish_scan_progress(force=True)
-            try:
-                await self._run_scan()
-                self._last_scan_at = time.time()
-            finally:
-                self._scan_active = self._batch_fills_paths = False
+        with self._working():
+            async with shared_connection(self.config.db_path):
+                previous = await self.db_manager.get_scan_progress()
+                self._last_scan_at = (previous or {}).get("last_scan_at")
+                self._scan_total = self._scan_processed = self._scan_changed = 0
                 self._organizing = [0, 0]
+                self._scan_active = self._batch_fills_paths = True
                 await self._publish_scan_progress(force=True)
+                try:
+                    await self._run_scan()
+                    self._last_scan_at = time.time()
+                finally:
+                    self._scan_active = self._batch_fills_paths = False
+                    self._organizing = [0, 0]
+                    await self._publish_scan_progress(force=True)
+
+    def _working(self) -> ContextManager[None]:
+        return self._busy.hold() if self._busy else contextlib.nullcontext()
 
     async def _run_scan(self):
         logger.debug(f"Starting music file scan in folders: {self.music_folders}")
@@ -693,9 +699,6 @@ class FileIndexer:
             await self._index_files(files_by_folder[folder], changed_items)
         if _startup_walk is not None:
             _startup_walk.indexed(available_folders)
-        if changed_items["tracks"]:
-            # Embedding the audio needs nothing the rest of the scan adds.
-            nudge(_embedder_nudge_queue)
 
         # Delete stale entries after scanning but before enrichment
         cleanup_results = await self.cleanup_stale_tracks(
@@ -769,12 +772,13 @@ class FileIndexer:
     async def handle_incremental_changes(self, changes: Set[Tuple[str, str]]):
         """Process filesystem changes detected by a storage watcher, the
         batch sharing one database connection."""
-        async with shared_connection(self.config.db_path):
-            self._batch_fills_paths = True
-            try:
-                await self._apply_changes(changes)
-            finally:
-                self._batch_fills_paths = False
+        with self._working():
+            async with shared_connection(self.config.db_path):
+                self._batch_fills_paths = True
+                try:
+                    await self._apply_changes(changes)
+                finally:
+                    self._batch_fills_paths = False
 
     async def _apply_changes(self, changes: Set[Tuple[str, str]]):
         changed_items: Dict[str, Set[str]] = {
@@ -3145,7 +3149,9 @@ async def _indexer_worker(
                 scan_control.scanning.clear()
 
     try:
-        indexer_instance = FileIndexer(config, db_manager)
+        indexer_instance = FileIndexer(
+            config, db_manager, busy=scan_control.busy if scan_control else None
+        )
         if scan_control:
             scan_control.available.set()
         if _startup_walk is not None:

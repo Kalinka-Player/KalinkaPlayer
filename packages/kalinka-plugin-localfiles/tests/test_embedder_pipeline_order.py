@@ -1,7 +1,8 @@
 """The embedding pipeline's ordering contract.
 
-clap_audio depends only on the file, so it is scheduled the moment the
-indexer lands a track — semantic search must not wait hours for MusicBrainz.
+clap_audio depends only on the file, so it is scheduled as soon as the
+indexer is done with the files — semantic search must not wait hours for
+MusicBrainz.
 clap_text embeds metadata and the aggregates pool by album/artist membership,
 both of which the enricher may still change, so those two wait for its
 verdict (ENRICHED or FAILED).

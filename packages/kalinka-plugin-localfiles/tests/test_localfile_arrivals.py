@@ -538,7 +538,7 @@ def worker(monkeypatch):
             LocalFilesConfig(scan_interval_minutes=minutes), None
         )
 
-    monkeypatch.setattr(module, "FileIndexer", lambda *args: Indexer())
+    monkeypatch.setattr(module, "FileIndexer", lambda *args, **kwargs: Indexer())
     monkeypatch.setattr(module, "_indexer_queue", queue)
     monkeypatch.setattr(module, "_shutdown_event", shutdown)
     monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: run.now))

@@ -65,7 +65,9 @@ or update that completion time. Tracks are in the library once `indexing` is
 done; the `organizing` stage that follows counts what the check has left:
 filling in what paths say where tags are missing, hashing embedded pictures,
 grouping tracks into albums and giving albums their covers. It stays zero
-between checks. Both stages leave one core free for playback.
+between checks. Both stages leave one core free for playback, and the audio
+embedder waits for them to finish, after watched changes too, so a new
+library is usable before its embedding starts.
 
 `POST /queue/add` takes a JSON list of entity ids, tracks or containers such as albums, playlists and folders, which it expands to their tracks, and appends them or inserts them at `?index=`. `POST /queue/replace` takes the same list without an index and replaces the queue with it in one request, which is what a client's play-now calls. Past the queue limit (1,000 tracks, 100 on a demo server) both answer 409 and change nothing; for a replacement only the new tracks count. A clear followed by an add would instead have emptied the queue before the add was refused. A replacement that comes to no tracks, such as an empty folder, answers 422 with the code `no_tracks` and also leaves the queue alone. Servers before API 0.12 answer `/queue/replace` with 405 from their browser-player mount at `/`, or with 404 where they have no such mount.
 
