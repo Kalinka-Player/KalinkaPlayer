@@ -54,6 +54,8 @@ def _ends_tries(outcome: Optional[RequestOutcome]) -> bool:
 class _Retry:
     tries: int = 0
     timer: Optional[asyncio.TimerHandle] = None
+    #: The answer the pause follows: another one by its end is a try in itself.
+    after: Optional[RequestOutcome] = None
 
 
 class ShareRetries:
@@ -67,8 +69,10 @@ class ShareRetries:
     the helper runs them one at a time, and a share that is away holds the
     rest for a minute. It also waits while the share's last request is still
     queued, so a helper that was not running finds one per share, not one per
-    try, when it comes back.
+    try, when it comes back; the answer it gives that one counts as a try.
 
+    @param refresh Rebuilds the volume list soon, so the row shows a try or
+        an answer nothing else would have it look for.
     @note Lives on the event loop, and its timers on the loop's clock.
     """
 
@@ -77,11 +81,13 @@ class ShareRetries:
         requests: MountRequests,
         config: Callable[[], StorageConfig],
         ask: Callable[[NfsMount], None],
+        refresh: Callable[[], None],
         later: Optional[Later] = None,
     ):
         self._requests = requests
         self._config = config
         self._ask = ask
+        self._refresh = refresh
         self._later = later or _on_loop
         self._retries: dict[str, _Retry] = {}
 
@@ -104,7 +110,7 @@ class ShareRetries:
                 if _ends_tries(outcome):
                     self.stop(record_id)
                 else:
-                    self._wait(record, retry, outcome.error)
+                    self._wait(record, retry, outcome)
 
     def stop(self, record_id: str) -> None:
         """Ask no more for ``record_id``, as when it is mounted by hand."""
@@ -113,6 +119,7 @@ class ShareRetries:
             retry.timer.cancel()
 
     def close(self) -> None:
+        """Ask no more for any share, as when the server stops."""
         for record_id in list(self._retries):
             self.stop(record_id)
 
@@ -122,11 +129,14 @@ class ShareRetries:
             return None
         return record if record.host and record.export else None
 
-    def _wait(self, record: NfsMount, retry: _Retry, error: str) -> None:
+    def _wait(self, record: NfsMount, retry: _Retry, outcome: RequestOutcome) -> None:
         delay = RETRY_DELAYS_S[min(retry.tries, len(RETRY_DELAYS_S) - 1)]
         retry.tries += 1
+        retry.after = outcome
         retry.timer = self._later(delay, lambda: self._try(record.id))
-        logger.info("%s:%s did not mount: %s; trying again in %.0f s", record.host, record.export, error, delay)
+        logger.info(
+            "%s:%s did not mount: %s; trying again in %.0f s", record.host, record.export, outcome.error, delay
+        )
 
     def _try(self, record_id: str) -> None:
         retry = self._retries.get(record_id)
@@ -136,10 +146,17 @@ class ShareRetries:
         record = self._wanted(record_id)
         if record is None:
             self.stop(record_id)
-        elif self._requests.busy() or self._requests.queued(record_id):
+            return
+        if self._requests.busy() or self._requests.queued(record_id):
             retry.timer = self._later(BUSY_WAIT_S, lambda: self._try(record_id))
-        elif _ends_tries(self._requests.outcome(record_id)):
-            # The helper took the last request late, and that answer stands.
+            return
+        outcome = self._requests.outcome(record_id)
+        if outcome == retry.after:
+            self._ask(record)
+        elif _ends_tries(outcome):
             self.stop(record_id)
         else:
-            self._ask(record)
+            self._wait(record, retry, outcome)
+        # A try shows as Mounting…, and so has its answer looked for; the
+        # helper's late answer to the last one came with no mount to notice.
+        self._refresh()

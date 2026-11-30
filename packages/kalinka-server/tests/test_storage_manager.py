@@ -1,5 +1,6 @@
 """The volumes the storage manager lists, and the mounts it asks for."""
 
+import asyncio
 import json
 import logging
 
@@ -540,9 +541,14 @@ async def test_a_try_waits_while_another_request_is_out(tmp_path):
     await box.manager.stop()
 
 
-@pytest.mark.parametrize("mounted, asked", [(False, ["mount", "mount"]), (True, ["mount"])])
-async def test_a_try_waits_for_the_helper_to_take_the_shares_last_request(tmp_path, monkeypatch, mounted, asked):
-    """The helper is not running, so the request at start timed out unanswered."""
+@pytest.mark.parametrize(
+    "said, waiting",
+    [(TIMED_OUT, [60.0]), ("mount.nfs4: access denied by server while mounting nas.local:/export/away", [])],
+    ids=["did not answer", "refused"],
+)
+async def test_a_try_waits_for_the_helper_to_take_the_shares_last_request(tmp_path, monkeypatch, said, waiting):
+    """The helper is not running, so the request at start timed out unanswered.
+    Its answer once the helper is back is a try in itself, and the row shows it."""
     box = _Box(tmp_path, config=StorageConfig(mounts=[AWAY]))
     await box.manager.start()
     monkeypatch.setattr(requests_mod, "ANSWER_TIMEOUT_S", 0.0)
@@ -553,11 +559,18 @@ async def test_a_try_waits_for_the_helper_to_take_the_shares_last_request(tmp_pa
     assert box.asked("rec_away") == ["mount"]
     assert box.timers.waiting() == [BUSY_WAIT_S]
 
-    box.answer("rec_away", ok=mounted, error=None if mounted else TIMED_OUT)
+    shown = asyncio.Event()
+    box.manager.subscribe(
+        lambda volumes: shown.set()
+        if any((v.id, v.state, v.error) == ("rec_away", VolumeState.FAILED, said) for v in volumes)
+        else None
+    )
+    box.answer("rec_away", ok=False, error=said)
     box.timers.run()
-    await box.manager.refresh()
+    await asyncio.wait_for(shown.wait(), 5)
 
-    assert box.asked("rec_away") == asked
+    assert box.asked("rec_away") == ["mount"]
+    assert box.timers.waiting() == waiting
     await box.manager.stop()
 
 

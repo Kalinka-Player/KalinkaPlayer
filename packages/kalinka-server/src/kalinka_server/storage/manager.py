@@ -240,7 +240,7 @@ class StorageManager:
         self._subscribers: list[VolumesCallback] = []
         self._after_change: list[Callable[[], Awaitable[None]]] = []
         self._applied_mounts: dict[str, dict] = {}
-        self._retries = ShareRetries(self._requests, config, self._ask_again, later)
+        self._retries = ShareRetries(self._requests, config, self._ask_mount, self._schedule_refresh, later)
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._stop = threading.Event()
         self._watch: Optional[threading.Thread] = None
@@ -606,11 +606,6 @@ class StorageManager:
         someone asked, which ends any trying again since the start."""
         self._retries.stop(record.id)
         self._ask_mount(record)
-
-    def _ask_again(self, record: NfsMount) -> None:
-        self._ask_mount(record)
-        # The next list shows the try as Mounting…, and so looks for its answer.
-        self._schedule_refresh()
 
     def _ask_mount(self, record) -> None:
         options = ["ro" if record.read_only else "rw"]
