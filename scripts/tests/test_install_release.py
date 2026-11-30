@@ -454,7 +454,7 @@ else:
                 result = self.run_installer(*args)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assert_packages(self.base_names + [self.web])
-                self.assertNotIn("skipping the Bluetooth plugin", result.stderr)
+                self.assertEqual(self.skipped(result), [])
 
     def test_explicit_version_also_excludes_bluetooth(self):
         result = self.run_installer("5.17.0")
