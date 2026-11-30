@@ -216,17 +216,19 @@ system-test-large: require-venv
 
 ## Release installer test (tests/install): scripts/install-release.sh on
 ## throwaway Debian 13 systems, plain and DietPi-like, against the latest
-## published release, and on an Ubuntu 22.04 whose Python it has to refuse, one
-## container each. Opt-in because it is slow and needs podman or docker and the
-## network; each system's log lands in tmp/install-test.
+## published release, on an Ubuntu 22.04 whose Python it has to refuse, and on a
+## Debian 12 whose BlueZ is too old for the Bluetooth plugin, one container
+## each. Opt-in because it is slow and needs podman or docker and the network;
+## each system's log lands in tmp/install-test.
 INSTALL_TEST_BASE ?= $(IMAGE_TEST_BASE)
 INSTALL_TEST_OLD_PYTHON_BASE ?= public.ecr.aws/docker/library/ubuntu:22.04
+INSTALL_TEST_BOOKWORM_BASE ?= public.ecr.aws/docker/library/debian:bookworm
 
 install-test:
 	@if command -v podman >/dev/null 2>&1 || command -v docker >/dev/null 2>&1; then \
 		engine=$$(command -v podman || command -v docker); \
 		bash tests/install/run.sh "$$engine" debian="$(INSTALL_TEST_BASE)" dietpi="$(INSTALL_TEST_BASE)" \
-			old-python="$(INSTALL_TEST_OLD_PYTHON_BASE)"; \
+			old-python="$(INSTALL_TEST_OLD_PYTHON_BASE)" bookworm="$(INSTALL_TEST_BOOKWORM_BASE)"; \
 	else \
 		echo "No podman or docker: install-test runs install-release.sh only in throwaway containers, so nothing ran."; \
 	fi
@@ -349,7 +351,7 @@ help:
 	@echo "  dev-run           Run the server in the foreground against the fakeroot (Ctrl-C to stop)"
 	@echo "  system-test       Full-stack indexing test: fakeroot + Samba in podman + real enrichment/AI search"
 	@echo "  system-test-large New albums arriving in a 19,000-track library; nothing may be locked out of it"
-	@echo "  install-test      Run install-release.sh on throwaway Debian 13 and Ubuntu 22.04 systems in podman or docker"
+	@echo "  install-test      Run install-release.sh on throwaway Debian 12, Debian 13 and Ubuntu 22.04 systems in podman or docker"
 	@echo "  bench-sdd         Retrieval-quality benchmark on the Song Describer Dataset (benchmarks/sdd)"
 	@echo ""
 	@echo "  renderer-build    Build the renderer (C++), and its tests when GoogleTest is installed"
