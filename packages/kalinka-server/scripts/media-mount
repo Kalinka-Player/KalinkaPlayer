@@ -38,10 +38,11 @@ SERVICE_USER = "kalusr"
 MAX_REQUEST_BYTES = 4096
 MAX_REMEMBERED_BYTES = 64 * 1024
 REQUEST_TIMEOUT_S = 120
-#: How often, and how far apart, the journal is read for why a mount failed:
-#: at boot journald can take seconds to have the line.
+#: How often, how far apart and for how long at most the journal is read for
+#: why a mount failed: at boot journald can take seconds to have the line.
 JOURNAL_READS = 15
 JOURNAL_READ_GAP_S = 0.2
+JOURNAL_WAIT_S = 3.0
 
 #: udev's ID_FS_TYPE → the type passed to mount.
 BLOCK_FILESYSTEMS = {
@@ -286,6 +287,8 @@ def _mount_said(target: str, since: float) -> str:
             ["systemd-escape", "--path", "--suffix=mount", target],
             capture_output=True, text=True, timeout=10, check=True,
         ).stdout.strip()
+        # Each read can be slow at boot as well: the requests behind wait.
+        deadline = time.monotonic() + JOURNAL_WAIT_S
         for _ in range(JOURNAL_READS):
             log = subprocess.run(
                 ["journalctl", f"--unit={unit}", f"--since=@{int(since) - 1}",
@@ -301,6 +304,8 @@ def _mount_said(target: str, since: float) -> str:
             ]
             if timed_out:
                 return timed_out[-1].strip()
+            if time.monotonic() >= deadline:
+                break
             time.sleep(JOURNAL_READ_GAP_S)
     except (OSError, subprocess.SubprocessError):
         pass

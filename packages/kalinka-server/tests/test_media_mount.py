@@ -450,6 +450,19 @@ def test_the_mount_programs_words_are_waited_for_while_journald_lags(box):
     assert box.result("rec_nas")["error"] == "mount.nfs4: Connection timed out"
 
 
+def test_a_slow_journal_is_read_no_longer_than_the_wait(box, monkeypatch):
+    """Each read taking a second, the requests behind are held about three, not fifteen."""
+    clock = iter(range(1000))
+    monkeypatch.setattr(box.module.time, "monotonic", lambda: float(next(clock)))
+    box.failing.add("systemd-mount")
+    box.request("rec_nas", action="mount", fstype="nfs4", source="nas:/music")
+
+    box.module.apply_requests()
+
+    assert box.result("rec_nas")["error"] == "it broke"
+    assert len(box.commands("journalctl")) == 3
+
+
 def test_a_mount_stopped_at_its_timeout_is_reported_in_systemds_words(box):
     """Killed before it said anything, the mount program leaves only systemd's lines."""
     box.failing.add("systemd-mount")
