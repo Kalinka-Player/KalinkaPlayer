@@ -359,8 +359,16 @@ async def test_rearm_failure_keeps_retryable_root_and_other_roots_reconciliation
     assert lost == {"alpha://root/b": False}
 
 
-async def _queued_on_arming(tmp_path, monkeypatch, startup_walk, before_watching):
-    """What the watcher queues for its one root once it has armed it."""
+def _indexes_the_root(startup_walk):
+    startup_walk.indexed(["alpha://root"])
+    startup_walk.scan_ends()
+
+
+async def _queued_on_arming(
+    tmp_path, monkeypatch, startup_walk, before_watching, first_scan=_indexes_the_root
+):
+    """What the watcher queues for its one root once it has armed it and
+    the first scan has run."""
     watcher = _Watcher()
     queue = asyncio.Queue()
     monkeypatch.setattr(indexer_mod, "_indexer_queue", queue)
@@ -378,7 +386,9 @@ async def _queued_on_arming(tmp_path, monkeypatch, startup_walk, before_watching
         await _until(lambda: watcher.armed)
         if not startup_walk.walk_has_begun:
             startup_walk.walk_begins(["alpha://root"])
-        await _until(lambda: watcher.polls >= 3)
+        first_scan(startup_walk)
+        observed = watcher.polls
+        await _until(lambda: watcher.polls >= observed + 3)
         queued = []
         while not queue.empty():
             queued.append(queue.get_nowait().take())
@@ -409,6 +419,20 @@ async def test_a_root_armed_after_the_first_walk_began_is_walked_again(
 
     queued = await _queued_on_arming(
         tmp_path, monkeypatch, walk, lambda: walk.walk_begins(["alpha://root"])
+    )
+
+    assert queued == [{(ChangeKind.DIR_ADDED, "alpha://root")}]
+
+
+@pytest.mark.asyncio
+async def test_a_root_armed_before_a_first_scan_that_failed_is_walked_again(
+    tmp_path, monkeypatch
+):
+    walk = StartupWalk(wait=5)
+    walk.expect(1)
+
+    queued = await _queued_on_arming(
+        tmp_path, monkeypatch, walk, lambda: None, first_scan=StartupWalk.scan_ends
     )
 
     assert queued == [{(ChangeKind.DIR_ADDED, "alpha://root")}]

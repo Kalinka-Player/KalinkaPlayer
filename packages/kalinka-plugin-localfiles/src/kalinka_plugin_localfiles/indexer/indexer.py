@@ -695,6 +695,8 @@ class FileIndexer:
         for folder in available_folders:
             logger.debug(f"Scanning folder: {folder}")
             await self._index_files(files_by_folder[folder], changed_items)
+        if _startup_walk is not None:
+            _startup_walk.indexed(available_folders)
         if changed_items["tracks"]:
             # Embedding the audio needs nothing the rest of the scan adds.
             nudge(_embedder_nudge_queue)
@@ -3116,6 +3118,8 @@ async def _indexer_worker(
         try:
             await indexer_instance.start()
         finally:
+            if _startup_walk is not None:
+                _startup_walk.scan_ends()
             if scan_control:
                 scan_control.scanning.clear()
 
@@ -3263,7 +3267,7 @@ async def _watch_roots(
     next_rearm_check = 0.0
     queued = None
     reconcile: Set[str] = set()
-    # Armed before the first scan's walk began, which then covers them.
+    # Armed before the first scan's walk; walked again unless that scan indexes them.
     armed_first: Set[str] = set()
 
     try:
@@ -3292,14 +3296,12 @@ async def _watch_roots(
                     f"to rescans: {root}"
                 )
             elif _startup_walk is None or _startup_walk.walk_has_begun:
-                # Armed after the first scan began walking: walk it again
-                # for what changed in between.
+                # Armed after the walk began, so what changed in between went unseen.
                 reconcile.add(root)
             else:
                 armed_first.add(root)
         if _startup_walk is not None:
             _startup_walk.armed()
-            reconcile |= armed_first - await _startup_walk.walks(armed_first)
 
         logger.info(
             f"Watching {len(roots) - len(lost_roots)} of {len(roots)} "
@@ -3311,6 +3313,16 @@ async def _watch_roots(
                 result = await asyncio.to_thread(
                     watcher.poll, WATCH_POLL_INTERVAL_S
                 )
+
+                if armed_first:
+                    missed = (
+                        _startup_walk.missed(armed_first)
+                        if _startup_walk is not None
+                        else armed_first
+                    )
+                    if missed is not None:
+                        reconcile |= missed
+                        armed_first = set()
 
                 if lost_roots and time.monotonic() >= next_rearm_check:
                     next_rearm_check = time.monotonic() + REARM_CHECK_INTERVAL_S
