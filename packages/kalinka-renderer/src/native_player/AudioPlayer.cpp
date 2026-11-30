@@ -280,7 +280,8 @@ struct StreamNodes {
               unsigned rate, unsigned channels) {
             if (direct && mode != "native" && mode != "dop") {
               if (!nativeDsdAllowed())
-                throw std::runtime_error(DSD_DIRECT_ERROR);
+                throw std::runtime_error(std::string(DSD_DIRECT_ERROR) + ": " +
+                                         DSD_FIXED_VOLUME_ERROR);
               try {
                 return chooseDsdOutput(probeOutput(device), "native", rate,
                                        channels);
@@ -687,11 +688,13 @@ Config AudioPlayer::currentStreamConfig() {
   std::lock_guard<std::mutex> lock(streamConfigMutex_);
   auto result = streamConfig;
   // Immutable output settings are needed by DSD's transport packer. They do
-  // not become live stream knobs: changing either still rebuilds the graph.
+  // not become live stream knobs: changing any still rebuilds the graph.
   result["output.alsa.device"] =
       value_or(config, "output.alsa.device", std::string("default"));
   result["output.dsd_mode"] =
       value_or(config, "output.dsd_mode", std::string("disabled"));
+  result["output.direct"] =
+      value_or(config, "output.direct", std::string("false"));
   return result;
 }
 
