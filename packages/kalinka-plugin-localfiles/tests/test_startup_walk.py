@@ -33,31 +33,58 @@ async def test_the_scan_waits_no_longer_than_a_while():
     await asyncio.wait_for(walk.until_armed(), 1)
 
 
-@pytest.mark.asyncio
-async def test_a_root_the_walk_covers_needs_no_walk_of_its_own():
+def test_a_root_the_first_scan_indexed_needs_no_walk_of_its_own():
     walk = StartupWalk()
     walk.walk_begins(["/a", "/b"])
-    assert await walk.walks(["/a", "/c"]) == {"/a"}
+    walk.indexed(["/a", "/b"])
+    walk.scan_ends()
+    assert walk.missed(["/a", "/c"]) == {"/c"}
 
 
-@pytest.mark.asyncio
-async def test_each_root_is_answered_for_once():
+def test_nothing_is_known_until_the_first_scan_ends():
+    walk = StartupWalk()
+    walk.walk_begins(["/a"])
+    walk.indexed(["/a"])
+    assert walk.missed(["/a"]) is None
+
+
+def test_a_root_the_first_scan_did_not_finish_is_walked_again():
+    """It may have failed part-way, and changes made while the server was
+    down are in no watch."""
+    walk = StartupWalk()
+    walk.walk_begins(["/a"])
+    walk.scan_ends()
+    assert walk.missed(["/a"]) == {"/a"}
+
+
+def test_each_root_is_answered_for_once():
     """One armed again later may have missed changes meanwhile."""
     walk = StartupWalk()
     walk.walk_begins(["/a"])
-    await walk.walks(["/a"])
-    assert await walk.walks(["/a"]) == set()
+    walk.indexed(["/a"])
+    walk.scan_ends()
+    assert walk.missed(["/a"]) == set()
+    assert walk.missed(["/a"]) == {"/a"}
 
 
-@pytest.mark.asyncio
-async def test_only_the_first_walk_counts():
+def test_only_the_first_walk_counts():
     walk = StartupWalk()
     walk.walk_begins(["/a"])
     walk.walk_begins(["/a", "/b"])
-    assert await walk.walks(["/a", "/b"]) == {"/a"}
+    walk.indexed(["/a", "/b"])
+    walk.scan_ends()
+    assert walk.missed(["/a", "/b"]) == {"/b"}
 
 
-@pytest.mark.asyncio
-async def test_a_walk_that_never_begins_covers_nothing():
-    walk = StartupWalk(wait=0.01)
-    assert await walk.walks(["/a"]) == set()
+def test_a_later_scan_covers_nothing():
+    walk = StartupWalk()
+    walk.walk_begins(["/a"])
+    walk.scan_ends()
+    walk.indexed(["/a"])
+    assert walk.missed(["/a"]) == {"/a"}
+
+
+def test_a_first_scan_that_never_walked_covers_nothing():
+    walk = StartupWalk()
+    walk.scan_ends()
+    assert walk.missed(["/a"]) == {"/a"}

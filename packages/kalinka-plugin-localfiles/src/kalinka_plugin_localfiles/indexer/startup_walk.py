@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from typing import Iterable, Set
+from typing import Iterable, Optional, Set
 
 
 class StartupWalk:
@@ -15,10 +15,11 @@ class StartupWalk:
     first scan's walk began may have changed unseen in between, so the
     watcher walks it again to make sure. Armed before the walk began, the
     walk and the watch between them see everything, and that second walk of
-    every folder is not needed: on a share it is a round trip per file.
+    every folder is not needed: on a share it is a round trip per file. That
+    holds only for a folder the first scan went on to index, so the watcher
+    learns which once the scan has ended, and walks the rest again.
 
-    Neither side waits for the other longer than ``wait`` seconds; a folder
-    whose order could not be settled is walked again, as before.
+    The first scan waits no longer than ``wait`` seconds for the watches.
 
     @note Used from one event loop, by the first scan and by the watcher's
         first arming of each folder.
@@ -28,8 +29,10 @@ class StartupWalk:
         self._wait = wait
         self._arming = 0
         self._armed = asyncio.Event()
-        self._walk_began = asyncio.Event()
-        self._walked: Set[str] = set()
+        self._walk_began = False
+        self._first_scan_ended = False
+        self._walking: Set[str] = set()
+        self._indexed: Set[str] = set()
 
     def expect(self, storages: int) -> None:
         """Say how many storages will arm their folders; with none, the
@@ -51,21 +54,34 @@ class StartupWalk:
 
     @property
     def walk_has_begun(self) -> bool:
-        return self._walk_began.is_set()
+        return self._walk_began
 
     def walk_begins(self, roots: Iterable[str]) -> None:
         """The first scan's walk begins, over ``roots``; later scans' walks
         are no matter."""
-        if not self._walk_began.is_set():
-            self._walked = set(roots)
-            self._walk_began.set()
+        if not self._walk_began:
+            self._walking = set(roots)
+            self._walk_began = True
 
-    async def walks(self, roots: Iterable[str]) -> Set[str]:
-        """Which of ``roots``, armed before the first walk began, that walk
-        covers, once it has begun. Each folder is answered for once: one
-        armed again later may have missed changes meanwhile."""
-        with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(self._walk_began.wait(), self._wait)
-        covered = self._walked & set(roots)
-        self._walked -= covered
-        return covered
+    def indexed(self, roots: Iterable[str]) -> None:
+        """The first scan has indexed every file its walk found under
+        ``roots``; later scans' are no matter."""
+        if not self._first_scan_ended:
+            self._indexed |= self._walking & set(roots)
+
+    def scan_ends(self) -> None:
+        """A scan has ended, whether or not it finished; only the first
+        one's end counts."""
+        self._first_scan_ended = True
+
+    def missed(self, roots: Iterable[str]) -> Optional[Set[str]]:
+        """Which of ``roots``, armed before the first walk began, the first
+        scan did not index; None until that scan has ended. Each folder is
+        answered for once: one armed again later may have missed changes
+        meanwhile."""
+        if not self._first_scan_ended:
+            return None
+        asked = set(roots)
+        covered = self._indexed & asked
+        self._indexed -= covered
+        return asked - covered
