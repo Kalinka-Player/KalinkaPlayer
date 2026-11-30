@@ -38,6 +38,10 @@ SERVICE_USER = "kalusr"
 MAX_REQUEST_BYTES = 4096
 MAX_REMEMBERED_BYTES = 64 * 1024
 REQUEST_TIMEOUT_S = 120
+#: How often, and how far apart, the journal is read for why a mount failed:
+#: at boot journald can take seconds to have the line.
+JOURNAL_READS = 15
+JOURNAL_READ_GAP_S = 0.2
 
 #: udev's ID_FS_TYPE → the type passed to mount.
 BLOCK_FILESYSTEMS = {
@@ -273,24 +277,31 @@ def _systemd_mount(source: str, target: str, fstype: str, options: list, block: 
 
 
 def _mount_said(target: str, since: float) -> str:
-    """The mount program's last word on ``target`` since ``since``: why it
-    failed, which systemd-mount only points at the journal for."""
+    """The mount program's last word on ``target`` since ``since``, or
+    systemd's where the mount was stopped at its timeout before the program
+    said anything: why it failed, which systemd-mount only points at the
+    journal for."""
     try:
         unit = subprocess.run(
             ["systemd-escape", "--path", "--suffix=mount", target],
             capture_output=True, text=True, timeout=10, check=True,
         ).stdout.strip()
-        # journald may take a moment to have the line.
-        for _ in range(3):
+        for _ in range(JOURNAL_READS):
             log = subprocess.run(
                 ["journalctl", f"--unit={unit}", f"--since=@{int(since) - 1}",
                  "--output=cat", "--no-pager", "--quiet"],
                 capture_output=True, text=True, timeout=10,
             )
-            said = [line for line in log.stdout.splitlines() if line.startswith("mount")]
+            lines = log.stdout.splitlines()
+            said = [line for line in lines if line.startswith("mount")]
             if said:
                 return said[-1].strip()
-            time.sleep(0.1)
+            timed_out = [
+                line for line in lines if line.startswith(f"{unit}: ") and "timed out" in line
+            ]
+            if timed_out:
+                return timed_out[-1].strip()
+            time.sleep(JOURNAL_READ_GAP_S)
     except (OSError, subprocess.SubprocessError):
         pass
     return ""

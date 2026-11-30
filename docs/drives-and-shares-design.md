@@ -55,7 +55,7 @@ The row says **Mounting…** beside the name while it waits, then **Mounted**, w
 
 A failure says **Failed** beside the name, and the device's dialog mounts it again. Under the row, a failure note says in plain words what to do, with **Technical details** for the mount program's own words, which the details dialog can copy. The server sends both: `error` is the plain words, `error_detail` the mount's.
 
-- **The mount's words.** systemd-mount only says "Job failed. See journalctl -xe", so the root helper reads the mount unit's journal for what the mount program said.
+- **The mount's words.** systemd-mount only says "Job failed. See journalctl -xe", so the root helper reads the mount unit's journal for what the mount program said, for up to about 3 s, as journald can lag at boot. Where systemd stopped the mount at its timeout before the program said anything, the helper reports systemd's own "Mounting timed out" line instead, which counts as not answering (§1.3) rather than as a refusal.
 - **Plain words for NFS.** A share's server that refuses the streamer is told which address to allow, the one a packet from the streamer to it leaves from. A missing export, an NFS version the server does not offer and a server that does not answer each get a sentence of their own. Any other failure of a share says "Check the connection or share settings."; of a drive, "Check that the drive is plugged in and readable."
 - **Kalinka's own words** need no details: a helper that cannot be reached or did not answer is said as it is.
 
