@@ -465,6 +465,11 @@ async def _switch_off(box):
     await box.manager.config_changed()
 
 
+async def _clear_host(box):
+    box.config = StorageConfig(mounts=[AWAY.model_copy(update={"host": ""})])
+    await box.manager.config_changed()
+
+
 async def _mount_by_hand(box):
     assert box.manager.mount("rec_away")
 
@@ -473,7 +478,7 @@ async def _unmount_by_hand(box):
     assert box.manager.unmount("rec_away")
 
 
-@pytest.mark.parametrize("act", [_forget, _switch_off, _mount_by_hand, _unmount_by_hand])
+@pytest.mark.parametrize("act", [_forget, _switch_off, _clear_host, _mount_by_hand, _unmount_by_hand])
 @pytest.mark.parametrize("try_out", [False, True], ids=["between tries", "while a try is out"])
 async def test_forgetting_switching_off_or_acting_by_hand_ends_the_tries(tmp_path, act, try_out):
     box = await _away_at_start(tmp_path)
@@ -486,6 +491,7 @@ async def test_forgetting_switching_off_or_acting_by_hand_ends_the_tries(tmp_pat
     box.answer("rec_away", ok=False, error=TIMED_OUT)
     await box.manager.refresh()
     box.timers.run()
+    await box.manager.refresh()
 
     assert box.timers.waiting() == []
     assert box.asked("rec_away") == asked
