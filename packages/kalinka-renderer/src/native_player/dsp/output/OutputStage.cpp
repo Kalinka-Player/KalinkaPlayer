@@ -318,8 +318,7 @@ std::vector<SignalStep> OutputStage::describe(const StreamAudioFormat &decoded,
   if (floatOut) {
     const bool decodedInteger =
         !isFloat(decoded.sampleFormat) && !isDsd(decoded.sampleFormat);
-    // Float widened to 64 bits and narrowed back with nothing between is
-    // the decoded float again.
+    // A float round trip with nothing in between restores the decoded float.
     if (firDry && !computes && decoded.sampleFormat == output.sampleFormat &&
         source.sampleFormat != output.sampleFormat)
       steps.push_back({signal_step::kFloat,

@@ -185,8 +185,6 @@ void ConfigService::apply(const renderer_pb::ConfigUpdate &update,
         findField(before, setting.path(), &declaredBy);
     if (field == nullptr) {
       outcome.set_error("no such setting");
-      spdlog::warn("Refusing config write to unknown setting '{}'",
-                   setting.path());
       return false;
     }
     outcome.set_value(field->value());
@@ -209,8 +207,6 @@ void ConfigService::apply(const renderer_pb::ConfigUpdate &update,
         !contributors_[declaredBy]->applyConfig(setting.path(), setting.value(),
                                                 error)) {
       outcome.set_error(error);
-      spdlog::warn("Refusing config write {} = '{}': {}", setting.path(),
-                   setting.value(), error);
       return false;
     }
     outcome.set_applied(true);
@@ -230,14 +226,18 @@ void ConfigService::apply(const renderer_pb::ConfigUpdate &update,
     else
       refused.push_back(i);
   }
-  // A setting applied above may have changed what the others may be set to,
-  // as direct output does for the volume, whichever order they came in.
+  // Applying one, as direct output does, can lift another's refusal.
   if (anyApplied && !refused.empty()) {
     before.Clear();
     fillSnapshot(before);
     for (const int i : refused)
       attempt(update.settings(i), *out.mutable_outcomes(i));
   }
+  for (const int i : refused)
+    if (const auto &outcome = out.outcomes(i); !outcome.applied())
+      spdlog::warn("Refusing config write {} = '{}': {}",
+                   update.settings(i).path(), update.settings(i).value(),
+                   outcome.error());
 
   // Re-read: a player may normalise what it was given, and the options may
   // look different once it has been applied.
