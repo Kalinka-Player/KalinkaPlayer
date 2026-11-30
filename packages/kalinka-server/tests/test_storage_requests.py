@@ -56,6 +56,19 @@ def test_the_answer_to_the_request_is_read(tmp_path):
     assert requests.outcome("rec_nas").ok
 
 
+def test_the_helper_is_busy_while_any_request_is_out(tmp_path):
+    requests = _requests(tmp_path)
+    assert not requests.busy()
+
+    requests.mount("rec_nas", "nfs4", "nas:/music", ["ro"])
+    requests.unmount("rec_b")
+    _answer(tmp_path, _asked(tmp_path)[0]["seq"])
+    assert requests.busy()
+
+    (tmp_path / "res/rec_b.json").write_text(json.dumps({"ok": True, "seq": _asked(tmp_path)[1]["seq"], "at": 1.0}))
+    assert not requests.busy()
+
+
 def test_a_request_nobody_answers_times_out(tmp_path, monkeypatch):
     requests = _requests(tmp_path)
     requests.unmount("rec_nas")

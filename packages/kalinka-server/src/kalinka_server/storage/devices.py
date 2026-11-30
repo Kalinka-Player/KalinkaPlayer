@@ -21,6 +21,7 @@ from .describe import Medium, drive_summary, medium_of, size_text, summary_of
 from .manager import Filesystem, StorageManager
 from .nfs_discovery import Export, HostAnswer, ScanState
 from .requests import UNANSWERED, UNSENT
+from .share_retries import NO_ANSWER
 
 logger = logging.getLogger(__name__)
 
@@ -38,9 +39,6 @@ ANSWER_WAIT_S = 10.0
 NO_HELPER = "This server cannot mount: the mount helper comes with the Kalinka package"
 
 _NFS_PORT = 2049
-
-#: What mount.nfs says when the share's server will not answer.
-_NO_ANSWER = ("Connection refused", "timed out", "No route to host", "Network is unreachable")
 
 #: What a failed mount tells whoever has to put it right, where nothing
 #: more particular is known; the mount's own words go with it as details.
@@ -93,7 +91,7 @@ def nfs_failure(
     if "not supported" in error:
         version = share.version.value if share.version else NfsVersion.v4.value
         return f"{name} does not offer NFS {version}. Choose another NFS version for it."
-    if any(words in error for words in _NO_ANSWER):
+    if any(words in error for words in NO_ANSWER):
         return f"{name} did not answer. Check that it is on and shares over NFS."
     return None
 

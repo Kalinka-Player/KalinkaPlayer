@@ -38,6 +38,7 @@ from kalinka_plugin_sdk.storage import (
 from ..config_model import DiskMount, NfsMount, StorageConfig
 from .describe import Medium, medium_of, summary_of
 from .requests import MountRequests, RequestOutcome
+from .share_retries import Later, ShareRetries
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -196,7 +197,9 @@ class StorageManager:
     Volumes are the server's own music folder, the drives and shares mounted
     under :data:`KALINKA_MEDIA_ROOT`, and the disks others mounted under
     ``/media``, ``/mnt`` or ``/run/media``. The list is rebuilt whenever
-    mountinfo changes and pushed to subscribers and clients.
+    mountinfo changes and pushed to subscribers and clients. A saved share
+    that did not answer at start is asked for again until it mounts
+    (:class:`ShareRetries`), unless someone mounts or unmounts it first.
 
     @note Lives on the server's event loop. Only the mountinfo watch runs
         on a thread of its own, and it does nothing but schedule a refresh.
@@ -218,6 +221,7 @@ class StorageManager:
         statvfs: Callable[[str], tuple[Optional[int], Optional[int]]] = _statvfs,
         fstab: str = "/etc/fstab",
         sys_dev_block: str = "/sys/dev/block",
+        later: Optional[Later] = None,
     ):
         self._config = config
         self._media_dir = media_dir
@@ -236,6 +240,7 @@ class StorageManager:
         self._subscribers: list[VolumesCallback] = []
         self._after_change: list[Callable[[], Awaitable[None]]] = []
         self._applied_mounts: dict[str, dict] = {}
+        self._retries = ShareRetries(self._requests, config, self._ask_again, later)
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._stop = threading.Event()
         self._watch: Optional[threading.Thread] = None
@@ -266,6 +271,7 @@ class StorageManager:
 
     async def stop(self) -> None:
         self._stop.set()
+        self._retries.close()
         if self._refreshing is not None:
             self._refreshing.cancel()
 
@@ -290,6 +296,7 @@ class StorageManager:
         if volume is None or not self.manages(volume):
             return False
         usb = medium_of(volume) == Medium.USB
+        self._retries.stop(volume_id)
         self._safely(lambda: self._requests.unmount(volume_id, eject=usb))
         return True
 
@@ -298,6 +305,7 @@ class StorageManager:
         volume = self.volume(volume_id)
         if volume is None or not self.manages(volume):
             return False
+        self._retries.stop(volume_id)
         self._safely(lambda: self._requests.unmount(volume_id))
         return True
 
@@ -391,6 +399,7 @@ class StorageManager:
             volumes = [await self._with_library(v) for v in volumes]
             changed = _settled(volumes) != _settled(self._volumes)
             self._volumes = volumes
+            self._retries.follow(volumes)
             if changed:
                 self._announce()
                 await self._tell_listeners()
@@ -573,7 +582,8 @@ class StorageManager:
         for record in self._config().mounts:
             self._applied_mounts[record.id] = _mount_shape(record)
             if record.at_start:
-                self.request_mount(record)
+                self._ask_mount(record)
+                self._retries.watch(record)
 
     def _apply_mount_changes(self) -> None:
         """Unmount what was forgotten, and mount again what is mounted and
@@ -592,7 +602,17 @@ class StorageManager:
                 self.request_mount(record)
 
     def request_mount(self, record) -> None:
-        """Ask the helper to mount ``record`` under its id, saved or not."""
+        """Ask the helper to mount ``record`` under its id, saved or not, as
+        someone asked, which ends any trying again since the start."""
+        self._retries.stop(record.id)
+        self._ask_mount(record)
+
+    def _ask_again(self, record: NfsMount) -> None:
+        self._ask_mount(record)
+        # The next list shows the try as Mounting…, and so looks for its answer.
+        self._schedule_refresh()
+
+    def _ask_mount(self, record) -> None:
         options = ["ro" if record.read_only else "rw"]
         if isinstance(record, NfsMount):
             if not record.host or not record.export:
