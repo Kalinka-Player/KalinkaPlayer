@@ -41,11 +41,10 @@ from ..utils.artwork_store import (
     artwork_lock,
     dhash_bytes,
     dhash_image,
-    image_workers,
     store_artwork_from_file,
     store_artwork_images,
 )
-from ..worker_utils import map_bounded
+from ..worker_utils import background_workers, map_bounded
 from kalinka_plugin_sdk.media.folder_art import (
     EXACT,
     NAMED,
@@ -104,8 +103,8 @@ class ArtworkResolver:
     @param read_cover Reads a file's embedded cover, raising OSError when
         the file cannot be read.
     @note Albums, and then the track covers that differ from them, are
-        resolved one per core at a time; each album's cover is decided and
-        written under its :func:`artwork_lock`.
+        resolved :func:`background_workers` at a time; each album's cover is
+        decided and written under its :func:`artwork_lock`.
     """
 
     def __init__(
@@ -197,7 +196,7 @@ class ArtworkResolver:
                 dirty_dirs,
             )
 
-        changed = sum(await map_bounded(albums, resolve, image_workers()))
+        changed = sum(await map_bounded(albums, resolve, background_workers()))
         await self._resolve_tracks(
             reachable, {row["id"]: row["image_url"] for row in rows}
         )
@@ -243,7 +242,7 @@ class ArtworkResolver:
                     for track in group:
                         wanted[track.track_id] = f"{key}.jpg"
         saved = await map_bounded(
-            to_store, lambda item: self._store_track_cover(*item), image_workers()
+            to_store, lambda item: self._store_track_cover(*item), background_workers()
         )
         for (key, group), outcome in zip(to_store, saved):
             for track in group:

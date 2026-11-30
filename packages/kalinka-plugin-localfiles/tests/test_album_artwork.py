@@ -635,7 +635,7 @@ class TestCost:
                     running -= 1
 
         monkeypatch.setattr(artwork_resolver, "store_artwork_images", counted)
-        monkeypatch.setattr(artwork_resolver, "image_workers", lambda: 3)
+        monkeypatch.setattr(artwork_resolver, "background_workers", lambda: 3)
 
         assert await fi.resolve_artwork([str(music_dir)]) == 6
         assert peak == 3

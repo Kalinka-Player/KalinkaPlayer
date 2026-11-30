@@ -182,6 +182,16 @@ def stage_status(
 BACKGROUND_NICE = 10
 
 
+def background_workers() -> int:
+    """How many threads or processes the library's own work keeps busy at
+    once: one per core this process may run on but one, which stays free
+    for playback. A lower priority alone still has the renderer wait for a
+    core each time it wakes while every core is busy."""
+    affinity = getattr(os, "sched_getaffinity", None)
+    cores = len(affinity(0)) if affinity else os.cpu_count() or 1
+    return max(1, cores - 1)
+
+
 def lower_priority() -> None:
     """Run this worker after everything at normal priority, the renderer
     and the server streaming to it among them. What the worker answers,
