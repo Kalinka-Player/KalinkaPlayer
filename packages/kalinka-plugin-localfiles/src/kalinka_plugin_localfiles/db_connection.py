@@ -11,9 +11,11 @@ make several calls one transaction, committed once.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import os
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from types import MappingProxyType
@@ -187,38 +189,57 @@ class _SharedCursor:
 class SharedSqlite:
     """The connection :func:`shared_connection` lends.
 
-    Each statement runs in a worker thread, as aiosqlite runs it, since
-    outside a write transaction any statement may wait out
+    Each statement runs on the connection's own thread, as aiosqlite runs
+    it, since outside a write transaction any statement may wait out
     ``busy_timeout`` for the write lock. Between :meth:`begin_immediate`
     and the commit or rollback the connection holds that lock, nothing it
     runs can wait for it, and its statements run in the caller's thread
     instead: a scan writing a batch of files makes hundreds of them, and a
     trip to a thread and back costs more than most of them do. The commit
-    goes to a thread again, since it may checkpoint the log.
+    goes to the thread again, since it may checkpoint the log.
 
-    @note Used by one task at a time, as :class:`_Shared` lends it; the
-        sqlite3 connection is passed between threads but never shared by
-        two at once.
+    A caller cancelled while its statement runs on the thread waits for it
+    to end all the same, so no other statement runs beside it and the
+    connection is never lent on mid-statement.
+
+    @note Used by one task at a time, as :class:`_Shared` lends it.
     """
 
-    __slots__ = ("_conn", "_locked")
+    __slots__ = ("_conn", "_locked", "_thread")
 
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: sqlite3.Connection, thread: ThreadPoolExecutor):
         self._conn = conn
         self._locked = False
+        self._thread: Optional[ThreadPoolExecutor] = thread
 
     @classmethod
     async def connect(cls, db_path: str) -> SharedSqlite:
-        return cls(
-            await asyncio.to_thread(
-                sqlite3.connect, db_path, timeout=5.0, check_same_thread=False
+        thread = ThreadPoolExecutor(1, thread_name_prefix="library-db")
+        try:
+            conn = await _outlasting(
+                asyncio.get_running_loop().run_in_executor(
+                    thread,
+                    functools.partial(
+                        sqlite3.connect, db_path, timeout=5.0, check_same_thread=False
+                    ),
+                )
             )
+        except BaseException:
+            thread.shutdown(wait=False)
+            raise
+        return cls(conn, thread)
+
+    async def _on_thread(self, fn: Callable[..., _T], *args: Any) -> _T:
+        if self._thread is None:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        return await _outlasting(
+            asyncio.get_running_loop().run_in_executor(self._thread, fn, *args)
         )
 
     async def _run(self, fn: Callable[..., _T], *args: Any) -> _T:
         if self._locked:
             return fn(*args)
-        return await asyncio.to_thread(fn, *args)
+        return await self._on_thread(fn, *args)
 
     @property
     def row_factory(self) -> Any:
@@ -235,8 +256,10 @@ class SharedSqlite:
     async def begin_immediate(self) -> None:
         """Take the write lock, waiting out ``busy_timeout`` for it; a read
         upgraded to a write later would fail at once instead."""
-        await asyncio.to_thread(self._conn.execute, "BEGIN IMMEDIATE")
-        self._locked = True
+        try:
+            await self._on_thread(self._conn.execute, "BEGIN IMMEDIATE")
+        finally:
+            self._locked = self._conn.in_transaction
 
     async def cursor(self) -> _SharedCursor:
         return _SharedCursor(self, self._conn.cursor())
@@ -249,7 +272,7 @@ class SharedSqlite:
 
     async def commit(self) -> None:
         try:
-            await asyncio.to_thread(self._conn.commit)
+            await self._on_thread(self._conn.commit)
         finally:
             self._locked = self._conn.in_transaction
 
@@ -257,7 +280,7 @@ class SharedSqlite:
         try:
             await self._run(self._conn.rollback)
         finally:
-            self._locked = False
+            self._locked = self._conn.in_transaction
 
     async def enable_load_extension(self, enabled: bool) -> None:
         await self._run(self._conn.enable_load_extension, enabled)
@@ -266,7 +289,25 @@ class SharedSqlite:
         await self._run(self._conn.load_extension, path)
 
     async def close(self) -> None:
-        await asyncio.to_thread(self._conn.close)
+        if self._thread is None:
+            return
+        try:
+            await self._on_thread(self._conn.close)
+        finally:
+            self._thread.shutdown(wait=False)
+            self._thread = None
+
+
+async def _outlasting(future: asyncio.Future) -> _T:
+    """What ``future`` gives; a caller cancelled meanwhile is cancelled
+    only once it has ended, since the thread runs it regardless."""
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        while not future.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait([future])
+        raise
 
 
 @asynccontextmanager
