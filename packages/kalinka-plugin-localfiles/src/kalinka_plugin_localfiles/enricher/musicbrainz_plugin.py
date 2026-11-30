@@ -1070,6 +1070,25 @@ class MusicBrainzPlugin(EnricherPlugin):
             )
         return {"updates": updates, "mbid": best["recording_id"]}
 
+    async def _place_on_release(
+        self, track: Dict, release_mbid: str, recording_id: str
+    ) -> Dict[str, object]:
+        """Where ``track``, whose tags name ``recording_id``, sits on the
+        album's matched release: that recording's slot, or failing one, the
+        slot its title and duration match; empty when neither places it."""
+        release = await self._get_release_detail(release_mbid)
+        for slot in flatten_mb_tracklist(release) if release else ():
+            if slot["recording_id"] == recording_id:
+                return {"disc_number": slot["medium"], "track_number": slot["track"]}
+        matched = await self._lookup_track_in_release(track, release_mbid)
+        if matched is None:
+            return {}
+        updates = matched["updates"]
+        return {
+            "disc_number": updates["disc_number"],
+            "track_number": updates["track_number"],
+        }
+
     async def enrich_track(self, track: Dict) -> Optional[Dict]:
         """Enrich track metadata with MusicBrainz data.
 
@@ -1116,13 +1135,14 @@ class MusicBrainzPlugin(EnricherPlugin):
             mapped = await self._lookup_track_in_accepted_map(track)
             tagged = track.get("tag_recording_id")
             if tagged:
-                # The recording the file's own tags name; the map still
-                # places it on the release.
-                updates = {
-                    **(mapped or {}).get("updates", {}),
-                    "mbid": tagged,
-                    "match_score": TAG_ID_SCORE,
-                }
+                # The tags name the recording; the release still places it.
+                if mapped is not None:
+                    placed = mapped.get("updates", {})
+                elif album_mbid:
+                    placed = await self._place_on_release(track, album_mbid, tagged)
+                else:
+                    placed = {}
+                updates = {**placed, "mbid": tagged, "match_score": TAG_ID_SCORE}
                 return {"updates": updates, "mbid": tagged}
             if mapped is not None:
                 return mapped
