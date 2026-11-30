@@ -223,3 +223,45 @@ async def test_a_file_under_an_unavailable_root_waits(library, monkeypatch):
     filled = await fi._fill_from_paths([])
 
     assert (filled.tracks, filled.unreached, said) == (set(), True, [])
+
+
+def _album_artist(config, path):
+    with closing(sqlite3.connect(config.db_path)) as conn:
+        return conn.execute(
+            "SELECT a.name FROM tracks t JOIN albums al ON al.id = t.album_id "
+            "JOIN artists a ON a.id = al.artist_id WHERE t.file_path = ?",
+            (str(path),),
+        ).fetchone()[0]
+
+
+@pytest.mark.asyncio
+async def test_an_album_no_tag_named_the_artist_of_takes_the_paths(library, monkeypatch):
+    fi, music, config = library
+    path = _write(music / UNTAGGED, {"album": "Murder Ballads"})
+    _paths_say(monkeypatch, artist="Nick Cave")
+    fi._batch_fills_paths = True
+    await fi.process_file(str(path))
+    fi._batch_fills_paths = False
+    assert _album_artist(config, path) == "Unknown Artist"
+
+    await fi._fill_from_paths([str(music)])
+
+    assert _album_artist(config, path) == "Nick Cave"
+
+
+@pytest.mark.asyncio
+async def test_an_album_a_tag_named_the_artist_of_keeps_it(library, monkeypatch):
+    fi, music, config = library
+    folder = music / "Nick Cave" / "Murder Ballads"
+    _write(folder / "01 Song.flac", {"album": "Murder Ballads", "artist": "The Bad Seeds"})
+    path = _write(folder / "02 Other.flac", {"album": "Murder Ballads"})
+    _paths_say(monkeypatch, artist="Nick Cave")
+    fi._batch_fills_paths = True
+    await fi.process_file(str(folder / "01 Song.flac"))
+    await fi.process_file(str(path))
+    fi._batch_fills_paths = False
+
+    await fi._fill_from_paths([str(music)])
+
+    assert _track(config, path)["artist_name"] == "Nick Cave"
+    assert _album_artist(config, path) == "The Bad Seeds"

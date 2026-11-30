@@ -1942,6 +1942,10 @@ class FileIndexer:
                 {},
             ):
                 filled.artists.add(said["artist_id"])
+            if "artist_id" in fields and track["album_id"] not in _PLACEHOLDER_IDS:
+                await self.db_manager.fill_album_artist(
+                    track["album_id"], said["artist_id"]
+                )
             for column in fields.keys() & {"title", "artist_id"}:
                 await self._record_origin(
                     "track", row["id"], column, from_tag=False, path_source=FILENAME

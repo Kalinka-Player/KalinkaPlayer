@@ -977,6 +977,16 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
             await conn.commit()
             return cursor.rowcount > 0
 
+    async def fill_album_artist(self, album_id: str, artist_id: str) -> None:
+        """Give an album no artist has named yet this one."""
+        async with self._open() as conn:
+            await conn.execute(
+                "UPDATE albums SET artist_id = ? "
+                "WHERE id = ? AND artist_id = 'unknown_artist'",
+                (artist_id, album_id),
+            )
+            await conn.commit()
+
     async def get_scan_progress(self) -> Optional[Dict]:
         """Read the scan progress published by :meth:`set_scan_progress`.
         Returns None when absent or unreadable."""
