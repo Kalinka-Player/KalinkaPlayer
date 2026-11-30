@@ -10,7 +10,7 @@ from typing import Callable, Iterable, Optional
 from kalinka_plugin_sdk.storage import VolumeDescriptor, VolumeState
 
 from ..config_model import NfsMount, StorageConfig
-from .requests import UNANSWERED, MountRequests
+from .requests import UNANSWERED, MountRequests, RequestOutcome
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -44,6 +44,12 @@ def _transient(error: Optional[str]) -> bool:
     return error == UNANSWERED or any(words in error for words in NO_ANSWER + _NOT_RESOLVED)
 
 
+def _ends_tries(outcome: Optional[RequestOutcome]) -> bool:
+    """Whether the helper's last answer for a share ends the tries: it
+    mounted, or was refused for good."""
+    return outcome is None or outcome.ok or not _transient(outcome.error)
+
+
 @dataclass
 class _Retry:
     tries: int = 0
@@ -59,7 +65,9 @@ class ShareRetries:
     once its record is forgotten, set not to mount at start, or left without a
     server or export to ask for. A try waits while any other request is out:
     the helper runs them one at a time, and a share that is away holds the
-    rest for a minute.
+    rest for a minute. It also waits while the share's last request is still
+    queued, so a helper that was not running finds one per share, not one per
+    try, when it comes back.
 
     @note Lives on the event loop, and its timers on the loop's clock.
     """
@@ -93,7 +101,7 @@ class ShareRetries:
                 self.stop(record_id)
             elif retry.timer is None and not self._requests.pending(record_id):
                 outcome = self._requests.outcome(record_id)
-                if outcome is None or outcome.ok or not _transient(outcome.error):
+                if _ends_tries(outcome):
                     self.stop(record_id)
                 else:
                     self._wait(record, retry, outcome.error)
@@ -128,7 +136,10 @@ class ShareRetries:
         record = self._wanted(record_id)
         if record is None:
             self.stop(record_id)
-        elif self._requests.busy():
+        elif self._requests.busy() or self._requests.queued(record_id):
             retry.timer = self._later(BUSY_WAIT_S, lambda: self._try(record_id))
+        elif _ends_tries(self._requests.outcome(record_id)):
+            # The helper took the last request late, and that answer stands.
+            self.stop(record_id)
         else:
             self._ask(record)

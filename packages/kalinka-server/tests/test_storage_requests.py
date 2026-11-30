@@ -69,6 +69,19 @@ def test_the_helper_is_busy_while_any_request_is_out(tmp_path):
     assert not requests.busy()
 
 
+def test_a_request_stays_queued_until_the_helper_takes_it_answered_or_not(tmp_path, monkeypatch):
+    requests = _requests(tmp_path)
+    assert not requests.queued("rec_nas")
+    requests.mount("rec_nas", "nfs4", "nas:/music", ["ro"])
+    monkeypatch.setattr(requests_mod, "ANSWER_TIMEOUT_S", 0.0)
+
+    assert requests.queued("rec_nas") and not requests.pending("rec_nas")
+
+    (path,) = (tmp_path / "req").iterdir()
+    path.unlink()
+    assert not requests.queued("rec_nas")
+
+
 def test_a_request_nobody_answers_times_out(tmp_path, monkeypatch):
     requests = _requests(tmp_path)
     requests.unmount("rec_nas")
