@@ -141,8 +141,8 @@ if "-s" in args:
         errors += [line for line in refused[name] if line.startswith("E: ")]
         for i, reason in enumerate(reasons):
             say((f" {name} : " if i == 0 else " " * (len(name) + 4)) + reason)
-    held = "E: Unable to correct problems, you have held broken packages."
-    for error in errors or [held]:
+    unresolved = "E: Unable to correct problems, you have held broken packages."
+    for error in errors or [unresolved]:
         say(error)
     sys.exit(100)
 with (root / "apt.jsonl").open("a") as log:

@@ -348,8 +348,7 @@ dpkg_state() {  # dpkg_state <package> -> "<status> <version>", or nothing when 
 }
 
 apt_simulation() {  # apt_simulation <deb>... -> apt's report; fails where apt would refuse them
-  # In C, so that a note quoting apt is in the script's English. With -y as in
-  # the install below: only then does apt refuse to change a held package.
+  # C keeps quoted apt lines in English; -y as below, the only way apt refuses a held package.
   LC_ALL=C apt-get -s -y install --no-install-recommends "$@" 2>&1
 }
 
