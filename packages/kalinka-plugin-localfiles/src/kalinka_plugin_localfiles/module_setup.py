@@ -673,6 +673,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
                     self._embedder_nudge_queue,
                     self._text_encode_request_queue,
                     self._text_encode_response_queue,
+                    self._scan_control.busy,
                 ),
             )
             self._embedder_proc.start()

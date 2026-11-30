@@ -2,8 +2,8 @@
 
 Tracks are in the library once the files are read; filling in what their
 paths say, hashing their pictures, grouping them into albums and giving the
-albums their covers follow. Clients see the second half as its own stage,
-and the audio embedder does not wait for it.
+albums their covers follow. Clients see the second half as its own stage.
+The audio embedder waits for both halves, so the library is usable sooner.
 """
 
 import io
@@ -18,13 +18,12 @@ from PIL import Image
 
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_schema import init_db
-from kalinka_plugin_localfiles.filename_model.assembler import PathMetadata
 from kalinka_plugin_localfiles.indexer import indexer as indexer_module
 from kalinka_plugin_localfiles.indexer.indexer import FileIndexer
 from kalinka_plugin_localfiles.indexer.indexer_db import AsyncIndexerDb
 from kalinka_plugin_localfiles.input_module_db import LocalFilesInputModuleDb
 from kalinka_plugin_localfiles.localfiles import LocalFilesInputModule
-from kalinka_plugin_localfiles.scan_control import ScanControl
+from kalinka_plugin_localfiles.scan_control import IndexerBusy, ScanControl
 
 
 def _cover():
@@ -95,7 +94,9 @@ async def test_organizing_counts_what_is_left_once_the_files_are_read(
 
 
 @pytest.mark.asyncio
-async def test_the_embedder_is_woken_once_the_tracks_are_in(library, monkeypatch):
+async def test_the_embedder_is_woken_once_the_files_are_organized(
+    library, monkeypatch
+):
     fi, _ = library
     events = []
     monkeypatch.setattr(
@@ -103,15 +104,67 @@ async def test_the_embedder_is_woken_once_the_tracks_are_in(library, monkeypatch
         "_embedder_nudge_queue",
         SimpleNamespace(put_nowait=lambda message: events.append("nudge")),
     )
+    sweep = fi._sweep_artwork
 
-    def parse(path, root):
-        events.append("parse")
-        return PathMetadata(title="Song")
+    async def sweep_then_note():
+        await sweep()
+        events.append("organized")
 
-    monkeypatch.setattr(indexer_module, "parse_music_path", parse)
+    monkeypatch.setattr(fi, "_sweep_artwork", sweep_then_note)
     await fi.run_scan()
 
-    assert events[0] == "nudge" and "parse" in events
+    assert events == ["organized", "nudge"]
+
+
+@pytest.mark.asyncio
+async def test_the_indexer_is_busy_from_the_first_file_read_to_the_last_cover(
+    library, monkeypatch
+):
+    fi, _ = library
+    fi._busy = busy = IndexerBusy()
+    seen = []
+    for stage in ("_index_files", "_decide_covers"):
+        work = getattr(fi, stage)
+
+        async def noted(*args, work=work, **kwargs):
+            seen.append(busy.is_held())
+            return await work(*args, **kwargs)
+
+        monkeypatch.setattr(fi, stage, noted)
+
+    await fi.run_scan()
+
+    assert seen == [True, True] and not busy.is_held()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_scan_leaves_the_indexer_idle(library, monkeypatch):
+    fi, _ = library
+    fi._busy = busy = IndexerBusy()
+
+    async def fail():
+        raise OSError("the disk went away")
+
+    monkeypatch.setattr(fi, "_run_scan", fail)
+    with pytest.raises(OSError):
+        await fi.run_scan()
+
+    assert not busy.is_held()
+
+
+@pytest.mark.asyncio
+async def test_a_watched_batch_keeps_the_indexer_busy(library, monkeypatch):
+    fi, _ = library
+    fi._busy = busy = IndexerBusy()
+    seen = []
+
+    async def apply(changes):
+        seen.append(busy.is_held())
+
+    monkeypatch.setattr(fi, "_apply_changes", apply)
+    await fi.handle_incremental_changes({("file_written", "/music/a.flac")})
+
+    assert seen == [True] and not busy.is_held()
 
 
 def _organizing_states(fi, monkeypatch):

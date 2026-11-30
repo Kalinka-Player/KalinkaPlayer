@@ -36,6 +36,7 @@ from ..embedding_utils import (
 )
 from ..ipc import reply
 from ..pip_utils import ensure_package
+from ..scan_control import IndexerBusy
 from ..storage import build_resolver, library_roots, storage_failure
 from ..worker_utils import (
     configure_worker_logging,
@@ -46,6 +47,8 @@ from ..worker_utils import (
 from .embedder_db import AsyncEmbedderDb
 
 logger = logging.getLogger(__name__.split(".")[-1])
+
+_INDEXER_CHECK_S = 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -92,9 +95,15 @@ def _ensure_numpy() -> bool:
 
 
 class EmbeddingWorker:
-    def __init__(self, config: LocalFilesConfig, db: AsyncEmbedderDb):
+    def __init__(
+        self,
+        config: LocalFilesConfig,
+        db: AsyncEmbedderDb,
+        indexer_busy: Optional[IndexerBusy] = None,
+    ):
         self.config = config
         self.db = db
+        self._indexer_busy = indexer_busy
         self.storage = build_resolver(config)
         self._clap = None
         # The two CLAP towers load and unload independently. Text serves
@@ -610,6 +619,18 @@ class EmbeddingWorker:
     # Main loop
     # ------------------------------------------------------------------
 
+    async def _indexer_idle(self, shutdown_event: asyncio.Event) -> bool:
+        """Wait while the indexer reads or organizes files, so the library
+        is usable sooner. False once shutting down."""
+        if self._indexer_busy is not None and self._indexer_busy.is_held():
+            logger.debug("Waiting for the indexer to finish before embedding")
+            while self._indexer_busy.is_held() and not shutdown_event.is_set():
+                try:
+                    await asyncio.wait_for(shutdown_event.wait(), _INDEXER_CHECK_S)
+                except asyncio.TimeoutError:
+                    pass
+        return not shutdown_event.is_set()
+
     async def run(
         self,
         shutdown_event: asyncio.Event,
@@ -663,7 +684,7 @@ class EmbeddingWorker:
         await sleep_interruptible(poll, shutdown_event, nudge_queue, "Embedder")
         logger.info("Embedder waking — starting first work cycle")
 
-        while not shutdown_event.is_set():
+        while await self._indexer_idle(shutdown_event):
             # Re-attach snapshotted audio embeddings from a library rebuild
             # before scheduling, so those tracks never enter the audio queue.
             if await self.db.restore_snapshot(CLAP_MODEL_VERSION):
@@ -679,6 +700,8 @@ class EmbeddingWorker:
 
             # Process CLAP audio — loads the audio tower on demand.
             while await self.db.has_pending_jobs("clap_audio"):
+                if not await self._indexer_idle(shutdown_event):
+                    break
                 if time.monotonic() - self._audio_load_attempted_at >= retry_gap:
                     await loop.run_in_executor(None, self._ensure_audio_model)
 
@@ -694,6 +717,8 @@ class EmbeddingWorker:
 
             # Process CLAP text (metadata) embeddings — text tower only.
             while await self.db.has_pending_jobs("clap_text"):
+                if not await self._indexer_idle(shutdown_event):
+                    break
                 if time.monotonic() - self._text_load_attempted_at >= retry_gap:
                     await loop.run_in_executor(None, self._ensure_text_model)
 
@@ -763,6 +788,7 @@ async def async_main(
     nudge_queue: Optional[multiprocessing.Queue] = None,
     text_encode_request_queue: Optional[multiprocessing.Queue] = None,
     text_encode_response_queue: Optional[multiprocessing.Queue] = None,
+    indexer_busy: Optional[IndexerBusy] = None,
 ):
     global _shutdown_event
     _shutdown_event = asyncio.Event()
@@ -773,7 +799,7 @@ async def async_main(
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, _shutdown_event.set)
 
-    worker = EmbeddingWorker(config, db)
+    worker = EmbeddingWorker(config, db, indexer_busy)
     try:
         await worker.run(
             _shutdown_event,
@@ -793,6 +819,7 @@ def main(
     nudge_queue: Optional[multiprocessing.Queue] = None,
     text_encode_request_queue: Optional[multiprocessing.Queue] = None,
     text_encode_response_queue: Optional[multiprocessing.Queue] = None,
+    indexer_busy: Optional[IndexerBusy] = None,
 ):
     """Entry point for the embedder subprocess."""
     set_proc_title("kal-embedder")
@@ -802,6 +829,10 @@ def main(
 
     asyncio.run(
         async_main(
-            config, nudge_queue, text_encode_request_queue, text_encode_response_queue
+            config,
+            nudge_queue,
+            text_encode_request_queue,
+            text_encode_response_queue,
+            indexer_busy,
         )
     )

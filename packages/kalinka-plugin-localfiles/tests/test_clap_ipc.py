@@ -295,54 +295,67 @@ class TestAiSearchIsOneSwitch:
         assert not hasattr(config, "embedder")
 
 
+def _set_up(ai_search_enabled: bool, tmp_path):
+    """Run setup() with the subprocess/DB machinery stubbed out. Returns the
+    (request, response) queues handed to the input module, and the stand-in
+    for multiprocessing.Process."""
+    from kalinka_plugin_localfiles import module_setup
+
+    config = _make_config(
+        ai_search={"enabled": ai_search_enabled},
+        db_path=str(tmp_path / "lf.db"),
+        artwork_path=str(tmp_path / "art"),
+        music_folders=[str(tmp_path)],
+    )
+    captured = {}
+
+    def fake_module(
+        cfg,
+        db,
+        req=None,
+        resp=None,
+        storage_source=None,
+        scan_control=None,
+        librarian_alive=None,
+    ):
+        assert scan_control is not None
+        assert callable(librarian_alive)
+        captured["queues"] = (req, resp)
+        return Mock()
+
+    process = Mock()
+    with patch.object(module_setup, "LocalFilesInputModule", fake_module), \
+            patch.object(module_setup, "init_db", _async_noop), \
+            patch.object(module_setup.multiprocessing, "Process", process), \
+            patch.object(
+                module_setup.KalinkaPluginLocalFiles,
+                "_evaluate_subfeatures",
+                _async_noop,
+            ):
+        plugin = module_setup.KalinkaPluginLocalFiles()
+        asyncio.run(plugin.setup(Mock(config=config)))
+        plugin._log_listener.stop()
+    return captured["queues"], process
+
+
 class TestSearchQueueWiring:
     """The input module gets search queues only when a searcher reads them."""
 
-    @staticmethod
-    def _queues_passed_with(ai_search_enabled: bool, tmp_path):
-        """Run setup() with the subprocess/DB machinery stubbed out and
-        report the (request, response) queues handed to the input module."""
-        from kalinka_plugin_localfiles import module_setup
-
-        config = _make_config(
-            ai_search={"enabled": ai_search_enabled},
-            db_path=str(tmp_path / "lf.db"),
-            artwork_path=str(tmp_path / "art"),
-            music_folders=[str(tmp_path)],
-        )
-        captured = {}
-
-        def fake_module(
-            cfg,
-            db,
-            req=None,
-            resp=None,
-            storage_source=None,
-            scan_control=None,
-            librarian_alive=None,
-        ):
-            assert scan_control is not None
-            assert callable(librarian_alive)
-            captured["queues"] = (req, resp)
-            return Mock()
-
-        with patch.object(module_setup, "LocalFilesInputModule", fake_module), \
-                patch.object(module_setup, "init_db", _async_noop), \
-                patch.object(module_setup.multiprocessing, "Process", Mock()), \
-                patch.object(
-                    module_setup.KalinkaPluginLocalFiles,
-                    "_evaluate_subfeatures",
-                    _async_noop,
-                ):
-            plugin = module_setup.KalinkaPluginLocalFiles()
-            asyncio.run(plugin.setup(Mock(config=config)))
-            plugin._log_listener.stop()
-        return captured["queues"]
 
     def test_no_queues_when_ai_search_disabled(self, tmp_path):
         """A request nobody reads would block ai_search() for the full 30 s
         IPC timeout, stalling the whole assembled search response."""
-        assert self._queues_passed_with(False, tmp_path) == (None, None)
+        assert _set_up(False, tmp_path)[0] == (None, None)
 
     def test_queues_wired_when_ai_search_enabled(self, tmp_path):
-        assert all(q is not None for q in self._queues_passed_with(True, tmp_path))
+        assert all(q is not None for q in _set_up(True, tmp_path)[0])
+
+
+def test_the_embedder_reads_the_busy_flag_the_librarian_sets(tmp_path):
+    _, process = _set_up(True, tmp_path)
+    args = {
+        call.kwargs["target"].__module__: call.kwargs["args"]
+        for call in process.call_args_list
+    }
+    scan_control = args["kalinka_plugin_localfiles.librarian"][-1]
+    assert args["kalinka_plugin_localfiles.embedder.embedder"][-1] is scan_control.busy

@@ -221,7 +221,7 @@ async def test_deferred_files_are_retried_without_another_watcher_event(
     retried = asyncio.Event()
 
     class Indexer(_IdleRetries):
-        def __init__(self, *_):
+        def __init__(self, *_, **__):
             pass
 
         async def start(self):
@@ -253,7 +253,7 @@ async def test_repeated_requests_queue_one_pass_behind_current_scan(
     active = 0
 
     class Indexer(_IdleRetries):
-        def __init__(self, *_):
+        def __init__(self, *_, **__):
             pass
 
         async def start(self):
@@ -293,7 +293,7 @@ async def test_watcher_events_do_not_postpone_periodic_checks(library, monkeypat
     increments = []
 
     class Indexer(_IdleRetries):
-        def __init__(self, *_):
+        def __init__(self, *_, **__):
             pass
 
         async def start(self):
