@@ -1,5 +1,6 @@
 #include "dsp/output/OutputStage.h"
 
+#include "DsdRefusals.h"
 #include "dsp/fir/FirFilterBank.h"
 #include "dsp/output/PlanarPcm.h"
 
@@ -419,8 +420,7 @@ size_t OutputStage::read(void *data, size_t size) {
   const StreamAudioFormat &source = now->source;
   if (isDsd(source.sampleFormat)) {
     if (target.load() != 1.0)
-      throw std::runtime_error(
-          "DSD requires fixed volume; software gain cannot alter DSD");
+      throw std::runtime_error(DSD_FIXED_VOLUME_ERROR);
     return upstream->read(data, size);
   }
   if (source.channels == 0 || source.channels > kPlanarChannels)
