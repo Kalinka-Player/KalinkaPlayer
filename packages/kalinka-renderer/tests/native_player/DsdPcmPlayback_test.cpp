@@ -238,32 +238,38 @@ TEST_F(DsdPcmPlaybackTest, AutomaticConvertsATrackTheOutputCannotPlayAsDsd) {
   EXPECT_NEAR(measured.fundamentalDbfs, -6.0206 + 2.8, 0.01);
 }
 
-TEST_F(DsdPcmPlaybackTest, DirectOutputSaysDsdNeedsFixedOutput) {
-  AudioPlayer player({{"output.alsa.device", "capture"},
-                      {"output.dsd_mode", "auto"},
-                      {"output.direct", "true"}});
-  std::string error;
-  ASSERT_TRUE(player.configureVolume("software", "", &error)) << error;
-  auto monitor = player.monitor();
-  player.append(1, "file://" + dsf("tone.dsf", toneBits()), FormatDsd);
-  std::optional<std::string> refusal;
-  const auto deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(30);
-  while (!refusal) {
-    const auto state = monitor->waitStateUntil(deadline);
-    if (!state)
-      break;
-    EXPECT_FALSE(state->deviceInfo) << "nothing may convert it to play";
-    if (state->state == AudioGraphNodeState::ERROR)
-      refusal = state->error ? state->error->message : "";
-    if (state->state == AudioGraphNodeState::FINISHED)
-      break;
+TEST_F(DsdPcmPlaybackTest, DirectOutputRefusesDsdTheOutputCannotPlayNatively) {
+  for (const auto *volume : {"software", "fixed"}) {
+    SCOPED_TRACE(volume);
+    AudioPlayer player({{"output.alsa.device", "capture"},
+                        {"output.dsd_mode", "auto"},
+                        {"output.direct", "true"}});
+    std::string error;
+    ASSERT_TRUE(player.configureVolume(volume, "", &error)) << error;
+    auto monitor = player.monitor();
+    player.append(1, "file://" + dsf("tone.dsf", toneBits()), FormatDsd);
+    std::optional<std::string> refusal;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!refusal) {
+      const auto state = monitor->waitStateUntil(deadline);
+      if (!state)
+        break;
+      EXPECT_FALSE(state->deviceInfo) << "nothing may convert it to play";
+      if (state->state == AudioGraphNodeState::ERROR)
+        refusal = state->error ? state->error->message : "";
+      if (state->state == AudioGraphNodeState::FINISHED)
+        break;
+    }
+    player.stop();
+    ASSERT_TRUE(refusal);
+    EXPECT_NE(refusal->find(std::string(DSD_DIRECT_ERROR) + ": " +
+                            DSD_SHARED_OUTPUT_ERROR),
+              std::string::npos)
+        << *refusal;
+    EXPECT_EQ(refusal->find(DSD_FIXED_VOLUME_ERROR), std::string::npos)
+        << "the volume is not what keeps it from playing: " << *refusal;
   }
-  player.stop();
-  ASSERT_TRUE(refusal);
-  EXPECT_NE(refusal->find(DSD_DIRECT_ERROR), std::string::npos) << *refusal;
-  EXPECT_NE(refusal->find(DSD_FIXED_VOLUME_ERROR), std::string::npos)
-      << *refusal;
 }
 
 TEST_F(DsdPcmPlaybackTest, TheLevelIsTheOneAskedFor) {

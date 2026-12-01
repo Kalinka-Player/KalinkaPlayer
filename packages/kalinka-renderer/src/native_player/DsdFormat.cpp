@@ -190,6 +190,24 @@ chooseAutomaticDsdOutput(const OutputCapabilities &native,
       rate, channels);
 }
 
+StreamAudioFormat chooseDirectDsdOutput(const OutputCapabilities &native,
+                                        bool nativeAllowed, unsigned rate,
+                                        unsigned channels) {
+  const auto refusal = [](const std::string &reason) {
+    return std::runtime_error(std::string(DSD_DIRECT_ERROR) + ": " + reason);
+  };
+  const auto format = [&] {
+    try {
+      return chooseDsdOutput(native, "native", rate, channels);
+    } catch (const std::runtime_error &e) {
+      throw refusal(e.what());
+    }
+  }();
+  if (!nativeAllowed)
+    throw refusal(DSD_FIXED_VOLUME_ERROR);
+  return format;
+}
+
 std::vector<uint8_t> packDsd(std::vector<uint8_t> input, unsigned channels,
                              AudioSampleFormat format, uint64_t firstFrame) {
   if (!channels || input.size() % channels)

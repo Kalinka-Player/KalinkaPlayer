@@ -219,6 +219,33 @@ TEST(DsdCapabilities, AutomaticRefusesWhatItCanNeitherPlayNorConvert) {
                  "44.1, 88.2, 176.4 or 352.8 kHz");
   }
 }
+TEST(DsdCapabilities, DirectPlaysOnlyNativelyAndNamesTheVolumeOnlyWhereItHelps) {
+  OutputCapabilities caps{
+      DeviceAccess::Exclusive,
+      "",
+      {{176400, 2, 24, PCM24_LE}, {88200, 2, 1, DSD_U32_LE, 2822400}}};
+  const auto direct = [&caps](bool nativeAllowed,
+                              unsigned rate) -> std::string {
+    try {
+      return sampleFormatToString(
+          chooseDirectDsdOutput(caps, nativeAllowed, rate, 2).sampleFormat);
+    } catch (const std::runtime_error &refused) {
+      return refused.what();
+    }
+  };
+  const std::string refused = std::string(DSD_DIRECT_ERROR) + ": ";
+  EXPECT_EQ(direct(true, 2822400), "DSD_U32_LE");
+  EXPECT_EQ(direct(false, 2822400), refused + DSD_FIXED_VOLUME_ERROR);
+  EXPECT_EQ(direct(false, 5644800),
+            refused + "This output cannot play DSD128 stereo as native DSD")
+      << "Fixed output would not make it play";
+  caps.formats.pop_back();
+  EXPECT_EQ(direct(true, 2822400),
+            refused + "This output cannot play DSD64 stereo as native DSD")
+      << "a PCM-only card gets neither raw DSD nor DoP";
+  caps.access = DeviceAccess::Shared;
+  EXPECT_EQ(direct(false, 2822400), refused + DSD_SHARED_OUTPUT_ERROR);
+}
 TEST(DsdCapabilities, NullIsNotHardwareDsd) {
   const auto caps = probeOutput("null");
   EXPECT_EQ(caps.access, DeviceAccess::Shared);
