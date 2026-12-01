@@ -1251,12 +1251,8 @@ TEST_F(NativePlayerDsdTest, DirectOutputNeverConvertsDsd) {
     EXPECT_FALSE(state.has_device_info())
         << "opened at " << state.device_info().format().sample_rate_hz();
   }
-  // The null device is probed as taking native DSD, so it is the emitter that
-  // refuses a device it does not hold alone; the converter never runs.
   ASSERT_TRUE(refusal);
-  EXPECT_THAT(*refusal, ::testing::AnyOf(
-                            ::testing::HasSubstr(DSD_DIRECT_ERROR),
-                            ::testing::HasSubstr(DSD_SHARED_OUTPUT_ERROR)));
+  EXPECT_THAT(*refusal, ::testing::HasSubstr(DSD_DIRECT_ERROR));
 }
 
 TEST_F(NativePlayerDsdTest, ThePcmRateReachesTheConverter) {

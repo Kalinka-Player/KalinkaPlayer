@@ -278,18 +278,9 @@ struct StreamNodes {
            mode, nativeDsdAllowed, direct = directOutput(config),
            converted = std::vector(deviceFormats.begin(), deviceFormats.end())](
               unsigned rate, unsigned channels) {
-            if (direct && mode != "native" && mode != "dop") {
-              if (!nativeDsdAllowed())
-                throw std::runtime_error(std::string(DSD_DIRECT_ERROR) + ": " +
-                                         DSD_FIXED_VOLUME_ERROR);
-              try {
-                return chooseDsdOutput(probeOutput(device), "native", rate,
-                                       channels);
-              } catch (const std::runtime_error &e) {
-                throw std::runtime_error(std::string(DSD_DIRECT_ERROR) + ": " +
-                                         e.what());
-              }
-            }
+            if (direct && mode != "native" && mode != "dop")
+              return chooseDirectDsdOutput(probeOutput(device),
+                                           nativeDsdAllowed(), rate, channels);
             if (mode == "pcm")
               return chooseDsdOutput({.formats = converted}, mode, rate,
                                      channels);

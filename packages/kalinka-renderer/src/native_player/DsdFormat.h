@@ -42,6 +42,19 @@ StreamAudioFormat
 chooseAutomaticDsdOutput(const OutputCapabilities &native,
                          std::span<const StreamAudioFormat> converted,
                          bool nativeAllowed, unsigned rate, unsigned channels);
+/**
+ * @brief Direct output's transport for Automatic and PCM: native DSD only,
+ * since nothing may convert it.
+ * @param native What the output takes as itself.
+ * @param nativeAllowed Whether native DSD may play: only at Fixed output
+ * volume.
+ * @throws std::runtime_error, its message for the listener, when it cannot.
+ * The volume is named only when the output takes @p rate natively, so the
+ * listener is never sent to change a setting that would not help.
+ */
+StreamAudioFormat chooseDirectDsdOutput(const OutputCapabilities &native,
+                                        bool nativeAllowed, unsigned rate,
+                                        unsigned channels);
 // Input is interleaved, chronological, MSB-first DSD bytes. A final partial
 // transport frame is filled with the DSD silence pattern, never PCM zeros.
 // DSD_U8 and DSD_RAW hand the input back as it came, without a copy.
