@@ -171,14 +171,14 @@ def test_fir_import_groups_rates_and_rejects_invalid_variants(tmp_path):
     app.include_router(store.router())
     client = TestClient(app)
 
-    def impulse(rate):
+    def impulse(rate, frames=1):
         file = io.BytesIO()
         with wave.open(file, "wb") as wav:
             wav.setparams((1, 2, rate, 0, "NONE", ""))
-            wav.writeframes(b"\xff\x7f")
+            wav.writeframes(b"\xff\x7f" * frames)
         return file.getvalue()
 
-    lo, hi = impulse(44100), impulse(192000)
+    lo, hi = impulse(192000, 262144), impulse(352800, 524288)
 
     def upload(*wavs):
         data = pb.FirProfile(
@@ -194,8 +194,10 @@ def test_fir_import_groups_rates_and_rejects_invalid_variants(tmp_path):
     assert hashlib.sha256(data).hexdigest() == digest
     assert pb.FirProfile.FromString(data).impulse_wav == [lo, hi]
     assert store.options(fir=True) == [
-        {"value": digest, "label": "Listening room", "description": "44.1, 192 kHz"}
+        {"value": digest, "label": "Listening room", "description": "192, 352.8 kHz"}
     ]
+    assert upload(impulse(192000, 262145)).status_code == 422
+    assert upload(impulse(384000, 524289)).status_code == 422
     for files in [(hi, hi), (hi[:-1],), (b"abc",), ()]:
         assert upload(*files).status_code == 422
     assert store.options() == []

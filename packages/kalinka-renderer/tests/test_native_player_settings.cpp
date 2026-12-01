@@ -530,6 +530,34 @@ TEST_F(NativePlayerSettingsTest,
   EXPECT_THAT(impulse.channels[1], ::testing::ElementsAre(0., -.5, -1., .5));
 }
 
+TEST_F(NativePlayerSettingsTest, HighRateFirImportsUseTheRendererBoardLimit) {
+  const auto compatible = prefix_ / "compatible";
+  EXPECT_EQ(FirImpulse::deviceTapLimit(compatible), 262144u);
+  std::ofstream(compatible)
+      << "raspberrypi,4-model-b" << '\0' << "brcm,bcm2711" << '\0';
+  const auto pi4 = FirImpulse::deviceTapLimit(compatible);
+  std::ofstream(compatible)
+      << "raspberrypi,5-model-b" << '\0' << "brcm,bcm2712" << '\0';
+  const auto pi5 = FirImpulse::deviceTapLimit(compatible);
+  EXPECT_EQ(pi4, 262144u);
+  EXPECT_EQ(pi5, 524288u);
+
+  const auto wav = wav_test::file(16, 384000, 2, 524288);
+  const std::string_view bytes(reinterpret_cast<const char *>(wav.data()),
+                               wav.size());
+  EXPECT_THROW(FirImpulse::decode(bytes, pi4), std::runtime_error);
+  const auto impulse = FirImpulse::decode(bytes, pi5);
+  EXPECT_EQ(impulse.rate, 384000u);
+  EXPECT_EQ(impulse.channels[0].size(), 524288u);
+  EXPECT_EQ(impulse.channels[1].size(), 524288u);
+
+  const auto file = prefix_ / "Room.wav";
+  wav_test::write(file, wav_test::file(16, 384000, 1, 262144));
+  EXPECT_EQ(FirImpulse::load(file, pi4).channels[0].size(), 262144u);
+  wav_test::write(file, wav_test::file(16, 192000, 1, 262145));
+  EXPECT_THROW(FirImpulse::load(file, pi5), std::runtime_error);
+}
+
 TEST_F(NativePlayerDsdTest, PcmFirProfilePreservesDsdConversion) {
   const auto dir = prefix_ / "var/lib/kalinka-renderer/dsp/fir";
   fs::create_directories(dir);

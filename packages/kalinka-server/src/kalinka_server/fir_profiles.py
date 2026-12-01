@@ -67,8 +67,11 @@ def impulse_info(wav: bytes) -> tuple[int, int, int]:
                 raise ValueError("WAV data precedes its format")
             rate, channels, stride, codec, width = fmt
             frames, remainder = divmod(size, stride)
-            if remainder or not 1 <= frames <= 262144:
-                raise ValueError("Each WAV must contain 1 to 262,144 complete frames")
+            limit = 524_288 if rate > 192_000 else 262_144
+            if remainder or not 1 <= frames <= limit:
+                raise ValueError(
+                    f"A {rate:,} Hz WAV must contain 1 to {limit:,} complete frames"
+                )
             if codec == 3:
                 values = np.frombuffer(
                     wav, dtype=f"<f{width // 8}", count=frames * channels, offset=pos

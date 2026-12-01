@@ -339,13 +339,13 @@ FirRoomCorrection::converted(unsigned rate, std::span<const double> left,
 FirRoomCorrection::FirRoomCorrection(unsigned rate,
                                      std::span<const double> left,
                                      std::span<const double> right)
-    : FirRoomCorrection(rate, left, right, std::nullopt) {}
+    : FirRoomCorrection(rate, left, right, std::nullopt, maxSourceTaps(rate)) {}
 
 FirRoomCorrection::FirRoomCorrection(unsigned rate,
                                      std::span<const double> left,
                                      std::span<const double> right,
                                      Partitions sizes)
-    : FirRoomCorrection(rate, left, right, std::optional(sizes)) {}
+    : FirRoomCorrection(rate, left, right, sizes, maxSourceTaps(rate)) {}
 
 FirRoomCorrection::FirRoomCorrection(unsigned rate,
                                      std::span<const double> left,

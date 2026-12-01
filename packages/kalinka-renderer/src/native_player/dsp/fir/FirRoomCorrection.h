@@ -22,9 +22,12 @@ public:
   /// Fixed hops used for the longest responses.
   static constexpr Partitions kPartitions{640, 6400};
   static constexpr size_t kMaxTaps = 262144;
+  static constexpr size_t kMaxHighRateTaps = 524288;
+  static constexpr size_t maxSourceTaps(unsigned rate) {
+    return rate > 192000 ? kMaxHighRateTaps : kMaxTaps;
+  }
 
-  // Imported WAVs retain the original limit. Allow their duration to grow
-  // when converted across the standard PCM rates, plus SRC filter support.
+  // Allow upsampling a base-rate impulse across the standard PCM rates.
   static constexpr size_t kConversionLookahead = kPartitions.head / 2;
   static constexpr size_t kMaxConvertedTaps = 16 * kMaxTaps + kPartitions.head;
   static std::shared_ptr<FirRoomCorrection>
@@ -52,7 +55,7 @@ private:
   FirRoomCorrection(unsigned rate, std::span<const double> left,
                     std::span<const double> right,
                     std::optional<Partitions> requested,
-                    size_t limit = kMaxTaps);
+                    size_t limit);
   class Channel;
   const unsigned rate;
   const size_t taps, latency;

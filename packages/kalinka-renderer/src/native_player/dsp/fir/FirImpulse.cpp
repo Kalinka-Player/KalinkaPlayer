@@ -3,7 +3,9 @@
 #include "dsp/fir/FirRoomCorrection.h"
 #include "dsp/output/PlanarPcm.h"
 
+#include <algorithm>
 #include <cmath>
+#include <format>
 #include <fstream>
 
 namespace {
@@ -52,17 +54,30 @@ template <typename T> void checkFinite(const std::vector<uint8_t> &block) {
 }
 } // namespace
 
+size_t FirImpulse::deviceTapLimit(const std::filesystem::path &compatible) {
+  std::ifstream properties(compatible, std::ios::binary);
+  for (std::string id; std::getline(properties, id, '\0');)
+    if (id == "brcm,bcm2712")
+      return FirRoomCorrection::kMaxHighRateTaps;
+  return FirRoomCorrection::kMaxTaps;
+}
+
 unsigned FirImpulse::sampleRate(const std::filesystem::path &path) {
   ImpulseReader reader(path);
   return WavContainer{}.parseHeader(reader).info.format.sampleRate;
 }
 
-static FirImpulse readImpulse(ByteReader &reader) {
+static FirImpulse readImpulse(ByteReader &reader, size_t deviceLimit) {
   WavContainer wav;
   const auto info = wav.parseHeader(reader).info;
   const auto &format = info.format;
-  if (!info.streamSize || info.streamSize > FirRoomCorrection::kMaxTaps)
-    throw std::runtime_error("FIR impulse must contain 1 to 262144 frames");
+  const auto limit = std::min(
+      deviceLimit, FirRoomCorrection::maxSourceTaps(format.sampleRate));
+  if (!info.streamSize || info.streamSize > limit)
+    throw std::runtime_error(
+        std::format("FIR WAV has {} frames at {} Hz. This renderer accepts 1 "
+                    "to {} frames at that rate.",
+                    info.streamSize, format.sampleRate, limit));
   FirImpulse impulse{format.sampleRate, {}};
   for (unsigned c = 0; c < format.channels; ++c)
     impulse.channels[c].resize(info.streamSize);
@@ -84,12 +99,13 @@ static FirImpulse readImpulse(ByteReader &reader) {
   return impulse;
 }
 
-FirImpulse FirImpulse::load(const std::filesystem::path &path) {
+FirImpulse FirImpulse::load(const std::filesystem::path &path,
+                            size_t deviceLimit) {
   ImpulseReader reader(path);
-  return readImpulse(reader);
+  return readImpulse(reader, deviceLimit);
 }
 
-FirImpulse FirImpulse::decode(std::string_view wav) {
+FirImpulse FirImpulse::decode(std::string_view wav, size_t deviceLimit) {
   MemoryReader reader(wav);
-  return readImpulse(reader);
+  return readImpulse(reader, deviceLimit);
 }

@@ -337,13 +337,14 @@ TEST(FirRoomCorrectionTest, RestartClearsPartiallyAccumulatedHighRateTails) {
   }
 }
 
-TEST(FirRoomCorrectionTest, LongImpulseAndRestartCoverEveryPartition) {
-  std::vector<double> ir(FirRoomCorrection::kMaxTaps);
+void checkLongImpulseAndRestart(unsigned rate, size_t taps) {
+  const StreamAudioFormat stream{rate, 2, 64, PCM_FLOAT64_LE};
+  std::vector<double> ir(taps);
   for (size_t i = 0; i < ir.size(); ++i)
     ir[i] = std::sin(0.19 * i) / (1 + i);
   const std::array<double, 1> identity{1};
-  FirRoomCorrection fir(format.sampleRate, ir, identity);
-  const size_t lag = fir.start(format);
+  FirRoomCorrection fir(rate, ir, identity);
+  const size_t lag = fir.start(stream);
   EXPECT_EQ(fir.history(), ir.size() - 1);
   std::vector<Stereo> actual(lag + ir.size());
   const Stereo impulse{1, -1};
@@ -354,10 +355,15 @@ TEST(FirRoomCorrectionTest, LongImpulseAndRestartCoverEveryPartition) {
     ASSERT_NEAR(actual[i][1], i == lag ? -1 : 0, 1e-12) << i;
   }
   process(fir, &impulse, std::span(actual).first(1));
-  fir.start(format);
+  fir.start(stream);
   process(fir, nullptr, actual);
   for (const auto &pair : actual)
     ASSERT_EQ(pair, Stereo{});
+}
+
+TEST(FirRoomCorrectionTest, LongImpulseAndRestartCoverEveryPartition) {
+  checkLongImpulseAndRestart(48000, 262144);
+  checkLongImpulseAndRestart(384000, 524288);
 }
 
 TEST(FirRoomCorrectionTest,
@@ -441,7 +447,9 @@ TEST(FirRoomCorrectionTest, ValidatesImpulseAndPartitionSizesBeforePlayback) {
   EXPECT_THROW(FirRoomCorrection(48000, ir, ir, {64, 96}),
                std::invalid_argument);
   ir.resize(FirRoomCorrection::kMaxTaps + 1);
-  EXPECT_THROW(FirRoomCorrection(48000, ir, ir), std::invalid_argument);
+  EXPECT_THROW(FirRoomCorrection(192000, ir, ir), std::invalid_argument);
+  ir.resize(FirRoomCorrection::kMaxHighRateTaps + 1);
+  EXPECT_THROW(FirRoomCorrection(384000, ir, ir), std::invalid_argument);
   ir = {std::numeric_limits<double>::infinity()};
   EXPECT_THROW(FirRoomCorrection(48000, ir, ir), std::invalid_argument);
 }

@@ -314,12 +314,15 @@ the selected preset for offline playback. In the released app’s schema-based
 settings, the same selector appears under **Room correction → FIR Convolution**.
 Existing WAVs in `/var/lib/kalinka-renderer/dsp/fir/` remain selectable by filename.
 
-The renderer accepts up to 262,144 taps per channel. A preset can hold up to
-eight rates and 32 MiB. Converted filters can contain up to 4,194,944 taps
-per channel. If conversion exceeds that limit, the signal path asks for a WAV
-at the playback rate. Stereo PCM crossfades when the selected filter changes.
-The live path buffers 640 frames to align filtered and dry audio. The signal
-path shows **FIR room correction** and identifies the source rate of a converted filter.
+The renderer accepts up to 262,144 taps per channel. On a Raspberry Pi 5,
+WAVs above 192 kHz can contain up to 524,288 taps per channel. To use the
+same preset on a Pi 4, choose WAVs within its 262,144-tap limit. A preset
+can hold up to eight rates and 32 MiB. Converted filters can contain up to
+4,194,944 taps per channel. If conversion exceeds that limit, the signal path
+asks for a WAV at the playback rate. Stereo PCM crossfades when the selected
+filter changes. The live path buffers 640 frames to align filtered and dry
+audio. The signal path shows **FIR room correction** and identifies the
+source rate of a converted filter.
 Room EQ shows the configured FIR magnitude as a dashed line, with separate
 left and right traces for different stereo responses. The graph labels its
 preview rate. Before first PCM playback it uses 48 kHz.

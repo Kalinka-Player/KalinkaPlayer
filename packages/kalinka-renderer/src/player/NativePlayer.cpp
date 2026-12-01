@@ -200,17 +200,19 @@ std::vector<std::string> firProfiles() {
 std::shared_ptr<FirFilterBank> loadFirProfile(const std::string &name) {
   if (name == kFirOff)
     return {};
+  const auto tapLimit = FirImpulse::deviceTapLimit();
   auto bank = std::make_shared<FirFilterBank>();
   if (dsp_profiles::validId(name)) {
     const auto profile = dsp_profiles::loadFir(name);
     bank->name = profile.name();
     for (const auto &wav : profile.impulse_wav())
-      bank->add(FirImpulse::decode(wav));
+      bank->add(FirImpulse::decode(wav, tapLimit));
   } else {
     if (!std::ranges::binary_search(firProfiles(), name))
       throw std::runtime_error("Unknown filter impulse WAV");
     bank->name = name;
-    bank->add(FirImpulse::load(dsp_profiles::directory() / "fir" / name));
+    bank->add(
+        FirImpulse::load(dsp_profiles::directory() / "fir" / name, tapLimit));
   }
   return bank;
 }
