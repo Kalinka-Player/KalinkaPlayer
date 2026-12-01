@@ -67,13 +67,10 @@ class _Timers:
 
     def __init__(self):
         self.set: list[_Timer] = []
-        #: Every delay asked for, in order.
-        self.delays: list[float] = []
 
     def __call__(self, delay, callback):
         timer = _Timer(delay, callback)
         self.set.append(timer)
-        self.delays.append(delay)
         return timer
 
     def waiting(self):
@@ -385,7 +382,7 @@ async def _tried(box, error=TIMED_OUT):
     await box.manager.refresh()
 
 
-async def test_a_share_that_did_not_answer_at_start_is_asked_for_again_until_it_mounts(tmp_path):
+async def test_a_successful_retry_ends_the_startup_mount_attempts(tmp_path):
     box = await _away_at_start(tmp_path)
     first = box.request("rec_away")
 
@@ -407,19 +404,29 @@ async def test_a_share_that_did_not_answer_at_start_is_asked_for_again_until_it_
     await box.manager.stop()
 
 
-async def test_the_pause_between_tries_grows_to_five_minutes_and_stays_there(tmp_path, caplog):
+async def test_an_offline_share_stops_after_four_retries_and_can_be_mounted_by_hand(tmp_path, caplog):
     caplog.set_level(logging.INFO, logger="share_retries")
     box = await _away_at_start(tmp_path)
 
-    for _ in range(5):
+    for delay in (30, 60, 120, 300):
+        assert box.timers.waiting() == [delay]
         await _tried(box)
-    await box.manager.stop()
 
-    assert box.timers.delays == [30.0, 60.0, 120.0, 300.0, 300.0, 300.0]
-    assert box.asked("rec_away") == ["mount"] * 6
+    await box.manager.refresh()
+    assert box.timers.waiting() == []
+    assert box.asked("rec_away") == ["mount"] * 5
+    away = box.manager.volume("rec_away")
+    assert (away.state, away.error) == (VolumeState.FAILED, TIMED_OUT)
     said = [r.getMessage() for r in caplog.records if r.name == "share_retries"]
     assert said[0] == f"nas.local:/export/away did not mount: {TIMED_OUT}; trying again in 30 s"
-    assert [line.rsplit(" in ", 1)[1] for line in said] == ["30 s", "60 s", "120 s", "300 s", "300 s", "300 s"]
+    assert len([line for line in said if "trying again" in line]) == 4
+
+    assert box.manager.mount("rec_away")
+    assert box.asked("rec_away") == ["mount"] * 6
+    box.answer("rec_away", ok=False, error=TIMED_OUT)
+    await box.manager.refresh()
+    assert box.timers.waiting() == []
+    await box.manager.stop()
 
 
 @pytest.mark.parametrize(
@@ -538,6 +545,38 @@ async def test_a_try_waits_while_another_request_is_out(tmp_path):
     box.timers.run()
     await box.manager.refresh()
     assert box.asked("rec_away") == ["mount", "mount"]
+    await box.manager.stop()
+
+
+@pytest.mark.parametrize("blocked_by", ["another volume", "own queued request"])
+async def test_a_blocked_retry_stops_after_one_helper_timeout(tmp_path, monkeypatch, blocked_by):
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+    helper_timeout = requests_mod.ANSWER_TIMEOUT_S
+    if blocked_by == "another volume":
+        disk = DiskMount(id="rec_disk", fs_uuid="1111-2222", at_start=False)
+        box = await _away_at_start(tmp_path, mounts=(AWAY, disk))
+        box.manager.mount("rec_disk")
+    else:
+        box = _Box(tmp_path, config=StorageConfig(mounts=[AWAY]))
+        await box.manager.start()
+        monkeypatch.setattr(requests_mod, "ANSWER_TIMEOUT_S", 0.0)
+        await box.manager.refresh()
+
+    assert box.timers.waiting() == [30.0]
+    now += 30
+    box.timers.run()
+    assert box.timers.waiting() == [BUSY_WAIT_S]
+    now += helper_timeout
+    box.timers.run()
+    await box.manager.refresh()
+    assert box.timers.waiting() == []
+    assert box.asked("rec_away") == ["mount"]
+
+    box.answer("rec_away" if blocked_by == "own queued request" else "rec_disk", ok=False, error=TIMED_OUT)
+    await box.manager.refresh()
+    assert box.timers.waiting() == []
     await box.manager.stop()
 
 

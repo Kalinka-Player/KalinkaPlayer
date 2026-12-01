@@ -198,8 +198,7 @@ class StorageManager:
     under :data:`KALINKA_MEDIA_ROOT`, and the disks others mounted under
     ``/media``, ``/mnt`` or ``/run/media``. The list is rebuilt whenever
     mountinfo changes and pushed to subscribers and clients. A saved share
-    that did not answer at start is asked for again until it mounts
-    (:class:`ShareRetries`), unless someone mounts or unmounts it first.
+    that did not answer at start gets up to four retries (:class:`ShareRetries`).
 
     @note Lives on the server's event loop. Only the mountinfo watch runs
         on a thread of its own, and it does nothing but schedule a refresh.
