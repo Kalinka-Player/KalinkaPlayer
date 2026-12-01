@@ -563,6 +563,23 @@ TEST_F(AlsaAudioEmitterTest, a_failure_in_the_worker_leaves_no_device_behind) {
   stopPlaying();
 }
 
+TEST_F(AlsaAudioEmitterTest, raw_dsd_is_refused_before_the_device_opens) {
+  // On a card, ALSA asserted on its format and the renderer was killed.
+  connect(std::make_shared<CountingNode>(
+      1, 0, 4800, CountingNode::Options{.format = DSD_RAW}));
+
+  const auto state =
+      waitForStatus(*alsaAudioEmitter, AudioGraphNodeState::ERROR);
+  ASSERT_EQ(state.state, AudioGraphNodeState::ERROR);
+  ASSERT_TRUE(state.error);
+  EXPECT_EQ(state.error->message,
+            "Internal error: Output device takes no format that carries "
+            "DSD_RAW");
+  EXPECT_FALSE(state.deviceInfo.has_value());
+
+  stopPlaying();
+}
+
 TEST_F(AlsaAudioEmitterTest, stream_error) {
   auto outputNode = std::make_shared<ErrorFakeNode>();
   connect(outputNode);
