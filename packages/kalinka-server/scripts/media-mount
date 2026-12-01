@@ -282,18 +282,20 @@ def _mount_said(target: str, since: float) -> str:
     systemd's where the mount was stopped at its timeout before the program
     said anything: why it failed, which systemd-mount only points at the
     journal for."""
+    deadline = time.monotonic() + JOURNAL_WAIT_S
     try:
         unit = subprocess.run(
             ["systemd-escape", "--path", "--suffix=mount", target],
-            capture_output=True, text=True, timeout=10, check=True,
+            capture_output=True, text=True, timeout=JOURNAL_WAIT_S, check=True,
         ).stdout.strip()
-        # Each read can be slow at boot as well: the requests behind wait.
-        deadline = time.monotonic() + JOURNAL_WAIT_S
         for _ in range(JOURNAL_READS):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             log = subprocess.run(
                 ["journalctl", f"--unit={unit}", f"--since=@{int(since) - 1}",
                  "--output=cat", "--no-pager", "--quiet"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, text=True, timeout=remaining,
             )
             lines = log.stdout.splitlines()
             said = [line for line in lines if line.startswith("mount")]
@@ -304,7 +306,7 @@ def _mount_said(target: str, since: float) -> str:
             ]
             if timed_out:
                 return timed_out[-1].strip()
-            if time.monotonic() >= deadline:
+            if time.monotonic() + JOURNAL_READ_GAP_S >= deadline:
                 break
             time.sleep(JOURNAL_READ_GAP_S)
     except (OSError, subprocess.SubprocessError):

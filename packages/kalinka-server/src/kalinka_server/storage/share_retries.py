@@ -10,7 +10,7 @@ from typing import Callable, Iterable, Optional
 from kalinka_plugin_sdk.storage import VolumeDescriptor, VolumeState
 
 from ..config_model import NfsMount, StorageConfig
-from .requests import UNANSWERED, MountRequests, RequestOutcome
+from .requests import ANSWER_TIMEOUT_S, UNANSWERED, MountRequests, RequestOutcome
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -22,7 +22,7 @@ NO_ANSWER = ("Connection refused", "timed out", "No route to host", "Network is 
 #: network is up.
 _NOT_RESOLVED = ("Failed to resolve server", "Resource temporarily unavailable")
 
-#: The pause before each try again; the last one repeats until the share mounts.
+#: One delay per automatic retry after the startup mount.
 RETRY_DELAYS_S = (30.0, 60.0, 120.0, 300.0)
 
 #: How soon a try that is due looks again while another request is out.
@@ -59,17 +59,12 @@ class _Retry:
 
 
 class ShareRetries:
-    """Asks again for each saved share whose mount at start found nothing
-    answering: 30 s after, then 1 and 2 min after, then every 5 min until it
-    mounts.
+    """Retry an unresponsive saved NFS share once per delay in RETRY_DELAYS_S.
 
-    A share is let go once it is mounted or refused for any other reason, and
-    once its record is forgotten, set not to mount at start, or left without a
-    server or export to ask for. A try waits while any other request is out:
-    the helper runs them one at a time, and a share that is away holds the
-    rest for a minute. It also waits while the share's last request is still
-    queued, so a helper that was not running finds one per share, not one per
-    try, when it comes back; the answer it gives that one counts as a try.
+    A successful mount, a permanent failure, or a manual mount or unmount
+    ends the retries. The share must still be configured to mount at start.
+    A due retry waits up to one helper timeout for other work or for its own
+    queued request. A late answer to that request counts as the retry.
 
     @param refresh Rebuilds the volume list soon, so the row shows a try or
         an answer nothing else would have it look for.
@@ -130,15 +125,20 @@ class ShareRetries:
         return record if record.host and record.export else None
 
     def _wait(self, record: NfsMount, retry: _Retry, outcome: RequestOutcome) -> None:
-        delay = RETRY_DELAYS_S[min(retry.tries, len(RETRY_DELAYS_S) - 1)]
+        if retry.tries >= len(RETRY_DELAYS_S):
+            logger.info("Stopping automatic mounts of %s:%s after the last retry", record.host, record.export)
+            self.stop(record.id)
+            return
+        delay = RETRY_DELAYS_S[retry.tries]
         retry.tries += 1
         retry.after = outcome
-        retry.timer = self._later(delay, lambda: self._try(record.id))
+        deadline = asyncio.get_running_loop().time() + delay + ANSWER_TIMEOUT_S
+        retry.timer = self._later(delay, lambda: self._try(record.id, deadline))
         logger.info(
             "%s:%s did not mount: %s; trying again in %.0f s", record.host, record.export, outcome.error, delay
         )
 
-    def _try(self, record_id: str) -> None:
+    def _try(self, record_id: str, deadline: float) -> None:
         retry = self._retries.get(record_id)
         if retry is None:
             return
@@ -148,7 +148,13 @@ class ShareRetries:
             self.stop(record_id)
             return
         if self._requests.busy() or self._requests.queued(record_id):
-            retry.timer = self._later(BUSY_WAIT_S, lambda: self._try(record_id))
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining > 0:
+                retry.timer = self._later(min(BUSY_WAIT_S, remaining), lambda: self._try(record_id, deadline))
+                return
+            logger.info("Stopping automatic mounts of %s:%s while the helper is busy", record.host, record.export)
+            self.stop(record_id)
+            self._refresh()
             return
         outcome = self._requests.outcome(record_id)
         if outcome == retry.after:

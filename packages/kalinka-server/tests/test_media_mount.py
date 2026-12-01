@@ -451,16 +451,32 @@ def test_the_mount_programs_words_are_waited_for_while_journald_lags(box):
 
 
 def test_a_slow_journal_is_read_no_longer_than_the_wait(box, monkeypatch):
-    """Each read taking a second, the requests behind are held about three, not fifteen."""
-    clock = iter(range(1000))
-    monkeypatch.setattr(box.module.time, "monotonic", lambda: float(next(clock)))
+    now = 0.0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    def run(command, **kwargs):
+        duration = {"systemd-escape": 0.5, "journalctl": 2.0}.get(command[0], 0)
+        result = box._run(command, **kwargs)
+        if duration > kwargs["timeout"]:
+            advance(kwargs["timeout"])
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        advance(duration)
+        return result
+
+    monkeypatch.setattr(box.module.time, "monotonic", lambda: now)
+    monkeypatch.setattr(box.module.time, "sleep", advance)
+    monkeypatch.setattr(box.module.subprocess, "run", run)
     box.failing.add("systemd-mount")
     box.request("rec_nas", action="mount", fstype="nfs4", source="nas:/music")
 
     box.module.apply_requests()
 
     assert box.result("rec_nas")["error"] == "it broke"
-    assert len(box.commands("journalctl")) == 3
+    assert len(box.commands("journalctl")) == 2
+    assert now == pytest.approx(box.module.JOURNAL_WAIT_S)
 
 
 def test_a_mount_stopped_at_its_timeout_is_reported_in_systemds_words(box):
