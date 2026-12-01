@@ -52,6 +52,13 @@ Only persistent configuration belongs in plugin settings. Leave **Bluetooth
 name** empty to follow the streamer name. A custom name overrides it. A rename
 waits while provisioning owns the shared adapter lease.
 
+**Device type** defaults to **Loudspeakers**, including on upgrades. Some TVs
+use this type to decide which Bluetooth audio devices to show. Choose
+**Headphones** if you prefer that identification. The enabled receiver applies
+the setting to its selected adapter after a change or restart. To pair a TV,
+open **Pair**, refresh the TV's Bluetooth speaker list, and choose the displayed
+name. Changing the type keeps existing pairings and audio sessions.
+
 Pairing and the supervisor's BLE setup share an adapter lease under
 `/run/lock/kalinka-bluetooth`. Pairing reports busy while BLE setup owns it.
 Neither disabling the audio plugin nor closing its pairing window powers off

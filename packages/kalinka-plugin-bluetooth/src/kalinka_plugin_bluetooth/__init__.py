@@ -28,13 +28,14 @@ from kalinka_plugin_sdk.receiver_control import (
     ReceiverError,
 )
 from .backend import ADAPTER, BLUEZ, BlueAlsaBackend, DEVICE, PCM, volume_percent
+from .device_type import DeviceType
 from .pairing import AudioAccess, PairingWindow
 from .service import BluetoothService
 
 logger = logging.getLogger(__name__)
 _SIMPLE = {"importance": "simple"}
 # Taken in by config_changed; any other setting is read when the backend connects.
-_LIVE = frozenset({"enabled", "device_name"})
+_LIVE = frozenset({"enabled", "device_name", "device_type"})
 
 
 class BluetoothConfig(ModuleConfig):
@@ -65,6 +66,12 @@ class BluetoothConfig(ModuleConfig):
         max_length=50,
         title="Bluetooth name",
         description="Leave empty to use the streamer name.",
+        json_schema_extra=_SIMPLE,
+    )
+    device_type: DeviceType = Field(
+        default=DeviceType.LOUDSPEAKERS,
+        title="Device type",
+        description="How this receiver appears to TVs, phones, and computers during Bluetooth discovery.",
         json_schema_extra=_SIMPLE,
     )
     latency_ms: int = Field(default=60, ge=20, le=500, title="Live latency target (ms)")
@@ -209,6 +216,14 @@ class KalinkaPluginBluetooth(InputModulePlugin):
         self.task = asyncio.create_task(self._run())
 
     async def config_changed(self, changed):
+        if "device_type" in changed and changed <= _LIVE and self.context.config.enabled:
+            # A slow controller request must not exceed Core's settings callback
+            # deadline and cause it to restart an active audio session.
+            if self.backend and self._connected:
+                self.backend.changed.set()
+            else:
+                self._retry_wake.set()
+            return True
         async with self._lock:
             if not self.context.config.enabled:
                 if self.pairing:
@@ -235,7 +250,7 @@ class KalinkaPluginBluetooth(InputModulePlugin):
             )
         return self.backend
 
-    async def _update_name(self):
+    async def _update_identity(self):
         name = self._name()
         props = self.backend.bluez.get(self.pairing.adapter, {}).get(ADAPTER, {})
         if props.get("Alias") == name:
@@ -246,6 +261,8 @@ class KalinkaPluginBluetooth(InputModulePlugin):
             raise ReceiverError(
                 "backend_unavailable", "Bluetooth adapter is unavailable"
             )
+        if self.backend.adapter == self.context.config.adapter:
+            await self.pairing.update_device_type(self.context.config.device_type)
 
     def _polling(self):
         """Whether the backend must look again on time: a phone falling silent,
@@ -255,6 +272,11 @@ class KalinkaPluginBluetooth(InputModulePlugin):
             or (self.pairing and self.pairing.active)
             or self._cleanup_retry
             or self._name_pending
+            or (
+                self.context.config.enabled
+                and self.pairing
+                and self.pairing.type_notice
+            )
         )
 
     def _sync_sessions(self, endpoints):
@@ -269,7 +291,7 @@ class KalinkaPluginBluetooth(InputModulePlugin):
                 await self.pairing.close()
             await self._stop_capture()
         if self.context.config.enabled:
-            await self._update_name()
+            await self._update_identity()
             await self.pairing.admit_connected()
             await self.pairing.complete_bond()
         endpoints = backend.endpoints()
@@ -398,6 +420,7 @@ class KalinkaPluginBluetooth(InputModulePlugin):
             state=state,
             message=(self.error if enabled or self._cleanup_retry else None)
             or (pairing.notice if pairing else None)
+            or (pairing.type_notice if enabled and pairing else None)
             or (
                 "Name will update after Bluetooth setup finishes"
                 if self._name_pending
@@ -483,7 +506,7 @@ class KalinkaPluginBluetooth(InputModulePlugin):
                         await self.access.commit(address)
                 elif command.command == "open_pairing":
                     self._require_backend()
-                    await self._update_name()
+                    await self._update_identity()
                     if self._name_pending:
                         raise ReceiverError(
                             "adapter_busy", "Bluetooth setup is using the adapter"
@@ -754,7 +777,11 @@ class KalinkaPluginBluetooth(InputModulePlugin):
     async def get_state(self):
         if not self.context or not self.context.config.enabled:
             return ModuleState(state=ModuleHealthState.DISABLED)
-        error = self.error or (self.service.output_error if self.service else None)
+        error = (
+            self.error
+            or (self.service.output_error if self.service else None)
+            or (self.pairing.type_notice if self.pairing else None)
+        )
         return ModuleState(
             state=ModuleHealthState.WARNING if error else ModuleHealthState.READY,
             message=error

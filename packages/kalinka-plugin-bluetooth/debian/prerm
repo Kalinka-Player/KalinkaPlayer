@@ -3,6 +3,7 @@ set -e
 case "$1" in
   remove|deconfigure)
     if [ -d /run/systemd/system ]; then
+      systemctl stop kalinka-bluetooth-device-type.socket || true
       systemctl stop bluealsa.service || true
     fi
     if [ -x /opt/kalinka/venv/bin/pip ]; then
