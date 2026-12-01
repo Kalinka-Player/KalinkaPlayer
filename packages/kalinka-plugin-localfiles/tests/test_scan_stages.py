@@ -120,10 +120,11 @@ async def test_the_embedder_is_woken_once_the_files_are_organized(
 async def test_the_indexer_is_busy_from_the_first_file_read_to_the_last_cover(
     library, monkeypatch
 ):
+    """Not while it waits on storage to list the folders."""
     fi, _ = library
     fi._busy = busy = IndexerBusy()
     seen = []
-    for stage in ("_index_files", "_decide_covers"):
+    for stage in ("_audio_files_by_folder", "_index_files", "_decide_covers"):
         work = getattr(fi, stage)
 
         async def noted(*args, work=work, **kwargs):
@@ -134,7 +135,7 @@ async def test_the_indexer_is_busy_from_the_first_file_read_to_the_last_cover(
 
     await fi.run_scan()
 
-    assert seen == [True, True] and not busy.is_held()
+    assert seen == [False, True, True] and not busy.is_held()
 
 
 @pytest.mark.asyncio

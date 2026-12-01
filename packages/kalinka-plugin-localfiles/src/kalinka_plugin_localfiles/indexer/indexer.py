@@ -611,21 +611,20 @@ class FileIndexer:
 
         The whole check shares one database connection.
         """
-        with self._working():
-            async with shared_connection(self.config.db_path):
-                previous = await self.db_manager.get_scan_progress()
-                self._last_scan_at = (previous or {}).get("last_scan_at")
-                self._scan_total = self._scan_processed = self._scan_changed = 0
+        async with shared_connection(self.config.db_path):
+            previous = await self.db_manager.get_scan_progress()
+            self._last_scan_at = (previous or {}).get("last_scan_at")
+            self._scan_total = self._scan_processed = self._scan_changed = 0
+            self._organizing = [0, 0]
+            self._scan_active = self._batch_fills_paths = True
+            await self._publish_scan_progress(force=True)
+            try:
+                await self._run_scan()
+                self._last_scan_at = time.time()
+            finally:
+                self._scan_active = self._batch_fills_paths = False
                 self._organizing = [0, 0]
-                self._scan_active = self._batch_fills_paths = True
                 await self._publish_scan_progress(force=True)
-                try:
-                    await self._run_scan()
-                    self._last_scan_at = time.time()
-                finally:
-                    self._scan_active = self._batch_fills_paths = False
-                    self._organizing = [0, 0]
-                    await self._publish_scan_progress(force=True)
 
     def _working(self) -> ContextManager[None]:
         return self._busy.hold() if self._busy else contextlib.nullcontext()
@@ -680,6 +679,29 @@ class FileIndexer:
             if files_by_folder.get(folder) and identity:
                 await self.db_manager.set_root_signature(folder, identity)
 
+        # Probing and listing wait on storage; reading and organizing take the cores.
+        with self._working():
+            await self._read_and_organize(
+                available_folders, files_by_folder, listings, changed_items
+            )
+
+        if any(changed_items.values()):
+            logger.info(
+                f"Scan completed with changes: Artists={len(changed_items['artists'])}, "
+                f"Albums={len(changed_items['albums'])}, Tracks={len(changed_items['tracks'])}"
+            )
+        else:
+            logger.debug("Scan completed with no changes")
+
+        await trigger_enricher_update("enrich")
+
+    async def _read_and_organize(
+        self,
+        available_folders: List[str],
+        files_by_folder: Dict[str, List[DirEntry]],
+        listings: Dict[str, List[DirEntry]],
+        changed_items: Dict[str, Set[str]],
+    ) -> None:
         forgotten = await self.db_manager.forget_failures_of_older_readers(
             READERS_VERSION
         )
@@ -735,16 +757,6 @@ class FileIndexer:
         await self._decide_covers(available_folders, listings=listings)
         await self._sweep_artwork()
         await self._organized(1)
-
-        if any(changed_items.values()):
-            logger.info(
-                f"Scan completed with changes: Artists={len(changed_items['artists'])}, "
-                f"Albums={len(changed_items['albums'])}, Tracks={len(changed_items['tracks'])}"
-            )
-        else:
-            logger.debug("Scan completed with no changes")
-
-        await trigger_enricher_update("enrich")
 
     async def _group_albums(self) -> None:
         # Group tracks into albums. Folder-first clustering (when enabled)

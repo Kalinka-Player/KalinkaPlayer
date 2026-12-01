@@ -76,3 +76,35 @@ async def test_a_scan_starting_mid_backlog_pauses_it_between_batches(tmp_path):
             await until_audio_settles(db)
 
     assert await job_states(db, "clap_audio") == {n: ("done", 1) for n in "abc"}
+
+
+@pytest.mark.asyncio
+async def test_the_audio_model_idles_out_while_the_indexer_is_busy(tmp_path):
+    config, db = await seeded_library(tmp_path, ["a", "b"])
+    config.ai_search.audio_batch_size = 1
+    config.ai_search.audio_model_idle_timeout_seconds = 1
+    busy = IndexerBusy()
+    worker = fake_worker(config, db, busy)
+    clap = worker._new_clap()
+    embed = clap.get_audio_embedding
+    scan = contextlib.ExitStack()
+    started = []
+
+    def scan_starts_during_the_first(audio):
+        if not started:
+            started.append(scan.enter_context(busy.hold()))
+        return embed(audio)
+
+    clap.get_audio_embedding = scan_starts_during_the_first
+    with scan:
+        async with _running(worker):
+            for _ in range(100):
+                if started and not clap.is_audio_loaded:
+                    break
+                await asyncio.sleep(0.05)
+            assert started and not clap.is_audio_loaded
+
+            scan.close()
+            await until_audio_settles(db)
+
+    assert await job_states(db, "clap_audio") == {n: ("done", 1) for n in "ab"}

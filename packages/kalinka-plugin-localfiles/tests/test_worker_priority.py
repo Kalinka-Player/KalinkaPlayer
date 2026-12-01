@@ -85,3 +85,20 @@ def test_background_workers_lower_their_priority_before_starting_work(
 def test_the_library_leaves_a_core_free_for_playback(cores, workers, monkeypatch):
     monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(cores)))
     assert background_workers() == workers
+
+
+def test_a_refused_idle_policy_still_lowers_every_thread(monkeypatch):
+    from kalinka_plugin_localfiles import worker_utils
+
+    lowered = []
+    monkeypatch.setattr(os, "listdir", lambda _path: ["11", "12"])
+    monkeypatch.setattr(os, "getpriority", lambda _which, _who: 0)
+    monkeypatch.setattr(os, "setpriority", lambda _w, who, _p: lowered.append(who))
+
+    def refuse(*_args):
+        raise PermissionError("not here")
+
+    monkeypatch.setattr(os, "sched_setscheduler", refuse)
+    worker_utils.lower_priority()
+
+    assert lowered == [11, 12]

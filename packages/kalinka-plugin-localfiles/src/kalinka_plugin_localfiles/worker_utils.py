@@ -208,15 +208,30 @@ def lower_priority() -> None:
     below this priority stays there.
     """
     try:
-        for name in os.listdir("/proc/self/task"):
-            thread = int(name)
-            # A thread that ended since the listing has nothing to lower.
-            with contextlib.suppress(ProcessLookupError):
-                if os.getpriority(os.PRIO_PROCESS, thread) < BACKGROUND_NICE:
-                    os.setpriority(os.PRIO_PROCESS, thread, BACKGROUND_NICE)
-                os.sched_setscheduler(thread, os.SCHED_IDLE, os.sched_param(0))
+        threads = [int(name) for name in os.listdir("/proc/self/task")]
     except OSError as e:
         logger.warning("could not lower this worker's priority: %s", e)
+        return
+    refused: Optional[OSError] = None
+
+    def lower(thread: int) -> None:
+        if os.getpriority(os.PRIO_PROCESS, thread) < BACKGROUND_NICE:
+            os.setpriority(os.PRIO_PROCESS, thread, BACKGROUND_NICE)
+
+    def idle(thread: int) -> None:
+        os.sched_setscheduler(thread, os.SCHED_IDLE, os.sched_param(0))
+
+    for thread in threads:
+        # Each step on its own: a refused SCHED_IDLE still leaves the nice value.
+        for step in (lower, idle):
+            try:
+                step(thread)
+            except ProcessLookupError:
+                pass  # the thread ended since the listing
+            except OSError as e:
+                refused = e
+    if refused is not None:
+        logger.warning("could not lower this worker's priority: %s", refused)
 
 
 @functools.cache
