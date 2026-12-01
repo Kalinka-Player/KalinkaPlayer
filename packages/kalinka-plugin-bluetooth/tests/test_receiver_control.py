@@ -1,5 +1,7 @@
 import asyncio
+import fcntl
 import json
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -556,6 +558,36 @@ async def test_config_changed_says_which_saves_it_took_in(plugin):
     # Read when the backend connects: the server sets the plugin up again.
     assert await plugin.config_changed({"latency_ms"}) is None
     assert await plugin.config_changed({"enabled", "adapter"}) is None
+
+
+@pytest.mark.parametrize("open_window", [False, True])
+async def test_worker_inheriting_fd_cannot_keep_adapter_lease(
+    plugin, tmp_path, monkeypatch, open_window
+):
+    window = plugin.pairing
+    acquire = window._try_lease
+    inherited = []
+
+    def inherit_fd():
+        fd = acquire()
+        inherited.append(os.dup(fd))
+        return fd
+
+    monkeypatch.setattr(window, "_try_lease", inherit_fd)
+    try:
+        if open_window:
+            await window.start()
+        await window.rename("Living room")
+        with (tmp_path / "bluetooth-hci0.lock").open() as other:
+            if open_window:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                await window.close()
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert len(inherited) == 1
+    finally:
+        for fd in inherited:
+            os.close(fd)
 
 
 async def test_device_type_default_change_and_adapter_reset(plugin, monkeypatch):
