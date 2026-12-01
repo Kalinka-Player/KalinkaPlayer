@@ -661,9 +661,10 @@ run confirms the choice.
 ### FIR convolution backend
 
 `FirRoomCorrection` is a `DspProcessor` for stereo PCM at the impulse
-response's sample rate. It accepts up to 262,144 finite taps per channel and
-returns float64 PCM. Preparation builds the filter spectra off the playback
-thread. A restart clears the history and reuses the plans and storage.
+response's sample rate. It accepts up to 262,144 finite taps per channel,
+or 524,288 for WAVs above 192 kHz on the Pi 5, and returns float64 PCM.
+Preparation builds the filter spectra off the playback thread. A restart
+clears the history and reuses the plans and storage.
 
 The default overlap-save filter uses a 640-frame head. Responses up to 5,760
 active taps fit in the head bank. Up to 65,536 taps the tail hop is 5,120
