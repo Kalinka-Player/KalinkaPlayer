@@ -193,16 +193,19 @@ def background_workers() -> int:
 
 
 def lower_priority() -> None:
-    """Run this worker after everything at normal priority, the renderer
-    and the server streaming to it among them. What the worker answers,
-    such as the embedder's encoding of search queries, waits too, but only
-    while normal-priority work fills every core.
+    """Run this worker only on cores nothing at normal priority wants, the
+    renderer and the server streaming to it among them. Under
+    ``SCHED_IDLE`` a thread waking at normal priority takes the core at
+    once; a lower nice value alone still has it wait for the worker's turn
+    to end. What the worker answers, such as the embedder's encoding of
+    search queries, waits too, but only while normal-priority work fills
+    every core.
 
-    Linux keeps a priority per thread, so this lowers every thread the
-    worker has, including those its imports started (numpy's BLAS pool),
-    and a thread started later takes its creator's. A worker calls it
-    before starting its own threads. A thread already below this priority
-    stays there.
+    Linux keeps a policy and a priority per thread, so this lowers every
+    thread the worker has, including those its imports started (numpy's
+    BLAS pool); a thread or a process started later takes its creator's.
+    A worker calls it before starting its own threads. A thread already
+    below this priority stays there.
     """
     try:
         for name in os.listdir("/proc/self/task"):
@@ -211,6 +214,7 @@ def lower_priority() -> None:
             with contextlib.suppress(ProcessLookupError):
                 if os.getpriority(os.PRIO_PROCESS, thread) < BACKGROUND_NICE:
                     os.setpriority(os.PRIO_PROCESS, thread, BACKGROUND_NICE)
+                os.sched_setscheduler(thread, os.SCHED_IDLE, os.sched_param(0))
     except OSError as e:
         logger.warning("could not lower this worker's priority: %s", e)
 
