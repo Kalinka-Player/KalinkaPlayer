@@ -12,17 +12,20 @@ import asyncio
 import fcntl
 import json
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel
+from kalinka_plugin_sdk import paths
 from kalinka_plugin_sdk.receiver_control import ReceiverError
 
 from dbus_fast import Message
 
 from .backend import ADAPTER, AUDIO_UUIDS, BLUEZ, DEVICE, PROPERTIES, plain
+from .device_type import DEVICE_CLASS_MASK, SOCKET_NAME, DeviceType, set_device_type
 
 AGENT = "/org/kalinka/bluetooth_agent"
 
@@ -198,6 +201,8 @@ class PairingWindow:
         self._new_bonds: set[str] = set()
         self._existing_audio_devices: set[str] = set()
         self.notice: str | None = None
+        self.type_notice: str | None = None
+        self._type_retry: tuple[DeviceType, float] | None = None
 
     @property
     def adapter(self):
@@ -210,33 +215,78 @@ class PairingWindow:
     def admits(self, address):
         return self.active and self.remaining_seconds > 0 and address in self.candidates
 
-    async def rename(self, name):
-        """The supervisor temporarily owns the alias while provisioning."""
+    @asynccontextmanager
+    async def _adapter_lease(self):
+        """Borrow the open window's lease, or acquire it for one update."""
         async with self._guard:
-            fd = None
-            if self._lock_fd is None:
-                self.runtime.mkdir(parents=True, exist_ok=True)
-                fd = os.open(
-                    self.runtime / f"bluetooth-{self.backend.adapter}.lock",
-                    os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC,
-                    0o644,
-                )
+            if self._lock_fd is not None:
+                yield True
+                return
+            self.runtime.mkdir(parents=True, exist_ok=True)
+            fd = os.open(
+                self.runtime / f"bluetooth-{self.backend.adapter}.lock",
+                os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC,
+                0o644,
+            )
+            try:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    os.close(fd)
-                    return False
-            try:
-                await self.backend.set_property(
-                    BLUEZ, self.adapter, ADAPTER, "Alias", "s", name
-                )
-                self.backend.bluez.setdefault(self.adapter, {}).setdefault(ADAPTER, {})[
-                    "Alias"
-                ] = name
-                return True
+                    yield False
+                else:
+                    yield True
             finally:
-                if fd is not None:
-                    os.close(fd)
+                os.close(fd)
+
+    async def rename(self, name):
+        async with self._adapter_lease() as acquired:
+            if not acquired:
+                return False
+            await self.backend.set_property(
+                BLUEZ, self.adapter, ADAPTER, "Alias", "s", name
+            )
+            self.backend.bluez.setdefault(self.adapter, {}).setdefault(ADAPTER, {})[
+                "Alias"
+            ] = name
+            return True
+
+    async def update_device_type(self, device_type: DeviceType):
+        props = self.backend.bluez.get(self.adapter, {}).get(ADAPTER, {})
+        current = props.get("Class", 0)
+        if (
+            not props.get("Powered")
+            or current & DEVICE_CLASS_MASK == device_type.device_class
+        ):
+            self.type_notice = None
+            self._type_retry = None
+            return
+        if self._type_retry is not None:
+            failed_type, retry_at = self._type_retry
+            if failed_type == device_type and monotonic() < retry_at:
+                return
+        try:
+            async with self._adapter_lease() as acquired:
+                if not acquired:
+                    self.type_notice = (
+                        "Device type will update after Bluetooth setup finishes"
+                    )
+                    return
+                await set_device_type(
+                    Path(paths.prefix()) / "run" / SOCKET_NAME,
+                    self.backend.adapter,
+                    device_type,
+                )
+                props["Class"] = (
+                    current & ~DEVICE_CLASS_MASK
+                ) | device_type.device_class
+                self.type_notice = None
+                self._type_retry = None
+        except OSError as error:
+            reason = str(error) or "helper timed out"
+            self.type_notice = (
+                f"Could not set Bluetooth device type to {device_type}: {reason}"
+            )
+            self._type_retry = device_type, monotonic() + 10
 
     async def start(self, seconds=120):
         if not 0 < seconds <= 120:
@@ -471,46 +521,29 @@ class PairingWindow:
 
     async def forget_device(self, address, expected_identity):
         """Durably forget a bond while excluding concurrent BLE provisioning."""
-        async with self._guard:
-            fd = None
-            if self._lock_fd is None:
-                self.runtime.mkdir(parents=True, exist_ok=True)
-                fd = os.open(
-                    self.runtime / f"bluetooth-{self.backend.adapter}.lock",
-                    os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC,
-                    0o644,
+        async with self._adapter_lease() as acquired:
+            if not acquired:
+                raise ReceiverError(
+                    "adapter_busy",
+                    "Bluetooth setup is using the adapter; try again when setup finishes",
                 )
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    os.close(fd)
-                    raise ReceiverError(
-                        "adapter_busy",
-                        "Bluetooth setup is using the adapter; try again when setup finishes",
-                    ) from None
-            try:
-                if address in self.candidates:
-                    raise ReceiverError(
-                        "pairing_busy",
-                        "Wait for this device to finish pairing, or stop pairing first",
-                    )
-                await self.backend.refresh()
-                if self.backend.device_identity(address) != expected_identity:
-                    raise ReceiverError(
-                        "stale_target", "The phone's pairing has changed"
-                    )
-                peer = self.backend.devices().get(address)
-                alias = peer[1].get("Alias", address) if peer else address
-                await self.access.forget_bond(address, alias)
-                if peer:
-                    await self.backend.remove_device(
-                        peer[0], address=address, expected_identity=expected_identity
-                    )
-                await self.access.cleaned(address)
-                self.backend.changed.set()
-            finally:
-                if fd is not None:
-                    os.close(fd)
+            if address in self.candidates:
+                raise ReceiverError(
+                    "pairing_busy",
+                    "Wait for this device to finish pairing, or stop pairing first",
+                )
+            await self.backend.refresh()
+            if self.backend.device_identity(address) != expected_identity:
+                raise ReceiverError("stale_target", "The phone's pairing has changed")
+            peer = self.backend.devices().get(address)
+            alias = peer[1].get("Alias", address) if peer else address
+            await self.access.forget_bond(address, alias)
+            if peer:
+                await self.backend.remove_device(
+                    peer[0], address=address, expected_identity=expected_identity
+                )
+            await self.access.cleaned(address)
+            self.backend.changed.set()
 
     async def _restore(self):
         self.active = False

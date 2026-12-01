@@ -12,6 +12,7 @@ from kalinka_plugin_sdk import ModuleHealthState, paths
 from kalinka_plugin_sdk.live_audio import LivePolicy
 from kalinka_server.config_model import KalinkaConfig
 from kalinka_server.config_route import register_config_routes
+from kalinka_server.config_schema_processor import build_presentation
 
 PREFIX = "input_modules.bluetooth."
 
@@ -46,6 +47,23 @@ def client(tmp_path, monkeypatch):
 
 def payload(changes):
     return {"changes": {PREFIX + key: value for key, value in changes.items()}}
+
+
+def test_bluetooth_device_type_is_a_simple_selector_on_upgrade():
+    previous = BluetoothConfig.model_validate({"enabled": True, "device_name": "RPi5"})
+    assert previous.device_type == "Loudspeakers"
+    schema = build_presentation(
+        base_config=KalinkaConfig(), input_modules={"bluetooth": previous}, devices={}
+    )
+    module = next(
+        m for page in schema.pages for m in page.modules if m.id == "bluetooth"
+    )
+    field = next(
+        field for field in module.fields if field.path == PREFIX + "device_type"
+    )
+    assert field.importance == "simple"
+    assert field.enum_values == ["Loudspeakers", "Headphones"]
+    assert field.default == "Loudspeakers"
 
 
 @pytest.mark.parametrize(
@@ -87,6 +105,8 @@ def test_invalid_latency_policy_is_refused_before_any_changes_are_saved(
         {"max_backlog_ms": 501, "latency_ms": 500},
         {"latency_ms": 20, "max_backlog_ms": 21},
         {"device_name": "New name"},
+        {"device_type": "Headphones"},
+        {"device_type": "Headphones", "device_name": "Den"},
     ],
 )
 def test_valid_settings_save_together_even_if_one_field_alone_would_be_invalid(

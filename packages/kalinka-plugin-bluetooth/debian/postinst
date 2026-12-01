@@ -14,6 +14,7 @@ if [ "$1" = configure ]; then
             || systemctl try-restart bluetooth.service || true
         systemctl stop bluealsa-aplay.service || true
         if systemctl is-active --quiet kalinka.service; then
+            systemctl start kalinka-bluetooth-device-type.socket
             systemctl restart bluealsa.service || true
         else
             systemctl stop bluealsa.service || true

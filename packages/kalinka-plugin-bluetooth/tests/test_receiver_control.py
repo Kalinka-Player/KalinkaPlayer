@@ -15,6 +15,7 @@ from kalinka_plugin_bluetooth.backend import (
     BlueAlsaBackend,
 )
 from kalinka_plugin_bluetooth.pairing import AGENT, AudioAccess, PairingWindow
+from kalinka_plugin_bluetooth.device_type import DeviceType
 from kalinka_plugin_sdk.receiver_control import (
     ClosePairing,
     DisconnectAudio,
@@ -40,6 +41,7 @@ class Backend(BlueAlsaBackend):
             "/org/bluez/hci0": {
                 ADAPTER: {
                     "Alias": "Kitchen",
+                    "Class": 0x440414,
                     "Powered": True,
                     "Pairable": False,
                     "Discoverable": False,
@@ -554,6 +556,85 @@ async def test_config_changed_says_which_saves_it_took_in(plugin):
     # Read when the backend connects: the server sets the plugin up again.
     assert await plugin.config_changed({"latency_ms"}) is None
     assert await plugin.config_changed({"enabled", "adapter"}) is None
+
+
+async def test_device_type_default_change_and_adapter_reset(plugin, monkeypatch):
+    apply = AsyncMock()
+    monkeypatch.setattr("kalinka_plugin_bluetooth.pairing.set_device_type", apply)
+    props = plugin.backend.bluez.pop("/org/bluez/hci0")[ADAPTER]
+    plugin.context.config.adapter = plugin.backend.adapter = "hci1"
+    plugin.backend.bluez["/org/bluez/hci1"] = {ADAPTER: props}
+    props["Class"] = 0x440000
+    await plugin._reconcile(plugin.backend)
+    assert apply.await_args.args[1:] == ("hci1", DeviceType.LOUDSPEAKERS)
+    assert props["Class"] == 0x440414
+    props["Class"] |= 0x200000  # A service registered, device type is still correct.
+    await plugin._reconcile(plugin.backend)
+    assert apply.await_count == 1
+
+    opened = await plugin.execute(OpenPairing(command="open_pairing"))
+    plugin.context.config.device_type = DeviceType.HEADPHONES
+    plugin.backend.changed.clear()
+    async with plugin._lock:
+        assert await asyncio.wait_for(plugin.config_changed({"device_type"}), 1) is True
+    assert plugin.backend.changed.is_set()
+    await plugin._reconcile(plugin.backend)
+    assert props["Class"] == 0x640418
+    assert (await plugin.snapshot()).pairing.window_id == opened.pairing.window_id
+    assert not any(call[1] == "DisconnectProfile" for call in plugin.backend.calls)
+    props["Class"] = 0x440000  # Controller was reset.
+    await plugin._reconcile(plugin.backend)
+    assert props["Class"] == 0x440418
+    assert apply.await_count == 3
+
+
+async def test_device_type_defers_during_setup_and_reports_helper_failure(
+    plugin, tmp_path, monkeypatch
+):
+    now = 100.0
+    monkeypatch.setattr("kalinka_plugin_bluetooth.pairing.monotonic", lambda: now)
+    apply = AsyncMock(side_effect=OSError("helper unavailable"))
+    monkeypatch.setattr("kalinka_plugin_bluetooth.pairing.set_device_type", apply)
+    await plugin.access.allow(ADDRESS, "Phone")
+    plugin.backend.transport()
+    plugin.backend.bluealsa["/pcm"][PCM]["Running"] = True
+    props = plugin.backend.bluez["/org/bluez/hci0"][ADAPTER]
+    props["Class"] = 0x440000
+    competing = PairingWindow(plugin.backend, plugin.access, tmp_path)
+    await competing.start()
+    try:
+        await plugin._reconcile(plugin.backend)
+        status = await plugin.snapshot()
+        assert "after Bluetooth setup" in status.message
+        [playing] = status.sessions
+        assert playing.playing
+        apply.assert_not_awaited()
+    finally:
+        await competing.close()
+    await plugin._reconcile(plugin.backend)
+    assert "helper unavailable" in (await plugin.snapshot()).message
+    assert "helper unavailable" in (await plugin.get_state()).message
+    assert (await plugin.execute(OpenPairing(command="open_pairing"))).pairing
+    assert apply.await_count == 1
+    apply.side_effect = None
+    now += 11
+    await plugin._reconcile(plugin.backend)
+    assert props["Class"] == 0x440414
+    assert plugin.pairing.type_notice is None
+    assert (await plugin.snapshot()).sessions == [playing]
+
+
+async def test_disabled_receiver_leaves_device_type_until_enabled(plugin, monkeypatch):
+    apply = AsyncMock()
+    monkeypatch.setattr("kalinka_plugin_bluetooth.pairing.set_device_type", apply)
+    props = plugin.backend.bluez["/org/bluez/hci0"][ADAPTER]
+    props["Class"] = 0x440000
+    plugin.context.config.enabled = False
+    await plugin.config_changed({"enabled"})
+    apply.assert_not_awaited()
+    plugin.context.config.enabled = True
+    await plugin.config_changed({"enabled"})
+    assert props["Class"] == 0x440414
 
 
 async def test_failed_revoke_remains_denied_and_reconciles_cleanup(plugin):

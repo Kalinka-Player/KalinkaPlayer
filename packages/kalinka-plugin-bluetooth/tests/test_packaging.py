@@ -41,5 +41,16 @@ def test_bluetoothd_exposes_the_cover_art_properties():
     assert starts == ["", "/usr/libexec/bluetooth/bluetoothd --experimental"]
 
 
+def test_device_type_helper_runs_on_demand_for_the_server():
+    unit = settings(PACKAGING / "kalinka-dropin.conf", "Unit")
+    assert ("Wants", "kalinka-bluetooth-device-type.socket") in unit
+    socket = settings(PACKAGING / "kalinka-bluetooth-device-type.socket", "Socket")
+    assert ("SocketGroup", "kalusr") in socket
+    assert ("SocketMode", "0660") in socket
+    helper = settings(PACKAGING / "kalinka-bluetooth-device-type@.service", "Service")
+    assert ("CapabilityBoundingSet", "CAP_NET_ADMIN") in helper
+
+
 def test_plugin_ships_no_unit_of_its_own_for_org_bluealsa():
-    assert not list(PACKAGING.glob("*.service"))
+    for unit in PACKAGING.glob("*.service"):
+        assert "bluealsa" not in unit.read_text().lower()
