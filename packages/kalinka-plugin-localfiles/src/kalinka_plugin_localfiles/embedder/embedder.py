@@ -621,14 +621,19 @@ class EmbeddingWorker:
 
     async def _indexer_idle(self, shutdown_event: asyncio.Event) -> bool:
         """Wait while the indexer reads or organizes files, so the library
-        is usable sooner. False once shutting down."""
+        is usable sooner; the audio model idles out meanwhile as it would
+        between cycles. False once shutting down."""
         if self._indexer_busy is not None and self._indexer_busy.is_held():
             logger.debug("Waiting for the indexer to finish before embedding")
+            loop = asyncio.get_running_loop()
+            idle_timeout = self.config.ai_search.audio_model_idle_timeout_seconds
             while self._indexer_busy.is_held() and not shutdown_event.is_set():
                 try:
                     await asyncio.wait_for(shutdown_event.wait(), _INDEXER_CHECK_S)
                 except asyncio.TimeoutError:
-                    pass
+                    await loop.run_in_executor(
+                        None, self._maybe_unload_audio, idle_timeout
+                    )
         return not shutdown_event.is_set()
 
     async def run(
