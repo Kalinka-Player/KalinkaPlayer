@@ -29,6 +29,12 @@ struct SettingsRefusal : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+std::runtime_error noFormatCarries(AudioSampleFormat format) {
+  return std::runtime_error(
+      std::string("Output device takes no format that carries ") +
+      sampleFormatToString(format));
+}
+
 inline int throw_on_error_impl(int err, const std::string &message) {
   if (err < 0) {
     throw std::runtime_error(message + ": " + snd_strerror(err));
@@ -943,6 +949,10 @@ void AlsaAudioEmitter::setupAudioFormat(
 
   spdlog::debug("Setting up audio format: {}", streamAudioFormat.toString());
 
+  // alsa-lib aborts the whole process on a format it has no number for.
+  if (alsaFormat(streamAudioFormat.sampleFormat) == SND_PCM_FORMAT_UNKNOWN)
+    throw noFormatCarries(streamAudioFormat.sampleFormat);
+
   if (pcm.handle != nullptr && streamAudioFormat == currentStreamAudioFormat &&
       live == currentLivePolicy) {
     spdlog::debug("Audio format is already set up - ignoring");
@@ -1082,9 +1092,7 @@ void AlsaAudioEmitter::setSampleFormat(AudioSampleFormat requestedFormat,
     }
     return;
   }
-  throw std::runtime_error(
-      std::string("Output device takes no format that carries ") +
-      sampleFormatToString(requestedFormat));
+  throw noFormatCarries(requestedFormat);
 }
 
 void AlsaAudioEmitter::initHwParams(unsigned int &rate,
