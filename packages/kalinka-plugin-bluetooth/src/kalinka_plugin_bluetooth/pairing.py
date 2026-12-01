@@ -215,6 +215,28 @@ class PairingWindow:
     def admits(self, address):
         return self.active and self.remaining_seconds > 0 and address in self.candidates
 
+    def _try_lease(self) -> int | None:
+        self.runtime.mkdir(parents=True, exist_ok=True)
+        path = self.runtime / f"bluetooth-{self.backend.adapter}.lock"
+        fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return None
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+    @staticmethod
+    def _release_lease(fd: int):
+        # Forked library workers can still hold a copy of this open file description.
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
     @asynccontextmanager
     async def _adapter_lease(self):
         """Borrow the open window's lease, or acquire it for one update."""
@@ -222,21 +244,12 @@ class PairingWindow:
             if self._lock_fd is not None:
                 yield True
                 return
-            self.runtime.mkdir(parents=True, exist_ok=True)
-            fd = os.open(
-                self.runtime / f"bluetooth-{self.backend.adapter}.lock",
-                os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC,
-                0o644,
-            )
+            fd = self._try_lease()
             try:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    yield False
-                else:
-                    yield True
+                yield fd is not None
             finally:
-                os.close(fd)
+                if fd is not None:
+                    self._release_lease(fd)
 
     async def rename(self, name):
         async with self._adapter_lease() as acquired:
@@ -294,19 +307,11 @@ class PairingWindow:
         async with self._guard:
             if self.active:
                 return
-            self.runtime.mkdir(parents=True, exist_ok=True)
-            path = self.runtime / f"bluetooth-{self.backend.adapter}.lock"
-            fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC, 0o644)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                os.close(fd)
+            fd = self._try_lease()
+            if fd is None:
                 raise RuntimeError(
                     "Bluetooth setup is using this adapter; try pairing after setup finishes"
-                ) from None
-            except BaseException:
-                os.close(fd)
-                raise
+                )
             self._lock_fd = fd
             try:
                 self._new_bonds.clear()
@@ -579,8 +584,8 @@ class PairingWindow:
             self._registered = False
             self._old.clear()
             if self._lock_fd is not None:
-                os.close(self._lock_fd)
-                self._lock_fd = None
+                fd, self._lock_fd = self._lock_fd, None
+                self._release_lease(fd)
 
     async def complete(self, endpoint):
         """Only a paired A2DP PCM endpoint commits a provisional grant."""
