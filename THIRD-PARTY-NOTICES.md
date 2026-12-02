@@ -33,7 +33,7 @@ The native renderer builds the partitioned FIR filter with PFFFT v1.3.0. The ren
 
 ## Linked by the renderer (C++)
 
-These are system libraries resolved at build time; the Debian, RPM and Flatpak packages depend on the distribution's own builds rather than shipping copies.
+These are system libraries resolved at build time; the Debian and RPM packages depend on the distribution's own builds rather than shipping copies. The Flatpak takes FLAC, Vorbis, libxml2, ALSA, libcurl, OpenSSL and Highway from its Freedesktop runtime and ships its own builds of the rest, with their licences under `/app/share/licenses/`.
 
 | Component | License |
 |---|---|
@@ -45,7 +45,11 @@ These are system libraries resolved at build time; the Debian, RPM and Flatpak p
 | [OpenSSL 3 libcrypto](https://openssl-library.org/) (profile SHA-256) | Apache-2.0 |
 | [Protocol Buffers](https://protobuf.dev/) | BSD-3-Clause |
 | [Boost](https://www.boost.org/) | BSL-1.0 |
-| [spdlog](https://github.com/gabime/spdlog) | MIT |
+| [spdlog](https://github.com/gabime/spdlog), with its bundled [fmt](https://github.com/fmtlib/fmt) | MIT |
+| [curlpp](https://github.com/jpbarrette/curlpp) | MIT |
+| [soxr](https://sourceforge.net/projects/soxr/) | LGPL-2.1-or-later |
+| [Highway](https://github.com/google/highway) | Apache-2.0 |
+| [Vorbis / libvorbisfile](https://xiph.org/vorbis/) | BSD-3-Clause |
 | [GoogleTest](https://github.com/google/googletest) (tests only) | BSD-3-Clause |
 
 ## Python dependencies

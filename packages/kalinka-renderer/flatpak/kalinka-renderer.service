@@ -15,8 +15,8 @@ After=network-online.target sound.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/flatpak run io.github.madenvel.KalinkaRenderer
-ExecStop=/usr/bin/flatpak kill io.github.madenvel.KalinkaRenderer
+ExecStart=/usr/bin/flatpak run io.github.Kalinka_Player.KalinkaRenderer
+ExecStop=/usr/bin/flatpak kill io.github.Kalinka_Player.KalinkaRenderer
 Restart=on-failure
 RestartSec=5
 

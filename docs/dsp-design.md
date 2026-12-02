@@ -26,10 +26,7 @@ is not a constraint: its Highway 1.0.7 is older than the DSD converter needs,
 so with Phase 1 the Ubuntu debs moved to 26.04.1 LTS, and the renderer's CI
 tests run on Debian 13.
 
-The release workflow also has a flatpak job, on freedesktop 24.08, but no
-flatpak has shipped. Its manifest matches `.gitignore`'s `*.yml` and was
-never committed, so the job fails on every release, and `continue-on-error`
-hides that.
+The release workflow's flatpak job builds on the Freedesktop 26.08 runtime, whose Highway is 1.4, and covers distros the debs miss, Ubuntu 24.04 included. Its manifest builds Boost, protobuf, spdlog, curlpp, FAAD2 and soxr itself.
 
 ## 1. How the graph behaves today
 
@@ -636,7 +633,7 @@ renderer's CMake builds its own static library from PFFFT's C sources
 rather than PFFFT's build, which carries tests, benchmarks and extra libraries.
 The deb and RPM builds run with network access, as they do today.
 `FETCHCONTENT_SOURCE_DIR_PFFFT` points an offline build at an unpacked copy,
-and a flatpak manifest would list the archive as a source.
+and the flatpak manifest lists the archive as a source.
 `THIRD-PARTY-NOTICES.md` and the packages' documentation still carry its
 notice, as its licence asks. The FIR backend builds the double-precision
 implementation and the common allocator. Its spectra stay in PFFFT's unordered layout. The first spectral
