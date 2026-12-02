@@ -82,10 +82,58 @@ async def test_purge_clears_tables_but_snapshots_audio_embeddings(tmp_path):
                 conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
             ), table
         rows = conn.execute(
-            "SELECT track_id, embedding_clap_audio, embedding_version, "
-            "mood_valence FROM embedding_snapshot"
+            "SELECT track_id, embedding_clap_audio, embedding_version "
+            "FROM embedding_snapshot"
         ).fetchall()
-    assert rows == [("t1", b"\x01\x02", 4, 0.5)]
+    assert rows == [("t1", b"\x01\x02", 4)]
+
+
+@pytest.mark.asyncio
+async def test_purge_keeps_embeddings_set_aside_for_files_still_away(tmp_path):
+    db = _db(tmp_path)
+    await _seed(str(db.db_path))
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute(
+            "INSERT INTO embedding_snapshot (track_id, embedding_clap_audio, "
+            "embedding_version, removed_at) VALUES ('away', X'0304', 4, 1)"
+        )
+
+    db.purge_all()
+
+    with sqlite3.connect(db.db_path) as conn:
+        ids = conn.execute(
+            "SELECT track_id FROM embedding_snapshot ORDER BY track_id"
+        ).fetchall()
+    assert ids == [("away",), ("t1",)]
+
+
+@pytest.mark.asyncio
+async def test_purge_carries_over_an_older_versions_snapshot(tmp_path):
+    """Armed before an upgrade, the purge runs ahead of init_db and meets
+    the keyless table an earlier rebuild left; its verifiable rows stay."""
+    db = _db(tmp_path)
+    await _seed(str(db.db_path))
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute("DROP TABLE embedding_snapshot")
+        conn.execute(
+            "CREATE TABLE embedding_snapshot AS SELECT id AS track_id, "
+            "embedding_clap_audio, embedding_version, embedded_at, "
+            "mood_valence, mood_arousal, file_size, modified_time "
+            "FROM tracks WHERE 0"
+        )
+        conn.execute(
+            "INSERT INTO embedding_snapshot VALUES "
+            "('away', X'0506', 4, NULL, NULL, NULL, 10, 20)"
+        )
+
+    db.purge_all()
+
+    with sqlite3.connect(db.db_path) as conn:
+        rows = conn.execute(
+            "SELECT track_id, file_size, removed_at IS NOT NULL "
+            "FROM embedding_snapshot ORDER BY track_id"
+        ).fetchall()
+    assert rows == [("away", 10, 1), ("t1", None, 1)]
 
 
 @pytest.mark.asyncio

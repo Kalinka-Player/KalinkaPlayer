@@ -10,6 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .config_model import LocalFilesConfig
+from .db_schema import STASH_AUDIO_EMBEDDINGS, ensure_embedding_snapshot
 from .kept_connections import KeptConnections
 from .play_history import PlayRecord
 from .utils.name_utils import fold_diacritics
@@ -430,18 +431,8 @@ class LocalFilesInputModuleDb:
             conn = self._get_connection()
             try:
                 self._drop_vec_tables(conn)
-                conn.execute("DROP TABLE IF EXISTS embedding_snapshot")
-                conn.execute(
-                    """
-                    CREATE TABLE embedding_snapshot AS
-                    SELECT id AS track_id, embedding_clap_audio,
-                           embedding_version, embedded_at,
-                           mood_valence, mood_arousal,
-                           file_size, modified_time
-                    FROM tracks
-                    WHERE embedding_clap_audio IS NOT NULL
-                    """
-                )
+                ensure_embedding_snapshot(conn)
+                conn.execute(STASH_AUDIO_EMBEDDINGS)
                 tables = conn.execute(
                     """
                     SELECT name FROM sqlite_master
