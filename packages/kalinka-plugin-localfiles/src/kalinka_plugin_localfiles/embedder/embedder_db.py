@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__.split(".")[-1])
 CLAP_STAGES = ("clap_audio", "clap_text")
 CLAP_STAGES_SQL = "('clap_audio', 'clap_text')"
 
+# How long a removed file's audio embedding waits for the file to come back.
+SNAPSHOT_KEPT_S = 30 * 24 * 3600
+
 # Vec table registry: entity_type → (table_name, pk_column)
 _VEC_TABLES = {
     "tracks": ("vec_tracks_clap", "track_id"),
@@ -144,39 +147,44 @@ class AsyncEmbedderDb(LibraryDb):
         return requeued
 
     async def restore_snapshot(self, model_version: int) -> int:
-        """Re-attach snapshotted CLAP audio embeddings to re-indexed tracks.
+        """Re-attach set-aside CLAP audio embeddings to tracks that came back.
 
-        A library rebuild (``LocalFilesInputModuleDb.purge_all``) stashes
-        finished audio blobs in ``embedding_snapshot``. Track IDs are stable
-        path hashes, so once the indexer recreates a track its blob (and the
-        mood projection) is copied back and a done clap_audio job is recorded
-        instead of re-running the audio model. A path is not proof of content,
-        so size and mtime must match too: a file swapped for another at the
-        same path re-embeds rather than inheriting the old audio. Only blobs
-        of the current ``model_version`` qualify — after a model bump nothing
-        is restored and normal scheduling recomputes. Rows are deleted once
-        their track is back, restored or not, and the table is dropped once
-        empty, making the call a cheap no-op on every later cycle. Rows for
-        files that never reappear are inert and vanish with the next rebuild.
+        A track leaving the library (``AsyncIndexerDb.delete_track``) and a
+        library rebuild (``LocalFilesInputModuleDb.purge_all``) set finished
+        audio blobs aside in ``embedding_snapshot``. Track IDs are stable path
+        hashes, so once the indexer recreates a track its blob is copied back
+        and its clap_audio job recorded done, overriding one queued before
+        this pass saw the track, instead of re-running the audio model. Mood
+        is left for the backfill to project again from the blob, so a mood
+        head updated while the file was away cannot leave stale values. A
+        path is not proof of content, so size and mtime must match too: a
+        file swapped for another at the same path re-embeds rather than
+        inheriting the old audio. Only blobs of the current ``model_version``
+        qualify — after a model bump nothing is restored and normal
+        scheduling recomputes. Rows are deleted once their track is back,
+        restored or not, and after ``SNAPSHOT_KEPT_S`` for a file that stays
+        away. Until one of those happens the call only reads, so a quiet
+        cycle takes no write lock.
 
         Only the blob columns and job rows are restored here; the KNN index
         rows are rebuilt by :meth:`backfill_missing_vec_rows`, which the
         caller runs after any restore.
         """
-        restored = 0
+        expired_before = int(time.time()) - SNAPSHOT_KEPT_S
         async with self._open() as conn:
             cursor = await conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'embedding_snapshot'"
+                """
+                SELECT EXISTS(
+                           SELECT 1 FROM embedding_snapshot s
+                           JOIN tracks t ON t.id = s.track_id
+                       )
+                    OR EXISTS(
+                           SELECT 1 FROM embedding_snapshot WHERE removed_at < ?
+                       )
+                """,
+                (expired_before,),
             )
-            if not await cursor.fetchone():
-                return 0
-            cursor = await conn.execute("PRAGMA table_info(embedding_snapshot)")
-            columns = {row[1] for row in await cursor.fetchall()}
-            if not {"file_size", "modified_time"} <= columns:
-                # Left by a version that did not record file identity: the
-                # blobs cannot be tied to a file any more, so recompute.
-                await conn.execute("DROP TABLE embedding_snapshot")
-                await conn.commit()
+            if not (await cursor.fetchone())[0]:
                 return 0
             cursor = await conn.execute(
                 """
@@ -184,8 +192,8 @@ class AsyncEmbedderDb(LibraryDb):
                 SET embedding_clap_audio = s.embedding_clap_audio,
                     embedding_version = s.embedding_version,
                     embedded_at = s.embedded_at,
-                    mood_valence = s.mood_valence,
-                    mood_arousal = s.mood_arousal
+                    mood_valence = NULL,
+                    mood_arousal = NULL
                 FROM embedding_snapshot s
                 WHERE tracks.id = s.track_id
                   AND s.embedding_version = ?
@@ -199,35 +207,67 @@ class AsyncEmbedderDb(LibraryDb):
             if restored:
                 await conn.execute(
                     """
-                    INSERT OR IGNORE INTO embedding_jobs
+                    INSERT INTO embedding_jobs
                         (entity_type, entity_id, stage, status, model_version)
                     SELECT 'track', t.id, 'clap_audio', 'done', s.embedding_version
                     FROM tracks t
                     JOIN embedding_snapshot s ON s.track_id = t.id
                     WHERE s.embedding_version = ?
-                      AND t.embedding_clap_audio IS NOT NULL
+                      AND t.embedding_clap_audio = s.embedding_clap_audio
+                    ON CONFLICT (entity_type, entity_id, stage, model_version)
+                    DO UPDATE SET status = 'done', attempts = 0, error = NULL,
+                                  updated_at = CURRENT_TIMESTAMP
                     """,
                     (model_version,),
                 )
             await conn.execute(
                 """
                 DELETE FROM embedding_snapshot
-                WHERE track_id IN (SELECT id FROM tracks)
-                """
+                WHERE track_id IN (SELECT id FROM tracks) OR removed_at < ?
+                """,
+                (expired_before,),
             )
-            cursor = await conn.execute(
-                "SELECT EXISTS(SELECT 1 FROM embedding_snapshot)"
-            )
-            leftover = (await cursor.fetchone())[0]
-            if not leftover:
-                await conn.execute("DROP TABLE embedding_snapshot")
             await conn.commit()
         if restored:
             logger.info(
-                "Restored %d CLAP audio embedding(s) from the rebuild snapshot",
-                restored,
+                "Restored %d CLAP audio embedding(s) of returning tracks", restored
             )
         return restored
+
+    async def forget_lost_embedding_jobs(self, model_version: int) -> int:
+        """Forget done jobs of tracks that no longer hold the embedding, so
+        scheduling queues the work again.
+
+        Up to 5.22 a track that left the library kept its done jobs while its
+        embeddings went with the row, so once the file came back nothing
+        embedded it again and search could not find it.
+        """
+        async with self._open() as conn:
+            cursor = await conn.execute(
+                """
+                DELETE FROM embedding_jobs
+                WHERE entity_type = 'track'
+                  AND status = 'done'
+                  AND model_version = ?
+                  AND (
+                      (stage = 'clap_audio' AND entity_id IN (
+                          SELECT id FROM tracks WHERE embedding_clap_audio IS NULL
+                      ))
+                      OR (stage = 'clap_text' AND entity_id IN (
+                          SELECT id FROM tracks WHERE embedding_clap_text IS NULL
+                      ))
+                  )
+                """,
+                (model_version,),
+            )
+            forgotten = cursor.rowcount
+            await conn.commit()
+        if forgotten:
+            logger.info(
+                "Forgot %d done embedding job(s) whose track lost its embedding",
+                forgotten,
+            )
+        return forgotten
 
     async def backfill_missing_vec_rows(self) -> int:
         """Reinsert vec_tracks_clap rows for tracks that have an audio blob

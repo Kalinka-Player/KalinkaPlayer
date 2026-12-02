@@ -19,6 +19,7 @@ from typing import (
 from ..album_stats_db import AlbumStatsDb
 from .tag_ids import TagIds
 from ..config_model import LocalFilesConfig
+from ..db_schema import STASH_TRACK_AUDIO_EMBEDDING
 from ..resolution.provenance_db import ProvenanceDb
 from ..resolution.resolver import OBSERVED
 from ..worker_utils import retry_db_locked
@@ -433,9 +434,20 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
             return [dict(row) for row in rows]
 
     async def delete_track(self, track_id: str) -> bool:
-        """Delete a track by ID. Returns True if successful."""
+        """Delete a track by ID. Returns True if successful.
+
+        Its finished audio embedding is set aside for the file's return (see
+        ``AsyncEmbedderDb.restore_snapshot``) and its embedding jobs go with
+        the row, so a file that comes back is embedded again only when it
+        changed or never was.
+        """
         async with self._open() as conn:
             cursor = await conn.cursor()
+            await cursor.execute(STASH_TRACK_AUDIO_EMBEDDING, (track_id,))
+            await cursor.execute(
+                "DELETE FROM embedding_jobs WHERE entity_type = 'track' AND entity_id = ?",
+                (track_id,),
+            )
             await cursor.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
             deleted = cursor.rowcount > 0
             await conn.commit()

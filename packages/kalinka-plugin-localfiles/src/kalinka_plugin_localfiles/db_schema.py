@@ -10,10 +10,13 @@ Called once from module_setup.py in the main server process.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
+import sqlite3
 import time
+from contextlib import closing
 
 import aiosqlite
 
@@ -36,6 +39,34 @@ _VEC_TEXT_TABLES = [
     ("vec_albums_clap_text", "album_id"),
     ("vec_artists_clap_text", "artist_id"),
 ]
+
+# Audio embeddings of tracks gone from the library, kept for the file's return.
+EMBEDDING_SNAPSHOT_DDL = """
+    CREATE TABLE IF NOT EXISTS embedding_snapshot (
+        track_id             TEXT PRIMARY KEY,
+        embedding_clap_audio BLOB NOT NULL,
+        embedding_version    INTEGER,
+        embedded_at          TIMESTAMP,
+        file_size            BIGINT,
+        modified_time        INTEGER,
+        removed_at           INTEGER NOT NULL
+    )
+"""
+
+_SNAPSHOT_COLUMNS = (
+    "track_id, embedding_clap_audio, embedding_version, embedded_at, "
+    "file_size, modified_time"
+)
+
+STASH_AUDIO_EMBEDDINGS = f"""
+    INSERT OR REPLACE INTO embedding_snapshot ({_SNAPSHOT_COLUMNS}, removed_at)
+    SELECT id, embedding_clap_audio, embedding_version, embedded_at,
+           file_size, modified_time, CAST(strftime('%s', 'now') AS INTEGER)
+    FROM tracks
+    WHERE embedding_clap_audio IS NOT NULL
+"""
+
+STASH_TRACK_AUDIO_EMBEDDING = STASH_AUDIO_EMBEDDINGS + " AND id = ?"
 
 
 async def init_db(db_path: str) -> None:
@@ -740,6 +771,8 @@ async def init_db(db_path: str) -> None:
 
         await conn.commit()
 
+    await asyncio.to_thread(_init_embedding_snapshot, db_path)
+
     # ---------------------------------------------------------------
     # sqlite-vec virtual tables (optional — loaded as extension)
     # ---------------------------------------------------------------
@@ -747,6 +780,43 @@ async def init_db(db_path: str) -> None:
     await _init_vec_tables(db_path)
 
     logger.info("Database schema initialized: %s", db_path)
+
+
+def ensure_embedding_snapshot(conn: sqlite3.Connection) -> None:
+    """Create ``embedding_snapshot``, carrying over the keyless table an
+    earlier version's rebuild left: rows that record the file's size and
+    mtime stay restorable, rows that do not are dropped as unverifiable.
+
+    Every step is safe to repeat, so a run cut short is finished by the next.
+    The caller commits.
+    """
+    current = _columns(conn, "embedding_snapshot")
+    if current and "removed_at" not in current:
+        conn.execute("ALTER TABLE embedding_snapshot RENAME TO embedding_snapshot_legacy")
+    conn.execute(EMBEDDING_SNAPSHOT_DDL)
+    legacy = _columns(conn, "embedding_snapshot_legacy")
+    if not legacy:
+        return
+    if {"file_size", "modified_time"} <= legacy:
+        conn.execute(
+            f"""
+            INSERT OR REPLACE INTO embedding_snapshot ({_SNAPSHOT_COLUMNS}, removed_at)
+            SELECT {_SNAPSHOT_COLUMNS}, CAST(strftime('%s', 'now') AS INTEGER)
+            FROM embedding_snapshot_legacy
+            WHERE embedding_clap_audio IS NOT NULL
+            """
+        )
+    conn.execute("DROP TABLE embedding_snapshot_legacy")
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _init_embedding_snapshot(db_path: str) -> None:
+    with closing(sqlite3.connect(db_path)) as conn:
+        ensure_embedding_snapshot(conn)
+        conn.commit()
 
 
 async def _init_vec_tables(db_path: str) -> None:

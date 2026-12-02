@@ -653,6 +653,7 @@ class EmbeddingWorker:
         await self.db._check_vec_available()
         await self.db.recover_stale_jobs()
         await self.db.requeue_ambiguous_audio_failures(CLAP_MODEL_VERSION)
+        await self.db.forget_lost_embedding_jobs(CLAP_MODEL_VERSION)
         # Heal the KNN index from the blob column: rows can be missing after
         # a snapshot restore or an earlier failed upsert.
         await self.db.backfill_missing_vec_rows()
@@ -690,8 +691,8 @@ class EmbeddingWorker:
         logger.info("Embedder waking — starting first work cycle")
 
         while await self._indexer_idle(shutdown_event):
-            # Re-attach snapshotted audio embeddings from a library rebuild
-            # before scheduling, so those tracks never enter the audio queue.
+            # Re-attach the audio embeddings of returning tracks before
+            # scheduling, so those tracks never enter the audio queue.
             if await self.db.restore_snapshot(CLAP_MODEL_VERSION):
                 await self.db.backfill_missing_vec_rows()
             await self.db.prune_orphan_vec_rows()
