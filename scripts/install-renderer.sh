@@ -28,9 +28,13 @@ set -euo pipefail
 
 REPO="${KALINKA_REPO:-Kalinka-Player/KalinkaPlayer}"
 API="https://api.github.com/repos/${REPO}/releases"
+FLATPAK_README="https://github.com/${REPO}/blob/main/packages/kalinka-renderer/flatpak/README.md"
 REQUEST="${1:-}"   # optional version or tag
 
 have() { command -v "$1" >/dev/null 2>&1; }
+
+# Releases carry Flatpak bundles for x86_64 and aarch64 only.
+flatpak_covers() { case "$1" in amd64|arm64|x86_64|aarch64) return 0 ;; esac; return 1; }
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -61,12 +65,16 @@ elif have rpm; then
     *) die "unsupported architecture: $(uname -m) (need aarch64 or x86_64)" ;;
   esac
 else
-  die "neither dpkg nor rpm found — install the flatpak instead (see packages/kalinka-renderer/flatpak/README.md)"
+  msg="neither dpkg nor rpm found"
+  flatpak_covers "$(uname -m)" && msg+=" — install the Flatpak instead: $FLATPAK_README"
+  die "$msg"
 fi
 
 # The Ubuntu debs are built on 26.04; older releases lack the libraries.
 if [ "$ID" = ubuntu ] && dpkg --compare-versions "${VERSION_ID:-0}" lt 26.04; then
-  die "no renderer package for Ubuntu $VERSION_ID (need 26.04 or newer)"
+  msg="no renderer package for Ubuntu $VERSION_ID (need 26.04 or newer)"
+  flatpak_covers "$ARCH" && msg+=" — install the Flatpak instead: $FLATPAK_README"
+  die "$msg"
 fi
 
 if [ "${KALINKA_SUPERVISOR:-0}" = 1 ]; then
@@ -196,10 +204,12 @@ if [ "$FORMAT" = deb ]; then
       cat >&2 <<EOF
 
 error: $NAME is built for another distro, and $TAG ships no deb for $PLATFORM,
-       so apt cannot satisfy its library versions. Install the flatpak instead
-       (see packages/kalinka-renderer/flatpak/README.md), or build a package on
-       this machine with 'make renderer-deb'.
+       so apt cannot satisfy its library versions. Build a package on this
+       machine with 'make renderer-deb'.
 EOF
+      if flatpak_covers "$ARCH"; then
+        echo "       Or install the Flatpak: $FLATPAK_README" >&2
+      fi
       exit 1
     fi
     echo ">> note: apt reported a failure, but $pkg $have is installed — the" >&2
