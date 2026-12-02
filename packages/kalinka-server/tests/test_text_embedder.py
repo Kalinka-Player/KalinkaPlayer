@@ -23,7 +23,7 @@ MODEL_URL = "https://models.test/minilm"
 def downloads(monkeypatch) -> list[str]:
     fetched: list[str] = []
 
-    def download_file(url: str, dest: str) -> bool:
+    def download_file(url: str, dest: str, **kwargs) -> bool:
         fetched.append(url)
         return False
 
