@@ -14,8 +14,8 @@ name: Renderer release
 #             (Raspbian 13, ARMv6), built in an emulated Raspbian chroot and
 #             required: the server upgrades only once its renderers have.
 #   * .rpm  — Fedora 44, amd64 + arm64
-#   * .flatpak — freedesktop 24.08 bundle, x86_64 + aarch64 (best-effort,
-#             never blocks the release)
+#   * .flatpak — freedesktop 26.08, x86_64 + aarch64, for distros without a
+#             deb or rpm (best-effort, never blocks the release)
 
 on:
   push:
@@ -179,7 +179,7 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     container:
-      image: bilelmoussaoui/flatpak-github-actions:freedesktop-24.08
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
       options: --privileged
     steps:
       - name: Checkout (tag)
@@ -190,7 +190,7 @@ jobs:
       # The sandbox builds a copy of the package without git to ask.
       - name: Stamp the version
         env:
-          MANIFEST: packages/kalinka-renderer/flatpak/io.github.madenvel.KalinkaRenderer.yml
+          MANIFEST: packages/kalinka-renderer/flatpak/io.github.Kalinka_Player.KalinkaRenderer.yml
         run: |
           VERSION="${TAG#kalinka-renderer-v}"
           sed -i "/^  - name: kalinka-renderer\$/,/^    sources:/ s|^      - -DCMAKE_BUILD_TYPE=Release\$|&\n      - -DKALINKA_VERSION=$VERSION|" "$MANIFEST"
@@ -200,7 +200,7 @@ jobs:
         uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
           bundle: kalinka-renderer-${{ matrix.arch }}.flatpak
-          manifest-path: packages/kalinka-renderer/flatpak/io.github.madenvel.KalinkaRenderer.yml
+          manifest-path: packages/kalinka-renderer/flatpak/io.github.Kalinka_Player.KalinkaRenderer.yml
           arch: ${{ matrix.arch }}
           upload-artifact: true
 
@@ -223,6 +223,11 @@ jobs:
         run: |
           mkdir -p release
           find artifacts \( -name '*.deb' -o -name '*.rpm' -o -name '*.flatpak' \) -exec cp -n {} release/ \;
+          # The flatpak job cannot fail the run, so say here when it failed.
+          for arch in x86_64 aarch64; do
+            [ -e "release/kalinka-renderer-$arch.flatpak" ] \
+              || echo "::warning title=No Flatpak for $arch::the flatpak job built no bundle for $arch, so this release has none"
+          done
           (cd release && sha256sum ./* > SHA256SUMS)
           echo "Release assets:"
           ls -l release/
@@ -268,10 +273,7 @@ jobs:
           if ls release/*.flatpak >/dev/null 2>&1; then
             cat >> notes.md <<EOF
 
-          **Flatpak (any distro):** \`flatpak install ./kalinka-renderer-<arch>.flatpak\`,
-          then \`flatpak run io.github.madenvel.KalinkaRenderer\`. Flatpak cannot
-          register a system service — see \`packages/kalinka-renderer/flatpak/README.md\`
-          for the systemd user unit.
+          **Flatpak (any distro, Ubuntu 24.04 included):** \`flatpak install --user ./kalinka-renderer-<arch>.flatpak\`, then \`flatpak run io.github.Kalinka_Player.KalinkaRenderer\`. It needs the Flathub remote for its runtime and cannot register a system service: [the Flatpak README](https://github.com/$GITHUB_REPOSITORY/blob/main/packages/kalinka-renderer/flatpak/README.md) has the systemd user unit.
           EOF
           fi
 
