@@ -28,7 +28,7 @@ size_t frameBytes(AudioSampleFormat format, unsigned channels) {
   return sampleSize(format) * channels;
 }
 
-unsigned outputChannels(const StreamAudioFormat &source) {
+unsigned expandedChannels(const StreamAudioFormat &source) {
   return source.channels == 1 && !isDsd(source.sampleFormat)
              ? kPcmDeviceChannels
              : source.channels;
@@ -50,7 +50,7 @@ peq::Plan prepareEq(const peq::Settings &settings,
   auto plan = isDsd(source.sampleFormat)
                   ? peq::Plan{}
                   : peq::prepare(settings.profile.get(), source.sampleRate,
-                                 outputChannels(source));
+                                 expandedChannels(source));
   if (!plan.applicable)
     spdlog::warn("Skipping room profile '{}' at {} Hz", settings.profile->name,
                  source.sampleRate);
@@ -63,9 +63,16 @@ peq::Plan prepareEq(const peq::Settings &settings,
 } // namespace
 
 OutputStage::OutputStage(std::vector<StreamAudioFormat> device, uint64_t seed,
-                         std::vector<unsigned> firRates)
-    : device(std::move(device)), firRates(std::move(firRates)), ramp(kRamp),
-      fade(kFadeLength), quantiser(kPlanarFrames, kPlanarChannels, seed),
+                         std::vector<unsigned> firRates,
+                         std::optional<SpeakerMap> speakerMap,
+                         unsigned cutoffHz)
+    : device(std::move(device)), firRates(std::move(firRates)),
+      speakerMap(speakerMap),
+      subwoofer(speakerMap && speakerMap->destinations[2] < speakerMap->channels
+                    ? std::optional<Subwoofer>(cutoffHz)
+                    : std::nullopt),
+      ramp(kRamp), fade(kFadeLength),
+      quantiser(kPlanarFrames, kPlanarChannels, seed),
       input(kPlanarFrames * frameBytes(PCM_FLOAT64_LE, kPlanarChannels)) {}
 
 OutputStage::~OutputStage() {
@@ -187,12 +194,15 @@ OutputStage::present(const StreamAudioFormat &source, bool fromDsd,
   const auto before = current();
   if (matches(before))
     return *before;
-  Presented next{source,
-                 chooseOutput(preferred, device, kPcmDeviceChannels),
-                 outputChannels(source),
-                 fromDsd,
-                 fromInteger,
-                 preferred};
+  const auto channels = speakerMap && !isDsd(source.sampleFormat)
+                            ? speakerMap->channels
+                            : expandedChannels(source);
+  Presented next{.source = source,
+                 .output = chooseOutput(preferred, device, channels),
+                 .channels = channels,
+                 .fromDsd = fromDsd,
+                 .fromInteger = fromInteger,
+                 .preferred = preferred};
   const bool layoutChanged =
       !before || before->source.sampleRate != source.sampleRate ||
       before->channels != next.channels ||
@@ -292,11 +302,12 @@ std::vector<SignalStep> OutputStage::describe(const StreamAudioFormat &decoded,
   const double gain = dsdGain.load();
   const bool dsdRaised = convertedFromDsd(decoded, source) && gain != 1.0;
   // Anything here that computes takes the samples through 64-bit float.
-  const bool computes = active || preampDb != 0 || dsdRaised || attenuated;
+  const bool computes =
+      subwoofer || active || preampDb != 0 || dsdRaised || attenuated;
   const bool integerIn = !isFloat(source.sampleFormat);
   const bool floatOut = isFloat(output.sampleFormat);
 
-  if (outputChannels(source) != source.channels)
+  if (expandedChannels(source) != source.channels)
     steps.push_back({signal_step::kChannels, "Mono on both channels",
                      "Each sample copied to left and right"});
   if (integerIn && (computes || floatOut))
@@ -304,9 +315,22 @@ std::vector<SignalStep> OutputStage::describe(const StreamAudioFormat &decoded,
   if (active)
     steps.push_back(
         {signal_step::kPeq, "Parametric EQ", settings.profile->name});
-  if (preampDb != 0)
+  if (subwoofer) {
+    const auto &slots = speakerMap->destinations;
     steps.push_back(
-        {signal_step::kPreamp, "Headroom", std::format("{:+.2f} dB", preampDb)});
+        {signal_step::kChannels, "2.1 crossover",
+         std::format("{} Hz · L → {}, R → {}, Sub → {}", subwoofer->cutoffHz,
+                     slots[0] + 1, slots[1] + 1, slots[2] + 1)});
+  } else if (speakerMap) {
+    steps.push_back(
+        {signal_step::kChannels, "Channel mapping",
+         std::format("L → {}, R → {}", speakerMap->destinations[0] + 1,
+                     speakerMap->destinations[1] + 1),
+         true});
+  }
+  if (preampDb != 0)
+    steps.push_back({signal_step::kPreamp, "Headroom",
+                     std::format("{:+.2f} dB", preampDb)});
   if (dsdRaised)
     steps.push_back({signal_step::kDsdGain, "DSD gain",
                      std::format("{:+.1f} dB", 20 * std::log10(gain))});
@@ -352,7 +376,7 @@ std::vector<SignalStep> OutputStage::describe(const StreamAudioFormat &decoded,
                                "exactly"),
            exact});
     } else {
-      const auto choice = chooseOutput(source, device, kPcmDeviceChannels);
+      const auto choice = chooseOutput(source, device, output.channels);
       const auto bits = choice.format == output.sampleFormat
                             ? choice.bits
                             : output.bitsPerSample;
@@ -386,6 +410,8 @@ void OutputStage::follow(const Presented &now) {
   const unsigned rate = now.source.sampleRate;
   const bool reset = settlePending.exchange(false);
   const bool clearHistory = std::exchange(resetEq, false) || reset;
+  if (subwoofer && clearHistory)
+    subwoofer->reset(rate);
   if (clearHistory || (eqRevision != appliedRevision && !eq.transitioning())) {
     eq.follow(eqPlan, eqSettings.preampDb.value_or(eqPlan.automaticPreampDb),
               rate, clearHistory);
@@ -426,7 +452,10 @@ size_t OutputStage::read(void *data, size_t size) {
   if (source.channels == 0 || source.channels > kPlanarChannels)
     throw std::runtime_error("No output stage for " +
                              std::to_string(source.channels) + " channels");
-  if (eq.bypassed() && ramp.holding(1.0) && fade.holding(1.0) &&
+  if (speakerMap && source.channels > 2)
+    throw std::runtime_error(
+        "Speaker mapping requires a mono or stereo source");
+  if (!speakerMap && eq.bypassed() && ramp.holding(1.0) && fade.holding(1.0) &&
       now->output.format == source.sampleFormat) {
     if (source.channels == now->channels)
       return upstream->read(data, size);
@@ -448,8 +477,8 @@ size_t OutputStage::read(void *data, size_t size) {
     const size_t got = upstream->read(input.data(), ask * inFrame) / inFrame;
     if (got == 0)
       break;
-    if (source.channels != now->channels)
-      expandMono(input.data(), got, now->channels,
+    if (source.channels == 1)
+      expandMono(input.data(), got, kPcmDeviceChannels,
                  sampleSize(source.sampleFormat));
     const size_t unsettled = unsettledFrames ? unsettledFrames() : 0;
     const auto block =
@@ -484,9 +513,15 @@ OutputStage::Produced OutputStage::produce(const Presented &now,
   Produced made;
   const AudioSampleFormat from = now.source.sampleFormat;
   const AudioSampleFormat to = now.output.format;
-  const unsigned channels = now.channels;
+  const unsigned channels = expandedChannels(now.source);
+  std::array<const double *, kPlanarChannels> routed{};
+  if (speakerMap) {
+    for (unsigned i = 0; i < (subwoofer ? 3u : 2u); ++i)
+      routed[speakerMap->destinations[i]] = planar.planes()[i];
+  }
+  const double *const *outputs = speakerMap ? routed.data() : planar.planes();
   const size_t inFrame = frameBytes(from, channels);
-  const size_t outFrame = frameBytes(to, channels);
+  const size_t outFrame = frameBytes(to, now.channels);
   // Integer to a wider container is exact; float to integer is quantised.
   const bool exact = from == to || (!isFloat(from) && !isFloat(to));
   for (size_t at = 0; at < frames;) {
@@ -509,9 +544,23 @@ OutputStage::Produced OutputStage::produce(const Presented &now,
                         volume.to * faded.to * preamp.to, n};
     const uint8_t *source = in + at * inFrame;
     uint8_t *dest = out + at * outFrame;
-    if (!overlapping && !eq.filtering() && span.from == 1.0 && span.to == 1.0 &&
-        exact) {
-      if (from == to)
+    if (!subwoofer && !overlapping && !eq.filtering() && span.from == 1.0 &&
+        span.to == 1.0 && exact) {
+      if (speakerMap) {
+        const auto inWidth = sampleSize(from), outWidth = sampleSize(to);
+        std::memset(dest, 0, span.frames * outFrame);
+        for (size_t frame = 0; frame < span.frames; ++frame) {
+          for (unsigned ch = 0; ch < 2; ++ch) {
+            const auto *sample = source + frame * inFrame + ch * inWidth;
+            auto *jack = dest + frame * outFrame +
+                         speakerMap->destinations[ch] * outWidth;
+            if (from == to)
+              std::memcpy(jack, sample, inWidth);
+            else
+              convertSampleFormat(sample, from, 1, jack, to, outWidth);
+          }
+        }
+      } else if (from == to)
         std::memcpy(dest, source, span.frames * inFrame);
       else
         convertSampleFormat(source, from, span.frames * channels, dest, to,
@@ -520,6 +569,8 @@ OutputStage::Produced OutputStage::produce(const Presented &now,
       readPlanar(source, from, channels, span.frames, planar.planes());
       if (eq.filtering())
         eq.process(planar.planes(), channels, span.frames);
+      if (subwoofer)
+        subwoofer->split(planar.planes(), span.frames);
       // The product of simultaneous linear ramps is curved between the
       // endpoints.
       if (overlapping) {
@@ -527,16 +578,16 @@ OutputStage::Produced OutputStage::produce(const Presented &now,
           const double t = double(i + 1) / double(n);
           const double gain = std::lerp(faded.from, faded.to, t) *
                               std::lerp(preamp.from, preamp.to, t);
-          for (unsigned ch = 0; ch < channels; ++ch)
+          for (unsigned ch = 0; ch < (subwoofer ? 3u : channels); ++ch)
             planar.planes()[ch][i] *= gain;
         }
         span = volume;
       }
       const uint64_t clippedBefore = quantiser.clipped();
       const uint64_t unrestoredBefore = quantiser.unrestored();
-      quantiser.pack(planar.planes(), channels, span.frames, span, to,
-                     now.output.bits, dest,
-                     now.fromInteger && !eq.filtering() && !overlapping);
+      quantiser.pack(outputs, now.channels, n, span, to, now.output.bits, dest,
+                     now.fromInteger && !subwoofer && !eq.filtering() &&
+                         !overlapping);
       if (settled) {
         made.clips += quantiser.clipped() - clippedBefore;
         made.unrestored += quantiser.unrestored() - unrestoredBefore;

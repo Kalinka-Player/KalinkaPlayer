@@ -12,6 +12,7 @@
 #include "Config.h"
 #include "PlaybackEvents.h"
 #include "SignalPath.h"
+#include "dsp/output/SpeakerMap.h"
 
 struct StreamState;
 class AudioStreamSwitcher;
@@ -132,6 +133,10 @@ public:
     return deviceFormats;
   }
 
+  const std::optional<std::vector<unsigned>> &outputChannelCounts() const {
+    return channelCounts;
+  }
+
   /// Whether @p key is read as each stream is appended (those under `input.`
   /// and `decoder.`), rather than once, when the output is built.
   static bool isStreamKey(const std::string &key);
@@ -164,6 +169,8 @@ private:
   const Config config;
   std::mutex streamConfigMutex_;
   Config streamConfig;
+  const std::optional<std::vector<unsigned>> channelCounts;
+  const std::optional<SpeakerMap> speakerMap;
   std::shared_ptr<AlsaAudioEmitter> audioEmitter;
   std::shared_ptr<AudioStreamSwitcher> streamSwitcher;
   /// What the device was probed to take when the player started.

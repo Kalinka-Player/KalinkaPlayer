@@ -394,6 +394,76 @@ louder and can clip peaks at the output. Room correction runs on PCM, including
 DSD converted to PCM. Native DSD and DoP pass through. If a band's frequency is at or above Nyquist, the
 renderer skips the curve for that sample rate and logs the reason.
 
+## Stereo with a subwoofer
+
+In renderer settings, select the multichannel PCM device under **Audio
+output**, then open **Speaker configuration**. Set **Device outputs** to the
+number of channels the device requires, including unused outputs. The picker
+uses the PCM channel counts ALSA reports for the selected output. A stereo-only
+output can swap left and right. Selecting a stereo-only device turns the subwoofer off and keeps its saved assignment. If probing is unavailable, the picker
+offers the manual range of two to eight. Choose the
+numbered output wired to each speaker. Choosing an occupied output swaps the
+two assignments. The renderer stores the wiring in device channel order.
+
+| Device wiring | Channel map |
+| --- | --- |
+| Right and left on outputs 1 and 2 | `R L` |
+| Left, right and sub on outputs 1, 2 and 3 | `L R SUB` |
+| Four-output DAC with the sub on output 4 | `L R - SUB` |
+| Six-output DAC with the sub on output 6 | `L R - - - SUB` |
+
+With **Subwoofer** off, the main speakers receive full-range PCM and all other
+outputs carry silence. A custom route appears as **Channel mapping** in the
+signal path. The subwoofer jack and crossover frequency are remembered.
+
+Enable **Subwoofer**, set **Crossover frequency** (20–250 Hz, default
+80 Hz), and select **Apply**. During playback, the **2.1 crossover & bass
+mix** step in the renderer settings diagram opens the crossover control. The renderer applies the existing FIR and PEQ first. It
+high-passes each main speaker and low-passes the average of left and right
+for the subwoofer, with fourth-order Linkwitz–Riley filters. Mono feeds both
+mains and contributes to the sub at its original level. Software volume and fades
+apply to all three speakers. Stereo is the default for existing installations.
+
+The map uses 2–8 channels on one ALSA PCM. If the selected device requires a different width, the renderer keeps the assignments that fit. Use the hardware
+PCM when the numbered channels need to correspond directly to DAC outputs.
+Turn off **Direct output** to use speaker mapping. Native DSD and DoP bypass PCM routing. Automatic DSD converts to PCM for the
+crossover. Changes to an active speaker layout interrupt playback.
+
+### Test without a multichannel DAC
+
+From the repository root, run the renderer’s playback test against its virtual
+ALSA device. To keep the capture, give it a new WAV filename.
+
+```sh
+cmake --build packages/kalinka-renderer/build --target kalinka-renderer-tests -j
+KALINKA_TEST_21_WAV="$PWD/speakers-2.1.wav" \
+  ctest --test-dir packages/kalinka-renderer/build -R SubwooferPlayback --output-on-failure
+```
+
+Open the WAV as three separate channels in an audio editor. The first second
+plays a 1 kHz tone on the left, the second plays 2 kHz on the right, and the
+third feeds 20 Hz into both inputs. The third output carries the bass. The
+test measures all three channels and also checks an eight-output mapping with
+silent jacks. It runs without changing the machine’s playback settings.
+
+To try your own music and maps through the renderer settings, add a named PCM
+to the renderer user’s ALSA configuration (or the host’s `/etc/asound.conf`).
+Choose a capture path writable by the renderer.
+
+```text
+pcm.kalinka_capture {
+    type file
+    slave.pcm { type null }
+    file "/var/lib/kalinka-renderer/speaker-capture.wav"
+    format "wav"
+    hint { show on description "Virtual 2.1 WAV capture" }
+}
+```
+
+Select **Virtual 2.1 WAV capture** as the output device, set your map, and
+play a track. Stop playback to finalize the WAV. Copy the capture before
+playing another track or changing settings that reopen the device.
+
 ## Upgrading
 
 The renderer runs unprivileged and cannot install anything itself. It asks, by

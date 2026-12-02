@@ -53,17 +53,19 @@ unsigned dsdBitsPerFrame(AudioSampleFormat format) {
   return isDop(format) ? 16 : sampleSize(format) * 8;
 }
 
-OutputCapabilities probeOutput(const std::string &device) {
+OutputCapabilities probeOutput(const std::string &device,
+                               unsigned pcmChannels) {
   static std::mutex mutex;
-  static std::map<std::string, OutputCapabilities> cache;
+  static std::map<std::pair<std::string, unsigned>, OutputCapabilities> cache;
+  const auto key = std::pair{device, pcmChannels};
   std::lock_guard lock(mutex);
   const auto opened =
       openPlayback(device, SND_PCM_NONBLOCK | SND_PCM_NO_AUTO_RESAMPLE |
                                SND_PCM_NO_AUTO_FORMAT |
                                SND_PCM_NO_AUTO_CHANNELS);
   if (!opened) {
-    if (opened.error() == -EBUSY && cache.contains(device))
-      return cache.at(device);
+    if (opened.error() == -EBUSY && cache.contains(key))
+      return cache.at(key);
     return {DeviceAccess::Unknown, openFailure(device, opened.error()), {}};
   }
   snd_pcm_t *pcm = opened->handle;
@@ -78,9 +80,11 @@ OutputCapabilities probeOutput(const std::string &device) {
   for (auto format : {PCM16_LE, PCM24_LE, PCM24_3LE, PCM32_LE, PCM_FLOAT32_LE,
                       PCM_FLOAT64_LE, DSD_U8, DSD_U16_LE, DSD_U32_LE,
                       DSD_U16_BE, DSD_U32_BE}) {
-    if (isDsd(format) && result.access != DeviceAccess::Exclusive)
+    if (isDsd(format) &&
+        (result.access != DeviceAccess::Exclusive || pcmChannels > 2))
       continue;
-    for (unsigned channels : {1u, 2u}) {
+    for (unsigned channels = pcmChannels == 2 ? 1 : pcmChannels;
+         channels <= pcmChannels; ++channels) {
       for (unsigned rate : rates) {
         if (snd_pcm_hw_params_any(pcm, params) < 0 ||
             snd_pcm_hw_params_set_rate_resample(pcm, params, 0) < 0 ||
@@ -100,7 +104,7 @@ OutputCapabilities probeOutput(const std::string &device) {
     }
   }
   snd_pcm_close(pcm);
-  cache[device] = result;
+  cache[key] = result;
   return result;
 }
 

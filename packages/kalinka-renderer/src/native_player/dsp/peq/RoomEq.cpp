@@ -69,6 +69,11 @@ double maxGainDb(const Band &band) {
 }
 } // namespace
 
+Section stereoSection(const Band &band, unsigned rate) {
+  const auto [b0, b1, b2, a1, a2] = coefficients(band, rate);
+  return {{b0, b0}, {b1, b1}, {b2, b2}, {a1, a1}, {a2, a2}};
+}
+
 Plan prepare(const Profile *profile, unsigned rate, unsigned channels) {
   Plan plan;
   if (!profile || !rate || !channels || channels > kPlanarChannels)

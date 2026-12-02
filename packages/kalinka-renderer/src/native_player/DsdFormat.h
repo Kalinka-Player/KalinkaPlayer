@@ -16,9 +16,10 @@ struct OutputCapabilities {
 snd_pcm_format_t alsaFormat(AudioSampleFormat format);
 /// Whether @p mode is one of the `output.dsd_mode` setting's values.
 bool isDsdMode(const std::string &mode);
-// Nonblocking probe. A busy device returns its last successful probe, if any;
-// playback always validates the actual parameters again.
-OutputCapabilities probeOutput(const std::string &device);
+/// Probes the configured PCM width, and mono/DSD transports in stereo mode.
+/// A busy device reuses the last successful probe for that device and width.
+OutputCapabilities probeOutput(const std::string &device,
+                               unsigned pcmChannels = kPcmDeviceChannels);
 unsigned dsdBitsPerFrame(AudioSampleFormat format);
 /**
  * @brief The transport DSD at @p rate leaves in under `output.dsd_mode`

@@ -6,6 +6,7 @@
 #include "PlaybackPcm.h"
 #include "Utils.h"
 #include "dsp/output/OutputFade.h"
+#include "dsp/output/SpeakerMap.h"
 
 #include <alsa/asoundlib.h>
 
@@ -66,7 +67,8 @@ snd_pcm_sframes_t framesBeyondBuffer(snd_pcm_sframes_t delay,
 
 class AlsaAudioEmitter : public AudioGraphEmitterNode {
 public:
-  AlsaAudioEmitter(const Config &config);
+  AlsaAudioEmitter(const Config &config,
+                   std::optional<SpeakerMap> speakerMap = {});
 
   virtual void
   connectTo(std::shared_ptr<AudioGraphOutputNode> outputNode) override;

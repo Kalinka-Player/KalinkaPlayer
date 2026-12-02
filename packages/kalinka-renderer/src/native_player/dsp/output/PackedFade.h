@@ -5,8 +5,11 @@
 #include "dsp/output/PlanarPcm.h"
 #include "dsp/output/Quantiser.h"
 
+#include "dsp/output/SpeakerMap.h"
+
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <random>
 
 /**
@@ -19,7 +22,8 @@
  */
 class PackedFade {
 public:
-  explicit PackedFade(uint64_t seed = std::random_device{}());
+  explicit PackedFade(uint64_t seed = std::random_device{}(),
+                      std::optional<SpeakerMap> speakerMap = {});
 
   /// Starts a fade from full level at @p rate.
   void begin(unsigned rate);
@@ -33,6 +37,7 @@ public:
            unsigned bits, size_t frames);
 
 private:
+  const std::optional<SpeakerMap> speakerMap;
   GainRamp ramp;
   Quantiser quantiser;
   PlanarScratch planar;

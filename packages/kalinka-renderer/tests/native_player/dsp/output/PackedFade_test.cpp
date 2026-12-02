@@ -96,3 +96,19 @@ TEST(PackedFade, RefusesDsd) {
   fade.begin(kRate);
   EXPECT_THROW(fade.out(bytes.data(), DSD_U8, 2, 1, 32), std::invalid_argument);
 }
+
+TEST(PackedFade, SubwooferFadeKeepsUnusedJacksSilent) {
+  std::vector<int16_t> audio;
+  for (size_t i = 0; i < kLength; ++i)
+    audio.insert(audio.end(), {1000, 0, 3000, 4000});
+  auto bytes = asBytes(audio);
+  PackedFade fade(1, SpeakerMap::parse("SUB - R L"));
+  fade.begin(kRate);
+  fade.out(bytes.data(), PCM16_LE, 4, 16, kLength);
+  const auto output = asSamples<int16_t>(bytes);
+  for (size_t i = 0; i < kLength; ++i) {
+    ASSERT_EQ(output[4 * i + 1], 0);
+    for (const auto ch : {0, 2, 3})
+      ASSERT_NEAR(output[4 * i + ch], audio[4 * i + ch] * fallen(i), 1.5);
+  }
+}
