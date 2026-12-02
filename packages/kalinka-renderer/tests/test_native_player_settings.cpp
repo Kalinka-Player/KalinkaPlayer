@@ -569,6 +569,83 @@ TEST_F(NativePlayerDsdTest, PcmFirProfilePreservesDsdConversion) {
   EXPECT_EQ(playedAt(), 176400u);
 }
 
+TEST_F(NativePlayerSettingsTest, SubwooferSettingsValidateAndSurviveRestart) {
+  ASSERT_NE(field(output(), "output.channel_counts"), nullptr);
+  EXPECT_EQ(field(output(), "output.channel_counts")->value(),
+            "1, 2, 3, 4, 5, 6, 7, 8");
+  EXPECT_EQ(field(output(), kSubwooferEnabled)->value(), "false");
+  EXPECT_EQ(field(output(), kSubwooferMap)->apply(),
+            renderer_pb::APPLY_COST_INTERRUPTS_PLAYBACK);
+  ASSERT_TRUE(player_->applyConfig(kSubwooferMap, "R L", error_)) << error_;
+  for (const auto *map : {"", "L -", "L R L", "L R SUB SUB", "L,R,SUB",
+                          "L R SUB - - - - - -", "L R SUB\n"}) {
+    EXPECT_FALSE(player_->applyConfig(kSubwooferMap, map, error_)) << map;
+  }
+  for (const auto *hz : {"0", "251", "oops"})
+    EXPECT_FALSE(player_->applyConfig(kSubwooferCutoff, hz, error_));
+  ASSERT_TRUE(player_->applyConfig(kSubwooferMap, "- SUB R L", error_))
+      << error_;
+  ASSERT_TRUE(player_->applyConfig(kSubwooferCutoff, "120", error_)) << error_;
+  ASSERT_TRUE(player_->applyConfig(kSubwooferEnabled, "true", error_))
+      << error_;
+  player_.reset();
+  player_ = std::make_shared<NativePlayer>(ioc_);
+  EXPECT_EQ(field(output(), kSubwooferEnabled)->value(), "true");
+  EXPECT_EQ(field(output(), kSubwooferCutoff)->value(), "120");
+  EXPECT_EQ(field(output(), kSubwooferMap)->value(), "- SUB R L");
+  EXPECT_EQ(field(output(), kSubwooferMap)->apply(),
+            renderer_pb::APPLY_COST_INTERRUPTS_PLAYBACK);
+  EXPECT_FALSE(player_->applyConfig("output.direct_mode", "true", error_));
+  EXPECT_FALSE(player_->applyConfig("output.dsd_mode", "native", error_));
+  EXPECT_FALSE(player_->applyConfig("output.dsd_mode", "dop", error_));
+  ASSERT_TRUE(player_->applyConfig(kSubwooferEnabled, "false", error_));
+  ASSERT_TRUE(player_->applyConfig("output.direct_mode", "true", error_));
+  EXPECT_FALSE(player_->applyConfig(kSubwooferEnabled, "true", error_));
+}
+
+TEST_F(NativePlayerSettingsTest, BassManagementFollowsTheSelectedOutput) {
+  const ScopedAlsaConfig alsa{
+      "pcm.null { type null }\n"
+      "pcm_type.kalinka_paced { lib \"" KALINKA_PACED_PCM "\" }\n"
+      "pcm.stereo { type kalinka_paced file \"" +
+      (prefix_ / "stereo.raw").string() + "\" }"};
+  ASSERT_TRUE(player_->applyConfig("output.device", "stereo", error_))
+      << error_;
+  auto section = output();
+  ASSERT_NE(field(section, "output.channel_counts"), nullptr);
+  EXPECT_EQ(field(section, "output.channel_counts")->value(), "1, 2");
+  EXPECT_TRUE(field(section, kSubwooferEnabled)->read_only());
+  EXPECT_FALSE(player_->applyConfig(kSubwooferEnabled, "true", error_));
+  ASSERT_TRUE(player_->applyConfig("output.device", "null", error_)) << error_;
+  EXPECT_FALSE(field(output(), kSubwooferEnabled)->read_only());
+  ASSERT_TRUE(player_->applyConfig(kSubwooferEnabled, "true", error_))
+      << error_;
+  ASSERT_TRUE(player_->applyConfig(kSubwooferMap, "- SUB R L", error_));
+  ASSERT_TRUE(player_->applyConfig("output.device", "stereo", error_));
+  EXPECT_EQ(field(output(), kSubwooferEnabled)->value(), "false");
+  player_.reset();
+  player_ = std::make_shared<NativePlayer>(ioc_);
+  EXPECT_EQ(field(output(), kSubwooferEnabled)->value(), "false");
+  EXPECT_TRUE(field(output(), kSubwooferEnabled)->read_only());
+  EXPECT_EQ(field(output(), kSubwooferMap)->value(), "- SUB R L");
+}
+
+TEST_F(NativePlayerDsdTest, AutomaticDsdFeedsTheSubwooferAsPcm) {
+  ASSERT_TRUE(player_->applyConfig(kSubwooferEnabled, "true", error_))
+      << error_;
+  bool opened = false;
+  for (const auto &state : playToTheEnd(dsf())) {
+    ASSERT_NE(state.state(), renderer_pb::PLAYBACK_STATE_ERROR)
+        << state.error().message();
+    if (state.has_device_info()) {
+      opened = true;
+      EXPECT_EQ(state.device_info().format().channels(), 3u);
+      EXPECT_EQ(state.device_info().format().sample_rate_hz(), 176400u);
+    }
+  }
+  EXPECT_TRUE(opened);
+}
+
 TEST_F(NativePlayerSettingsTest, TheDspSaysWhatItIsBuiltToDo) {
   renderer_pb::Capabilities capabilities;
   player_->fillCapabilities(capabilities);
@@ -579,7 +656,7 @@ TEST_F(NativePlayerSettingsTest, TheDspSaysWhatItIsBuiltToDo) {
                                      "peq", "preamp", "dsd_gain", "volume",
                                      "dither", "integer", "zero_padding",
                                      "repack"));
-  EXPECT_EQ(capabilities.dsp().max_output_channels(), 2u);
+  EXPECT_EQ(capabilities.dsp().max_output_channels(), 8u);
 }
 
 // A new card may hold the level differently, through a mixer or in software,

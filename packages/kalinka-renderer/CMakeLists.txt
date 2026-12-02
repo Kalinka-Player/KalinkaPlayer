@@ -184,6 +184,8 @@ add_library(kalinka_native_player STATIC
   src/native_player/dsp/output/OutputFade.cpp
   src/native_player/dsp/output/OutputFormat.cpp
   src/native_player/dsp/output/OutputKernels.cpp
+  src/native_player/dsp/output/SpeakerMap.cpp
+  src/native_player/dsp/output/Subwoofer.cpp
   src/native_player/dsp/output/OutputStage.cpp
   src/native_player/dsp/output/PackedFade.cpp
   src/native_player/dsp/output/PlanarPcm.cpp
@@ -431,6 +433,7 @@ if(GTest_FOUND)
     tests/native_player/AudioSampleFormat_test.cpp
     tests/native_player/AudioStreamSwitcher_test.cpp
     tests/native_player/BitPerfectOutput_test.cpp
+    tests/native_player/SubwooferPlayback_test.cpp
     tests/native_player/ByteRing_test.cpp
     tests/native_player/BufferedStreamDecoder_test.cpp
     tests/native_player/ContainerStreamDecoder_test.cpp

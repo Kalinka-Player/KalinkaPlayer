@@ -7,8 +7,9 @@
 #include <stdexcept>
 #include <string>
 
-PackedFade::PackedFade(uint64_t seed)
-    : ramp(kFadeLength), quantiser(kPlanarFrames, kPlanarChannels, seed) {}
+PackedFade::PackedFade(uint64_t seed, std::optional<SpeakerMap> speakerMap)
+    : speakerMap(speakerMap), ramp(kFadeLength),
+      quantiser(kPlanarFrames, kPlanarChannels, seed) {}
 
 void PackedFade::begin(unsigned rate) {
   ramp.settle(1.0);
@@ -29,7 +30,15 @@ void PackedFade::out(uint8_t *data, AudioSampleFormat format, unsigned channels,
     uint8_t *chunk = data + done * frameBytes;
     if (span.from != 0.0 || span.to != 0.0)
       readPlanar(chunk, format, channels, n, planar.planes());
-    quantiser.pack(planar.planes(), channels, n, span, format, bits, chunk);
+    if (speakerMap) {
+      std::array<const double *, kPlanarChannels> routed{};
+      for (const auto ch : speakerMap->destinations)
+        if (ch < channels)
+          routed[ch] = planar.planes()[ch];
+      quantiser.pack(routed.data(), channels, n, span, format, bits, chunk);
+    } else {
+      quantiser.pack(planar.planes(), channels, n, span, format, bits, chunk);
+    }
     done += n;
   }
 }

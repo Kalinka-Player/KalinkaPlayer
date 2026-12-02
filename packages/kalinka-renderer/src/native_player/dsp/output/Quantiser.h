@@ -30,6 +30,7 @@ public:
   /**
    * @brief Packs @p frames frames of @p in, one array per channel, into
    * @p out, with the gain moving across them as @p gain says.
+   * @param in A null channel writes digital silence at any gain.
    * @param bits The significant bits to dither at; at most the container's.
    * @param preserveExact At unity gain, write a channel block whose samples
    * all land on whole numbers at @p bits without dither; any other block is

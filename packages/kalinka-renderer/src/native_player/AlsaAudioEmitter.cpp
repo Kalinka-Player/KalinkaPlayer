@@ -72,7 +72,8 @@ int xrun_recovery(snd_pcm_t *handle, int err) {
 }
 } // namespace
 
-AlsaAudioEmitter::AlsaAudioEmitter(const Config &config)
+AlsaAudioEmitter::AlsaAudioEmitter(const Config &config,
+                                   std::optional<SpeakerMap> speakerMap)
     : deviceName(
           value_or(config, "output.alsa.device", std::string("default"))),
       requestedLatencyMs(value_or(config, "output.alsa.latency_ms", 100)),
@@ -81,7 +82,8 @@ AlsaAudioEmitter::AlsaAudioEmitter(const Config &config)
           value_or(config, "fixups.alsa_sleep_after_format_setup_ms", 0)),
       reopenDeviceWithNewFormat(
           value_or(config, "fixups.alsa_reopen_device_with_new_format", false)),
-      packedFade(std::make_unique<PackedFade>()) {
+      packedFade(
+          std::make_unique<PackedFade>(std::random_device{}(), speakerMap)) {
   auto configBufferSize =
       value<snd_pcm_uframes_t>(config, "output.alsa.buffer_size");
   auto configPeriodSize =
@@ -443,7 +445,8 @@ void AlsaAudioEmitter::openDevice() {
     return;
   }
 
-  const auto opened = openPlayback(deviceName, 0);
+  const auto opened = openPlayback(
+      deviceName, outputChannels > 2 ? SND_PCM_NO_AUTO_CHANNELS : 0);
   if (!opened) {
     std::stringstream stream;
     stream << "Cannot open audio device " << deviceName << " ("
@@ -961,6 +964,10 @@ void AlsaAudioEmitter::setupAudioFormat(
   }
 
   currentLivePolicy = live;
+  outputChannels =
+      streamAudioFormat.channels == 1 && !isDsd(streamAudioFormat.sampleFormat)
+          ? kPcmDeviceChannels
+          : streamAudioFormat.channels;
 
   if ((reopenDeviceWithNewFormat || pcm.iec958) && pcm.handle != nullptr) {
     closeDevice();
@@ -983,9 +990,6 @@ void AlsaAudioEmitter::setupAudioFormat(
     if (deviceAccess() != DeviceAccess::Exclusive)
       throw SettingsRefusal(DSD_SHARED_OUTPUT_ERROR);
   }
-  outputChannels = isDsd(streamAudioFormat.sampleFormat)
-                       ? streamAudioFormat.channels
-                       : kPcmDeviceChannels;
   dopFrame = 0;
   initHwParams(sampleRate, streamAudioFormat.sampleFormat,
                streamAudioFormat.bitsPerSample);
@@ -1119,8 +1123,10 @@ void AlsaAudioEmitter::initHwParams(unsigned int &rate,
         pcm.handle, params, SND_PCM_ACCESS_MMAP_INTERLEAVED));
 
     /* set the count of channels */
-    throw_on_error(
-        snd_pcm_hw_params_set_channels(pcm.handle, params, outputChannels));
+    if (snd_pcm_hw_params_set_channels(pcm.handle, params, outputChannels) < 0)
+      throw SettingsRefusal(
+          "Output device cannot open " + std::to_string(outputChannels) +
+          " channels. Check the device and speaker channel map.");
 
     setSampleFormat(format, params, significantBits);
 

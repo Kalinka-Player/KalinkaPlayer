@@ -115,6 +115,7 @@ private:
   };
 
   bool ensurePlayer();
+  bool lacksSubwooferOutputs() const;
   void rebuildPlayer();
   void updateRoomCorrection();
   /// Whether the graph holds a source it is playing, preparing or paused on.

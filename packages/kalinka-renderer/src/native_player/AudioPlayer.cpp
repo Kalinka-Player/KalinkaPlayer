@@ -15,6 +15,7 @@
 #include "Mp3StreamDecoder.h"
 #include "Mp4StreamDecoder.h"
 #include "PerfMon.h"
+#include "PlaybackPcm.h"
 #include "SineWaveNode.h"
 #include "StateMonitor.h"
 #include "VorbisStreamDecoder.h"
@@ -64,6 +65,18 @@ double dsdGain(const std::string &setting) {
 // Nothing in the graph may alter the samples: no conversion of DSD either.
 bool directOutput(const Config &config) {
   return value_or(config, "output.direct", std::string("false")) == "true";
+}
+
+Config playbackConfig(Config config) {
+  if (value_or(config, kSubwooferEnabled, false)) {
+    auto &mode =
+        config.try_emplace("output.dsd_mode", "disabled").first->second;
+    if (directOutput(config) || mode == "native" || mode == "dop")
+      throw std::invalid_argument("2.1 output requires PCM processing");
+    if (mode == "auto")
+      mode = "pcm";
+  }
+  return config;
 }
 
 // DSD in `pcm` mode, and in `auto` where it does not play natively, is
@@ -368,20 +381,37 @@ struct StreamNodes {
   }
 };
 
-AudioPlayer::AudioPlayer(const Config &config, std::shared_ptr<LiveFir> fir,
+AudioPlayer::AudioPlayer(const Config &settings, std::shared_ptr<LiveFir> fir,
                          std::vector<unsigned> firRates)
-    : config(config), streamConfig(config),
-      audioEmitter(std::make_shared<AlsaAudioEmitter>(config)),
+    : config(playbackConfig(settings)), streamConfig(config),
+      channelCounts(probePcmChannelCounts(
+          value_or(config, "output.alsa.device", std::string("default")))),
+      speakerMap([&]() -> std::optional<SpeakerMap> {
+        if (directOutput(config))
+          return std::nullopt;
+        const auto map = SpeakerMap::parse(
+            value_or(config, kSubwooferMap, std::string(kDefaultSpeakerMap)));
+        const bool enabled = value_or(config, kSubwooferEnabled, false);
+        auto routing = map.forOutput(enabled, channelCounts);
+        if (!enabled && routing.channels == 2 && routing.destinations[0] == 0)
+          return std::nullopt;
+        return routing;
+      }()),
+      audioEmitter(std::make_shared<AlsaAudioEmitter>(config, speakerMap)),
       streamSwitcher(std::make_shared<AudioStreamSwitcher>()),
       // Before PCM holds the device; queued DSD tracks choose from the cache.
-      deviceFormats(probeOutput(value_or(config, "output.alsa.device",
-                                         std::string("default")))
-                        .formats),
+      deviceFormats(
+          probeOutput(
+              value_or(config, "output.alsa.device", std::string("default")),
+              speakerMap ? speakerMap->channels : kPcmDeviceChannels)
+              .formats),
       liveFir(std::move(fir)),
       dspStage(std::make_shared<DspStage>(
           liveFir, dspProcessorFor(config, deviceFormats, liveFir))),
       outputStage(std::make_shared<OutputStage>(
-          deviceFormats, std::random_device{}(), std::move(firRates))) {
+          deviceFormats, std::random_device{}(), std::move(firRates),
+          speakerMap,
+          value_or(config, kSubwooferCutoff, kDefaultCrossoverHz))) {
   dspStage->connectTo(streamSwitcher);
   outputStage->connectTo(dspStage);
   outputStage->reportTo(

@@ -5,7 +5,9 @@
 #include <alsa/asoundlib.h>
 
 #include <expected>
+#include <optional>
 #include <string>
+#include <vector>
 
 /// @brief An ALSA playback PCM and how directly it reaches the card.
 /// @note The caller owns @c handle and closes it with snd_pcm_close().
@@ -44,3 +46,8 @@ PlaybackPcm inspectHdmiRoute(const std::string &device);
 /// @note The caller retains ownership of config.
 std::expected<PlaybackPcm, int> openPlayback(const std::string &device,
                                              int mode, snd_config_t *config);
+
+/// PCM widths usable by the renderer without automatic channel conversion.
+/// An unavailable device has unknown widths. An empty list is a known result.
+std::optional<std::vector<unsigned>>
+probePcmChannelCounts(const std::string &device);

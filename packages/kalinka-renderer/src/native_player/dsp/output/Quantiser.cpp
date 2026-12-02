@@ -68,10 +68,11 @@ void Quantiser::pack(const double *const *in, unsigned channels, size_t frames,
       const double g = gain.from + step * double(i + 1);
       for (unsigned c = 0; c < channels; ++c) {
         uint8_t *at = bytes + (i * channels + c) * width;
+        const double value = in[c] ? in[c][i] * g : 0.0;
         if (format == PCM_FLOAT32_LE)
-          store(at, float(in[c][i] * g));
+          store(at, float(value));
         else
-          store(at, in[c][i] * g);
+          store(at, value);
       }
     }
     return;
@@ -81,6 +82,10 @@ void Quantiser::pack(const double *const *in, unsigned channels, size_t frames,
   const double scale = double(1ull << (bits - 1));
   const auto high = int32_t((1ll << (bits - 1)) - 1), low = -high - 1;
   for (unsigned c = 0; c < channels; ++c) {
+    if (!in[c]) {
+      std::fill_n(rounded[c].begin(), frames, 0);
+      continue;
+    }
     // Bypassed integer PCM is exact in float64. Restore it without adding
     // noise when its original samples fit the output precision.
     if (preserveExact && gain.from == 1 && gain.to == 1) {

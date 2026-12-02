@@ -22,6 +22,7 @@
 #include "../native_player/DsdFormat.h"
 #include "../native_player/dsp/fir/FirImpulse.h"
 #include "../native_player/dsp/fir/LiveFir.h"
+#include "../native_player/dsp/output/PlanarPcm.h"
 #include "StateTranslator.h"
 
 namespace asio = boost::asio;
@@ -247,6 +248,39 @@ const Knob kOutputKnobs[] = {
      "the card's own control or Fixed output, and DSD tracks the DAC cannot "
      "take as native DSD or DoP do not play. Switching it restarts the track "
      "where it was.",
+     {},
+     renderer_pb::CONFIG_IMPORTANCE_SIMPLE},
+    {kSubwooferEnabled,
+     "Subwoofer",
+     "Split bass from the main speakers and send it to a subwoofer on the same "
+     "device.",
+     renderer_pb::CONFIG_FIELD_TYPE_BOOL,
+     "",
+     {},
+     "Requires a PCM output with at least three channels. Automatic DSD "
+     "converts to PCM. "
+     "Set the channel map to match your wiring before enabling.",
+     {},
+     renderer_pb::CONFIG_IMPORTANCE_SIMPLE},
+    {kSubwooferCutoff,
+     "Subwoofer crossover",
+     "High-pass the mains and low-pass their average at this frequency in 2.1 "
+     "mode.",
+     renderer_pb::CONFIG_FIELD_TYPE_INT,
+     "Hz",
+     {20, 250, 1, true},
+     "Fourth-order Linkwitz–Riley filters roll off at 24 dB per octave.",
+     {},
+     renderer_pb::CONFIG_IMPORTANCE_SIMPLE},
+    {kSubwooferMap,
+     "Channel mapping",
+     "Assign left and right in device order. Maps with three or more outputs "
+     "also reserve a subwoofer jack. Use - for unused outputs.",
+     renderer_pb::CONFIG_FIELD_TYPE_STRING,
+     "",
+     {},
+     "The number of entries sets the device channel count (2–8). "
+     "For a four-output DAC with the subwoofer on jack 4, enter L R - SUB.",
      {},
      renderer_pb::CONFIG_IMPORTANCE_SIMPLE},
     {"output.latency_ms",
@@ -529,6 +563,9 @@ const std::map<std::string, std::string> &graphKeys() {
       {"output.device", "output.alsa.device"},
       {"output.dsd_mode", "output.dsd_mode"},
       {kDirect, "output.direct"},
+      {kSubwooferEnabled, kSubwooferEnabled},
+      {kSubwooferCutoff, kSubwooferCutoff},
+      {kSubwooferMap, kSubwooferMap},
       {"output.dsd_pcm_rate", "dsd.pcm_rate"},
       {"output.dsd_filter", "dsd.filter"},
       {"output.dsd_gain_db", "dsd.gain_db"},
@@ -616,18 +653,29 @@ void describe(renderer_pb::ConfigField &field, const Knob &knob) {
                                       : renderer_pb::CONFIG_WIDGET_NUMBER);
 }
 
-void declare(renderer_pb::ConfigSection &out, const Knob &knob,
-             const std::map<std::string, std::string> &settings,
-             const std::map<std::string, std::string> &defaults) {
+renderer_pb::ConfigField &
+declare(renderer_pb::ConfigSection &out, const Knob &knob,
+        const std::map<std::string, std::string> &settings,
+        const std::map<std::string, std::string> &defaults) {
   renderer_pb::ConfigField *field = out.add_fields();
   describe(*field, knob);
   field->set_value(settings.at(knob.path));
   field->set_default_value(defaults.at(knob.path));
+  return *field;
 }
 
 // A hand-edited stall timeout of 0 would switch stall detection off.
 bool knobTakes(const std::string &path, const std::string &value,
                std::string &error) {
+  if (path == kSubwooferMap) {
+    try {
+      SpeakerMap::parse(value);
+      return true;
+    } catch (const std::invalid_argument &e) {
+      error = e.what();
+      return false;
+    }
+  }
   const Knob *knob = findKnob(path);
   if (knob == nullptr) {
     return true;
@@ -647,6 +695,9 @@ const std::map<std::string, std::string> &NativePlayer::defaultSettings() {
       {"output.volume_mode", "auto"},
       {"output.dsd_mode", "auto"},
       {kDirect, "false"},
+      {kSubwooferEnabled, "false"},
+      {kSubwooferCutoff, std::to_string(kDefaultCrossoverHz)},
+      {kSubwooferMap, kDefaultSpeakerMap},
       {"output.dsd_pcm_rate", "auto"},
       {"output.dsd_filter", "auto"},
       {"output.dsd_gain_db", "safe"},
@@ -755,9 +806,8 @@ void NativePlayer::RoomCorrectionSection::fillConfig(
     unsigned rate = lastRate ? lastRate : 48000;
     if (player_->player_) {
       const auto info = player_->player_->getState().streamInfo;
-      if (info && info->format.channels == 2 &&
-          !isDsd(info->format.sampleFormat) && info->format.sampleRate &&
-          (!info->decodedFormat || info->decodedFormat->channels == 2))
+      if (info && info->decodedFormat.value_or(info->format).channels == 2 &&
+          !isDsd(info->format.sampleFormat) && info->format.sampleRate)
         rate = info->format.sampleRate;
     }
     const auto plan = player_->firFilter_->at(rate);
@@ -836,6 +886,7 @@ NativePlayer::NativePlayer(asio::io_context &ioc) : ioc_(ioc) {
       restatePlayback();
     }
   });
+  bool invalidMap = false;
   for (const auto &[key, value] : loadSettingsOverrides()) {
     const auto setting = settings_.find(key);
     if (setting == settings_.end()) {
@@ -843,6 +894,7 @@ NativePlayer::NativePlayer(asio::io_context &ioc) : ioc_(ioc) {
     }
     std::string error;
     if (!knobTakes(key, value, error)) {
+      invalidMap |= key == kSubwooferMap;
       spdlog::warn("Ignoring config override {} = '{}': {}; using '{}'", key,
                    value, error, setting->second);
       continue;
@@ -857,6 +909,13 @@ NativePlayer::NativePlayer(asio::io_context &ioc) : ioc_(ioc) {
     }
     setting->second = value;
     spdlog::info("Config override {} = '{}'", key, value);
+  }
+  const auto &dsdMode = settings_.at("output.dsd_mode");
+  if (settings_.at(kSubwooferEnabled) == "true" &&
+      (invalidMap || direct() || dsdMode == "native" || dsdMode == "dop")) {
+    spdlog::warn("Disabling 2.1 output because the saved speaker settings are "
+                 "incompatible");
+    settings_.at(kSubwooferEnabled) = "false";
   }
   auto &device = settings_.at("output.device");
   const auto playback = playbackDeviceName(device);
@@ -882,12 +941,19 @@ bool NativePlayer::ensurePlayer() {
     return true;
   }
   try {
-    auto rates = installedFirRates(firFilter_);
     liveFir_ = std::make_shared<LiveFir>();
-    // Direct output keeps the samples out of float: no room correction stage.
-    player_ = direct() ? std::make_unique<AudioPlayer>(graphConfig())
-                       : std::make_unique<AudioPlayer>(graphConfig(), liveFir_,
-                                                       std::move(rates));
+    const auto build = [&] {
+      return direct() ? std::make_unique<AudioPlayer>(graphConfig())
+                      : std::make_unique<AudioPlayer>(
+                            graphConfig(), liveFir_, installedFirRates(firFilter_));
+    };
+    player_ = build();
+    if (settings_.at(kSubwooferEnabled) == "true" && lacksSubwooferOutputs()) {
+      settings_.at(kSubwooferEnabled) = "false";
+      persistOverrides();
+      player_.reset();
+      player_ = build();
+    }
     updateRoomCorrection();
     std::string volumeError;
     if (!player_->configureVolume(effectiveVolumeMode(), "", &volumeError)) {
@@ -1279,6 +1345,12 @@ void NativePlayer::emit(renderer_pb::Envelope &env) {
   }
 }
 
+bool NativePlayer::lacksSubwooferOutputs() const {
+  return player_ && player_->outputChannelCounts() &&
+         std::ranges::none_of(*player_->outputChannelCounts(),
+                              [](unsigned count) { return count >= 3; });
+}
+
 void NativePlayer::fillConfig(renderer_pb::ConfigSection &out) const {
   out.set_path("output");
   out.set_title("Output");
@@ -1306,7 +1378,8 @@ void NativePlayer::fillConfig(renderer_pb::ConfigSection &out) const {
       "allows other apps to play audio too. Changing the device sets Native DSD "
       "and DoP back to Automatic, as the new card may not support them, and "
       "switches Card mixer volume to Automatic when the new card has no volume "
-      "control.");
+      "control. A stereo-only device switches the subwoofer off and keeps "
+      "your saved speaker assignments.");
   device->set_description(
       "Changing the device interrupts playback and sets Native DSD and DoP back "
       "to Automatic.");
@@ -1375,6 +1448,16 @@ void NativePlayer::fillConfig(renderer_pb::ConfigSection &out) const {
   addCapability("output.sample_rate", "Sample rate",
                 maxRate ? sampleRate.str() : "Unavailable");
 
+  if (player_ && player_->outputChannelCounts()) {
+    std::ostringstream widths;
+    for (const unsigned count : *player_->outputChannelCounts()) {
+      if (widths.tellp() > 0)
+        widths << ", ";
+      widths << count;
+    }
+    addCapability("output.channel_counts", "PCM channel counts", widths.str());
+  }
+
   declare(out, *findKnob(kDirect), settings_, defaultSettings());
 
   renderer_pb::ConfigField *mode = out.add_fields();
@@ -1416,8 +1499,18 @@ void NativePlayer::fillConfig(renderer_pb::ConfigSection &out) const {
   startCeiling->set_widget(renderer_pb::CONFIG_WIDGET_SLIDER);
 
   for (const Knob &knob : kOutputKnobs) {
-    if (std::string_view(knob.path) != kDirect)
-      declare(out, knob, settings_, defaultSettings());
+    if (std::string_view(knob.path) == kDirect)
+      continue;
+    auto &field = declare(out, knob, settings_, defaultSettings());
+    if (std::string_view(knob.path) == kSubwooferEnabled &&
+        field.value() == "false" && lacksSubwooferOutputs()) {
+      field.set_read_only(true);
+      field.set_description(
+          "The subwoofer requires at least three output channels.");
+    }
+    if (std::string_view(knob.path) == kSubwooferCutoff &&
+        settings_.at(kSubwooferEnabled) == "false")
+      field.set_apply(renderer_pb::APPLY_COST_INSTANT);
   }
   if (direct())
     restrictToDirect(out);
@@ -1441,6 +1534,23 @@ bool NativePlayer::applySetting(const std::string &path,
     error = "unknown DSD output mode";
     return false;
   }
+  const bool enablingSub = path == kSubwooferEnabled && value == "true";
+  const auto &dsdMode = settings_.at("output.dsd_mode");
+  if (enablingSub && lacksSubwooferOutputs()) {
+    error = "The subwoofer requires an output with at least three PCM channels";
+    return false;
+  }
+  if (enablingSub && (direct() || dsdMode == "native" || dsdMode == "dop")) {
+    error = "2.1 output needs Direct output off and DSD set to Automatic, PCM "
+            "or Disabled";
+    return false;
+  }
+  if (settings_.at(kSubwooferEnabled) == "true" &&
+      ((path == kDirect && value == "true") ||
+       (path == "output.dsd_mode" && (value == "native" || value == "dop")))) {
+    error = "Turn off 2.1 speaker output before selecting passthrough";
+    return false;
+  }
   if (direct() && ((path == "output.volume_mode" && value == "software") ||
                    (path == "output.dsd_mode" && value == "pcm") ||
                    convertsDsd(path))) {
@@ -1450,12 +1560,14 @@ bool NativePlayer::applySetting(const std::string &path,
   // Sizes and durations, which the graph reads as unsigned: a negative one
   // throws where it is read, which is halfway into the next track. The service
   // refuses what a knob's declared range excludes before it ever reaches here.
-  if (value.starts_with("-") && findKnob(path) != nullptr) {
+  if (const Knob *knob = findKnob(path); knob &&
+      knob->type == renderer_pb::CONFIG_FIELD_TYPE_INT && value.starts_with('-')) {
     error = "must not be negative";
     return false;
   }
-  // The playing graph takes a live key at once, and only the values it has.
-  if (appliesLive(path) && !knobTakes(path, value, error)) {
+  if ((appliesLive(path) || path == kSubwooferEnabled ||
+       path == kSubwooferMap || path == kSubwooferCutoff) &&
+      !knobTakes(path, value, error)) {
     return false;
   }
   if (setting->second == value) {
@@ -1531,7 +1643,8 @@ bool NativePlayer::applySetting(const std::string &path,
       restatePlayback();
     }
   } else if (graphKeys().contains(path)) {
-    rebuildPlayer();
+    if (path != kSubwooferCutoff || settings_.at(kSubwooferEnabled) == "true")
+      rebuildPlayer();
   } else if (path == "output.volume_mode" && player_) {
     // A downstream session override outranks the configured value until it ends.
     if (!sessionForcedFixed_) {
@@ -1740,5 +1853,5 @@ void NativePlayer::fillCapabilities(renderer_pb::Capabilities &out) const {
   for (const char *kind : signal_step::kAll) {
     dsp->add_steps(kind);
   }
-  dsp->set_max_output_channels(kPcmDeviceChannels);
+  dsp->set_max_output_channels(kPlanarChannels);
 }

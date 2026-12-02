@@ -979,3 +979,66 @@ TEST(OutputStage, SimultaneousVolumeAndPreampRampsMultiplyAtEachFrame) {
     }
   }
 }
+
+TEST(OutputStage, SubwooferCrossoverTracksRateAndResetsOnSeek) {
+  for (unsigned rate : {44100u, 96000u, 384000u}) {
+    const StreamAudioFormat mono{rate, 1, 64, PCM_FLOAT64_LE};
+    std::vector<double> tone(rate);
+    for (size_t i = 0; i < tone.size(); ++i)
+      tone[i] = 0.5 * std::sin(2 * std::numbers::pi * 120 * i / rate);
+    auto source = std::make_shared<PcmSource>(mono, asBytes(tone));
+    OutputStage stage({}, 1, {}, SpeakerMap::parse("R SUB L -"), 120);
+    stage.connectTo(source);
+    const auto bytesPerFrame = sizeof(double) * 4;
+    EXPECT_EQ(stage.waitForData({}, 17 * bytesPerFrame), 17 * bytesPerFrame);
+    EXPECT_EQ(stage.waitForDataFor({}, std::chrono::milliseconds(1),
+                                   9 * bytesPerFrame),
+              9 * bytesPerFrame);
+    EXPECT_EQ(stage.read(nullptr, bytesPerFrame - 1), 0u);
+    const auto output = readSamples<double>(stage, rate * 4);
+    ASSERT_EQ(output.size(), rate * 4);
+    EXPECT_EQ(stage.streamReadPosition(), rate);
+    double peak = 0, difference = 0;
+    for (size_t i = rate / 2; i < rate; ++i) {
+      const auto *frame = &output[i * 4];
+      ASSERT_EQ(frame[0], frame[2]);
+      ASSERT_EQ(frame[3], 0);
+      peak = std::max(peak, std::abs(frame[0]));
+      difference = std::max(difference, std::abs(frame[0] - frame[1]));
+    }
+    EXPECT_NEAR(peak, 0.25, 0.0001);
+    EXPECT_LT(difference, 1e-8);
+    ASSERT_EQ(stage.seekTo(0), 0u);
+    EXPECT_EQ(asBytes(output), readAll(stage, bytesPerFrame * 73 + 1));
+  }
+}
+
+TEST(OutputStage, OppositePolarityBassCancelsInTheSubwoofer) {
+  std::vector<double> stereo;
+  for (size_t i = 0; i < kRate; ++i) {
+    const double sample = std::sin(2 * std::numbers::pi * 40 * i / kRate);
+    stereo.insert(stereo.end(), {sample, -sample});
+  }
+  OutputStage stage({}, 1, {}, SpeakerMap{}, 80);
+  stage.connectTo(
+      std::make_shared<PcmSource>(pcm(PCM_FLOAT64_LE), asBytes(stereo)));
+  const auto output = readSamples<double>(stage, kRate * 3);
+  ASSERT_EQ(output.size(), kRate * 3);
+  for (size_t i = 0; i < kRate; ++i) {
+    ASSERT_EQ(output[i * 3], -output[i * 3 + 1]);
+    ASSERT_EQ(output[i * 3 + 2], 0);
+  }
+}
+
+TEST(OutputStage, SubwooferUsesTheCorrectedStereoPairAndFollowsVolume) {
+  auto profile = std::make_shared<peq::Profile>();
+  profile->left = {{peq::Type::HighPass, 150, 0, 0.707}};
+  OutputStage stage({}, 1, {}, SpeakerMap{}, 80);
+  stage.setRoomEq({profile, 0});
+  stage.setGain(0.25);
+  stage.connectTo(std::make_shared<PcmSource>(
+      pcm(PCM_FLOAT64_LE), asBytes(std::vector<double>(2 * kRate, 0.5))));
+  const auto output = readSamples<double>(stage, 3 * kRate);
+  ASSERT_EQ(output.size(), 3 * kRate);
+  EXPECT_NEAR(output.back(), 0.0625, 1e-9);
+}

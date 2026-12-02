@@ -1,4 +1,5 @@
 #include "PlaybackPcm.h"
+#include "dsp/output/PlanarPcm.h"
 
 #include <algorithm>
 #include <cctype>
@@ -120,4 +121,36 @@ std::expected<PlaybackPcm, int> openPlayback(const std::string &device,
   std::unique_ptr<snd_config_t, decltype(&snd_config_unref)> owned(
       config, snd_config_unref);
   return openPlayback(device, mode, config);
+}
+
+std::optional<std::vector<unsigned>>
+probePcmChannelCounts(const std::string &device) {
+  const auto opened =
+      openPlayback(device, SND_PCM_NONBLOCK | SND_PCM_NO_AUTO_CHANNELS);
+  if (!opened)
+    return std::nullopt;
+  std::unique_ptr<snd_pcm_t, decltype(&snd_pcm_close)> pcm(opened->handle,
+                                                           snd_pcm_close);
+  snd_pcm_hw_params_t *params;
+  snd_pcm_hw_params_alloca(&params);
+  if (snd_pcm_hw_params_any(pcm.get(), params) < 0)
+    return std::nullopt;
+
+  snd_pcm_format_mask_t *formats;
+  snd_pcm_format_mask_alloca(&formats);
+  snd_pcm_format_mask_none(formats);
+  for (const auto format : {SND_PCM_FORMAT_S16_LE, SND_PCM_FORMAT_S24_LE,
+                            SND_PCM_FORMAT_S24_3LE, SND_PCM_FORMAT_S32_LE,
+                            SND_PCM_FORMAT_FLOAT_LE, SND_PCM_FORMAT_FLOAT64_LE})
+    snd_pcm_format_mask_set(formats, format);
+  std::vector<unsigned> counts;
+  if (snd_pcm_hw_params_set_access(pcm.get(), params,
+                                   SND_PCM_ACCESS_MMAP_INTERLEAVED) == 0 &&
+      snd_pcm_hw_params_set_format_mask(pcm.get(), params, formats) == 0) {
+    for (unsigned count = 1; count <= kPlanarChannels; ++count) {
+      if (snd_pcm_hw_params_test_channels(pcm.get(), params, count) == 0)
+        counts.push_back(count);
+    }
+  }
+  return counts;
 }

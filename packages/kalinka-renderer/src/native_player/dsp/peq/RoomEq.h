@@ -15,6 +15,9 @@ struct Section {
   Stereo b0{1, 1}, b1{}, b2{}, a1{}, a2{};
   bool operator==(const Section &) const = default;
 };
+/// One biquad with the same frequency response on both lanes.
+Section stereoSection(const Band &band, unsigned rate);
+
 struct Cascade {
   std::array<Section, kBands> sections{};
   size_t count = 0;

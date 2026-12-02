@@ -44,11 +44,11 @@ dsdPcmRate(unsigned dsdRate, std::span<const StreamAudioFormat> device,
   if (device.empty())
     return base * wanted.value_or(4);
   const auto taken = [&device, base](unsigned multiple) {
-    return std::ranges::any_of(device, [rate = base * multiple](
-                                           const StreamAudioFormat &format) {
-      return !isDsd(format.sampleFormat) && format.sampleRate == rate &&
-             format.channels == kPcmDeviceChannels;
-    });
+    return std::ranges::any_of(
+        device, [rate = base * multiple](const StreamAudioFormat &format) {
+          return !isDsd(format.sampleFormat) && format.sampleRate == rate &&
+                 format.channels >= kPcmDeviceChannels;
+        });
   };
   if (wanted && taken(*wanted))
     return base * *wanted;

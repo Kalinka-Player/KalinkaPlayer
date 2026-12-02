@@ -9,6 +9,8 @@
 #include "dsp/output/OutputFormat.h"
 #include "dsp/output/PlanarPcm.h"
 #include "dsp/output/Quantiser.h"
+#include "dsp/output/SpeakerMap.h"
+#include "dsp/output/Subwoofer.h"
 #include "dsp/peq/RoomEq.h"
 
 #include <array>
@@ -54,7 +56,9 @@ public:
   /// @param device What the device was probed to take; empty when unknown.
   explicit OutputStage(std::vector<StreamAudioFormat> device,
                        uint64_t seed = std::random_device{}(),
-                       std::vector<unsigned> firRates = {});
+                       std::vector<unsigned> firRates = {},
+                       std::optional<SpeakerMap> speakerMap = {},
+                       unsigned cutoffHz = kDefaultCrossoverHz);
   ~OutputStage() override;
 
   void connectTo(std::shared_ptr<AudioGraphOutputNode> source) override;
@@ -135,6 +139,8 @@ private:
 
   const std::vector<StreamAudioFormat> device;
   const std::vector<unsigned> firRates;
+  const std::optional<SpeakerMap> speakerMap;
+  std::optional<Subwoofer> subwoofer;
   std::shared_ptr<AudioGraphOutputNode> upstream;
   int upstreamCallback = -1;
   std::atomic<double> target{1.0};
