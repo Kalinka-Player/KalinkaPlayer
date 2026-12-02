@@ -110,14 +110,14 @@ async def test_an_index_set_up_again_mid_download_waits_for_that_download(
     fetches: list[str] = []
     release = threading.Event()
 
-    def urlretrieve(url, filename):
+    def fetch_whole(url, dest, **kwargs):
         fetches.append(url)
         release.wait(5)
-        con = sqlite3.connect(filename)
+        con = sqlite3.connect(dest)
         con.execute("CREATE TABLE meta (key TEXT, value TEXT)")
         con.commit()
         con.close()
-        return filename, None
+        return True
 
     fetch = mood_search.download_file
     first_in, second_in = threading.Event(), threading.Event()
@@ -126,7 +126,7 @@ async def test_an_index_set_up_again_mid_download_waits_for_that_download(
         (second_in if first_in.is_set() else first_in).set()
         return fetch(url, dest)
 
-    monkeypatch.setattr(mood_search.urllib.request, "urlretrieve", urlretrieve)
+    monkeypatch.setattr(mood_search.downloads, "download_file", fetch_whole)
     monkeypatch.setattr(mood_search, "download_file", download_file)
     path = str(tmp_path / "jamendo_index_v2.sqlite")
 
