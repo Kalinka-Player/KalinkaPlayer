@@ -35,6 +35,7 @@ class ReleaseInstallerTests(unittest.TestCase):
             DPKG_LOCKED="0",
             REPAIR_REMOVES="",
             REPAIR_FAILS="0",
+            DPKG_ARCH="amd64",
         )
         self.installed = {}
         self.installer = self.root / "install-release.sh"
@@ -115,6 +116,13 @@ status.write_text(json.dumps(states))
             "dpkg",
             """#!/usr/bin/env python3
 import json, os, pathlib, sys
+if sys.argv[1] == "--compare-versions":  # Only "<release> lt <release>", for Ubuntu's.
+    left, _, right = sys.argv[2:]
+    release = lambda version: [int(n) for n in version.split(".")]
+    sys.exit(0 if release(left) < release(right) else 1)
+if sys.argv[1] == "--print-architecture":
+    print(os.environ["DPKG_ARCH"])
+    sys.exit(0)
 root = pathlib.Path(os.environ["FIXTURE"])
 with (root / "dpkg.jsonl").open("a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
@@ -256,6 +264,57 @@ else:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assert_packages(self.base_names + [self.bluetooth, self.web])
                 self.assertNotIn("skipping the Bluetooth plugin", result.stderr)
+
+    def test_ubuntu_2404_gets_the_server_and_the_flatpak_instead_of_a_renderer(self):
+        self.env["KALINKA_RENDERER"] = "1"
+        no_package = (
+            ">> note: no renderer package for Ubuntu 24.04 (need 26.04 or newer), so "
+            "the\n   server below installs without one, and the browser player plays "
+            "the audio.\n"
+        )
+        flatpak = (
+            "   For a renderer on this machine, install the Flatpak instead:\n"
+            "   https://github.com/Kalinka-Player/KalinkaPlayer/blob/main/"
+            "packages/kalinka-renderer/flatpak/README.md\n"
+        )
+        for arch, says in [
+            ("amd64", no_package + flatpak),
+            ("arm64", no_package + flatpak),
+            ("armhf", no_package),
+        ]:
+            with self.subTest(arch=arch):
+                self.env["DPKG_ARCH"] = arch
+                result = self.run_installer()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_packages(self.base_names + [self.web])
+                self.assertIn(says, result.stderr)
+                if arch == "armhf":
+                    self.assertNotIn("Flatpak", result.stderr)
+                self.assertNotIn("Installing the renderer", result.stdout)
+                self.assertNotIn(
+                    "https://kalinkaplayer.com/install-renderer.sh",
+                    self.calls("requests"),
+                )
+                self.assertNotIn("the renderer could not be installed", result.stderr)
+                self.assertEqual(self.calls("dpkg"), [])
+
+    def test_other_platforms_run_the_renderer_installer(self):
+        self.env["KALINKA_RENDERER"] = "1"
+        (self.root / "install-renderer.sh").write_text(
+            "echo '>> the renderer installer ran'\n"
+        )
+        for distro, version in [("ubuntu", "26.04"), ("debian", "13")]:
+            with self.subTest(distro=distro, version=version):
+                self.platform(distro, version)
+                result = self.run_installer()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(
+                    ">> Installing the renderer on this machine ...\n"
+                    ">> the renderer installer ran\n",
+                    result.stdout,
+                )
+                self.assertNotIn("the renderer could not be installed", result.stderr)
+                self.assertNotIn("no renderer package for Ubuntu", result.stderr)
 
     def test_old_bundles_work_with_latest_and_each_supported_version_spelling(self):
         self.release = self.asset_release("kalinka-v5.17.0", self.base_names)
