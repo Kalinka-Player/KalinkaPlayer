@@ -279,12 +279,25 @@ install_renderer() {
 
 if [ "${KALINKA_RENDERER:-1}" != "0" ]; then
   echo
-  echo ">> Installing the renderer on this machine ..."
-  if ! install_renderer; then
-    echo ">> note: the renderer could not be installed — the server install" >&2
-    echo "   below still goes ahead, and the browser player plays audio in the" >&2
-    echo "   browser. Install it later with scripts/install-renderer.sh, or set" >&2
-    echo "   KALINKA_RENDERER=0 to skip this step." >&2
+  # install-renderer.sh refuses these, and the note on a failed install would send the owner back to it.
+  if [ "$ID" = ubuntu ] && dpkg --compare-versions "${VERSION_ID:-0}" lt 26.04; then
+    echo ">> note: no renderer package for Ubuntu $VERSION_ID (need 26.04 or newer), so the" >&2
+    echo "   server below installs without one, and the browser player plays the audio." >&2
+    # Releases carry Flatpak bundles for x86_64 and aarch64 only.
+    case "$(dpkg --print-architecture)" in
+      amd64|arm64)
+        echo "   For a renderer on this machine, install the Flatpak instead:" >&2
+        echo "   https://github.com/${REPO}/blob/main/packages/kalinka-renderer/flatpak/README.md" >&2
+        ;;
+    esac
+  else
+    echo ">> Installing the renderer on this machine ..."
+    if ! install_renderer; then
+      echo ">> note: the renderer could not be installed — the server install" >&2
+      echo "   below still goes ahead, and the browser player plays audio in the" >&2
+      echo "   browser. Install it later with scripts/install-renderer.sh, or set" >&2
+      echo "   KALINKA_RENDERER=0 to skip this step." >&2
+    fi
   fi
 fi
 
