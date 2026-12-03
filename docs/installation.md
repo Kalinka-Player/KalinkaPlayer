@@ -188,6 +188,8 @@ A Raspberry Pi 1, Pi 2 or original Pi Zero is not among them, but it can be an o
 
 The server needs Python 3.11 or newer, which all of these have: on an older system, such as Ubuntu 22.04, the script stops before it downloads anything.
 
+A plugin that apt cannot install on your system is left out, and the script quotes what apt says it is missing. On Bookworm and Ubuntu 24.04 that is the Bluetooth plugin, as their BlueZ is too old for it.
+
 `cat /etc/os-release` tells you which one you have. Open a terminal on that computer, or log in to it over SSH, and run:
 
 ```bash

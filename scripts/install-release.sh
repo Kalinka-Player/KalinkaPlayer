@@ -6,7 +6,8 @@
 # with apt so system dependencies are pulled in automatically. Every package
 # in the bundle — server, plugins, SDK — is pure Python and arch-independent
 # (_all), so the same artifacts install on any machine.
-# Ubuntu 24.04 skips the Bluetooth plugin: its BlueALSA package is too old.
+# A plugin apt cannot install beside the rest of the bundle is left out, as the
+# Bluetooth plugin is on Debian 12 and Ubuntu 24.04, whose BlueZ is too old.
 #
 # Some pieces ship on their own release trains and are installed alongside,
 # each best-effort so a lookup failure only warns:
@@ -75,11 +76,8 @@ fi
 
 have python3 || die "python3 is required (it is also a runtime dependency of the server)"
 
-# Keep platform exclusions independent of the requested Kalinka version: this
-# script is served from main, including when installing older release bundles.
-ID="" VERSION_ID="" PRETTY_NAME=""
+PRETTY_NAME=""
 [ -r /etc/os-release ] && . /etc/os-release
-PLATFORM="${ID:-unknown}-${VERSION_ID:-unknown}"
 
 # apt refuses the server on an older system python3, whatever comes first on PATH.
 SYSTEM_PYTHON=/usr/bin/python3
@@ -159,7 +157,6 @@ for r in (data if isinstance(data, list) else [data]):
 PY
 cat > "$PARSER" <<'PY'
 import sys, json
-platform = sys.argv[1]
 data = json.load(sys.stdin)
 rel = None
 if isinstance(data, list):
@@ -179,11 +176,6 @@ urls = []
 for name, url in assets.items():
     if not name.endswith("_all.deb"):
         continue
-    if platform == "ubuntu-24.04" and name.startswith("kalinka-plugin-bluetooth_"):
-        sys.stderr.write(
-            "note: skipping the Bluetooth plugin on Ubuntu 24.04; "
-            "its BlueALSA package is older than the plugin requires.\n")
-        continue
     urls.append(url)
 if not any(n.startswith("kalinka-server_") and n.endswith("_all.deb")
            for n in assets):
@@ -196,7 +188,7 @@ print(rel["tag_name"])
 for u in urls:
     print(u)
 PY
-parsed="$(printf '%s' "$json" | python3 "$PARSER" "$PLATFORM")" \
+parsed="$(printf '%s' "$json" | python3 "$PARSER")" \
   || die "failed to parse release metadata"
 
 TAG="$(printf '%s\n' "$parsed" | sed -n '1p')"
@@ -339,10 +331,14 @@ report_missing_extras() {
 
 deb_package() { local name="${1##*/}"; printf '%s' "${name%%_*}"; }
 
-deb_wanted() {  # deb_wanted <package>_<version>_<arch>.deb -> "installed <version>"
+deb_version() {  # deb_version <package>_<version>_<arch>.deb -> <version>
   local version="${1##*/}"
   version="${version#*_}"
-  printf 'installed %s' "${version%_*}"
+  printf '%s' "${version%_*}"
+}
+
+deb_wanted() {  # deb_wanted <package>_<version>_<arch>.deb -> "installed <version>"
+  printf 'installed %s' "$(deb_version "$1")"
 }
 
 dpkg_state() {  # dpkg_state <package> -> "<status> <version>", or nothing when dpkg has no record
@@ -351,7 +347,70 @@ dpkg_state() {  # dpkg_state <package> -> "<status> <version>", or nothing when 
   printf '%s' "${state% }"
 }
 
-# Only a note: Bookworm's repair, for one, removes the Bluetooth plugin it has no BlueZ for.
+apt_simulation() {  # apt_simulation <deb>... -> apt's report; fails where apt would refuse them
+  # C keeps quoted apt lines in English; -y as below, the only way apt refuses a held package.
+  LC_ALL=C apt-get -s -y install --no-install-recommends "$@" 2>&1
+}
+
+apt_removes() {  # apt_removes <package> < apt's report -> whether apt would remove <package>
+  local line
+  while IFS= read -r line; do
+    case "$line" in
+      "Remv $1 "* | "Remv $1:"*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+apt_refusal() {  # apt_refusal <package> < apt's report -> its lines about <package>, else its first error
+  local line mine=0 said=0 error=""
+  while IFS= read -r line; do
+    case "$line" in
+      " $1 : "* | " $1:"*" : "*) mine=1 line="${line#* : }" ;;
+      "  "*) ;;
+      *) mine=0 ;;
+    esac
+    if [ "$mine" = 1 ]; then
+      echo "   ${line#"${line%%[! ]*}"}"
+      said=1
+    elif [ -z "$error" ] && [[ $line == E:* || $line == Error:* ]]; then
+      error="$line"
+    fi
+  done
+  [ "$said" = 1 ] || [ -z "$error" ] || echo "   $error"
+}
+
+# One plugin apt cannot install fails the whole bundle's install, as BlueZ did on Debian 12.
+leave_out_unmet_plugins() {
+  local deb package report rest_report state rest=() plugins=()
+  for deb in "$TMPDIR_DL"/*.deb; do
+    case "$(deb_package "$deb")" in
+      kalinka-plugin-sdk) rest+=("$deb") ;;
+      kalinka-plugin-*) plugins+=("$deb") ;;
+      *) rest+=("$deb") ;;
+    esac
+  done
+  apt_simulation "${rest[@]}" "${plugins[@]}" >/dev/null && return 0
+  # Leaving plugins out cannot help a bundle apt refuses without them, and the install below says why.
+  rest_report="$(apt_simulation "${rest[@]}")" || return 0
+  for deb in "${plugins[@]}"; do
+    report="$(apt_simulation "${rest[@]}" "$deb")" && continue
+    package="$(deb_package "$deb")"
+    echo ">> note: skipping $package, which apt cannot install here:" >&2
+    apt_refusal "$package" <<< "$report" >&2
+    state="$(dpkg_state "$package")"
+    if [ "${state%% *}" = installed ]; then
+      if apt_removes "$package" <<< "$rest_report"; then
+        echo "   Its installed ${state#installed } is removed: apt cannot keep it beside the rest of the bundle." >&2
+      else
+        echo "   Its installed ${state#installed } stays, not upgraded to $(deb_version "$deb")." >&2
+      fi
+    fi
+    rm -f "$deb"
+  done
+}
+
+# Only a note: the server runs without a plugin the repair removed.
 report_missing_debs() {
   local deb package wanted state missing=0
   for deb in "$TMPDIR_DL"/*.deb; do
@@ -370,6 +429,8 @@ if [ "${NO_APT_UPDATE:-0}" != "1" ]; then
   $SUDO apt-get "${APT_OPTS[@]}" update
 fi
 
+leave_out_unmet_plugins
+
 # The bundle's postinst starts kalinka.service, which looks for fpcalc only then.
 install_extras
 
@@ -384,13 +445,14 @@ if [ "${KALINKA_REINSTALL:-0}" = 1 ]; then
   $SUDO rm -rf /opt/kalinka/venv
 fi
 
-echo ">> Installing ${#URLS[@]} package(s) with apt ..."
+debs=("$TMPDIR_DL"/*.deb)
+echo ">> Installing ${#debs[@]} package(s) with apt ..."
 # apt resolves install order among the bundle packages (server depends on the
 # SDK) and pulls system dependencies from the configured repos. A leading ./ or
 # absolute path tells apt these are local files, not repo package names.
-if ! $SUDO "${APT_INSTALL[@]}" "${BUNDLE_OPTS[@]}" "$TMPDIR_DL"/*.deb; then
+if ! $SUDO "${APT_INSTALL[@]}" "${BUNDLE_OPTS[@]}" "${debs[@]}"; then
   echo ">> apt-get install failed; falling back to dpkg -i + apt-get -f install"
-  $SUDO dpkg -i "$TMPDIR_DL"/*.deb || true
+  $SUDO dpkg -i "${debs[@]}" || true
   $SUDO "${APT_INSTALL[@]}" -f \
     || die "$TAG is not installed: apt could not repair the failed install. apt's output above says why."
 fi
@@ -428,7 +490,7 @@ echo
 echo ">> Installed:"
 for pkg in kalinka-server kalinka-plugin-sdk kalinka-plugin-localfiles \
            kalinka-plugin-musiccast kalinka-plugin-jamendo kalinka-plugin-upnp \
-           kalinka-plugin-dummydevice kalinka-web kalinka-kiosk \
+           kalinka-plugin-dummydevice kalinka-plugin-bluetooth kalinka-web kalinka-kiosk \
            kalinka-renderer; do
   dpkg-query -W -f='   ${Package} ${Version}\n' "$pkg" 2>/dev/null || true
 done

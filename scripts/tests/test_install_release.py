@@ -10,6 +10,20 @@ from pathlib import Path
 
 INSTALLER = Path(__file__).resolve().parents[1] / "install-release.sh"
 
+BLUETOOTH = "kalinka-plugin-bluetooth"
+# What each system's apt says of the Bluetooth plugin it refuses, under LC_ALL=C.
+BOOKWORM_REFUSAL = [
+    "Depends: bluez (>= 5.79) but it is not going to be installed",
+    "Depends: bluez-alsa-utils (>= 4.3.1) but it is not going to be installed",
+    "Depends: bluez-obexd (>= 5.79) but it is not going to be installed",
+]
+UBUNTU_2404_REFUSAL = [
+    "Depends: bluez (>= 5.79) but 5.72-0ubuntu5.4 is to be installed",
+    "Depends: bluez-alsa-utils (>= 4.3.1) but it is not going to be installed",
+    "Depends: bluez-obexd (>= 5.79) but 5.72-0ubuntu5.4 is to be installed",
+]
+SKIPPED = f">> note: skipping {BLUETOOTH}, which apt cannot install here:\n"
+
 
 class ReleaseInstallerTests(unittest.TestCase):
     def setUp(self):
@@ -35,8 +49,11 @@ class ReleaseInstallerTests(unittest.TestCase):
             DPKG_LOCKED="0",
             REPAIR_REMOVES="",
             REPAIR_FAILS="0",
+            HELD="",
+            APT_REMOVES="",
         )
         self.installed = {}
+        self.refused = {BLUETOOTH: UBUNTU_2404_REFUSAL}
         self.installer = self.root / "install-release.sh"
         # Only redirect the OS identity file and the system's Python, which is
         # the real one unless a test stands one in; run the full installer unchanged.
@@ -86,18 +103,58 @@ else:
 import json, os, pathlib, sys
 root = pathlib.Path(os.environ["FIXTURE"])
 args = sys.argv[1:]
-with (root / "apt.jsonl").open("a") as log:
-    log.write(json.dumps(args) + "\\n")
-if "-s" in args:
-    sys.exit(1)  # Optional OS packages are outside this fixture.
 packages = [pathlib.Path(a) for a in args if a.endswith(".deb")]
 assert all(p.is_file() for p in packages), packages
-if packages and os.environ["FAIL_BUNDLE"] == "1":
-    sys.exit(1)
+names = [p.name.split("_")[0] for p in packages]
+refused = json.loads((root / "refused.json").read_text())
+broken = [name for name in names if name in refused]
+# apt refuses to change a held package only under -y.
+held = [n for n in names if n in os.environ["HELD"].split() and "-y" in args]
+states = json.loads((root / "status.json").read_text())
+# What apt removes when the bundle comes without it.
+removes = [
+    p for p in os.environ["APT_REMOVES"].split() if p in states and p not in names
+]
+if "-s" in args:
+    if not packages:
+        sys.exit(1)  # Optional OS packages are outside this fixture.
+    # A simulation takes no lock and installs nothing, so it goes in a log of its own.
+    with (root / "simulations.jsonl").open("a") as log:
+        log.write(json.dumps(names) + "\\n")
+    if held:
+        print("The following held packages will be changed:")
+        print("  " + " ".join(held))
+        print("E: Held packages were changed and -y was used without "
+              "--allow-change-held-packages.")
+        sys.exit(100)
+    if not broken:
+        for package in removes:
+            print(f"Remv {package} [{states[package].split()[1]}]")
+        sys.exit(0)
+    # apt words its report in the system's language, here German, unless asked in C.
+    say = print if os.environ.get("LC_ALL") == "C" else (
+        lambda line: print(line.replace("Depends:", "Hängt ab von:")))
+    say("The following packages have unmet dependencies:")
+    errors = []
+    for name in broken:
+        reasons = [line for line in refused[name] if not line.startswith("E: ")]
+        errors += [line for line in refused[name] if line.startswith("E: ")]
+        for i, reason in enumerate(reasons):
+            say((f" {name} : " if i == 0 else " " * (len(name) + 4)) + reason)
+    unresolved = "E: Unable to correct problems, you have held broken packages."
+    for error in errors or [unresolved]:
+        say(error)
+    sys.exit(100)
+with (root / "apt.jsonl").open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+if packages and (broken or held or os.environ["FAIL_BUNDLE"] == "1"):
+    sys.exit(100)
 if "-f" in args and os.environ["REPAIR_FAILS"] == "1":
     sys.exit(100)
 status = root / "status.json"
-states = json.loads(status.read_text())
+if packages:
+    for package in removes:
+        del states[package]
 for package, version, _ in (p.name.split("_") for p in packages):
     states[package] = f"installed {version}"
 if "-f" in args:
@@ -207,6 +264,7 @@ else:
         for log in self.root.glob("*.jsonl"):
             log.unlink()
         (self.root / "status.json").write_text(json.dumps(self.installed))
+        (self.root / "refused.json").write_text(json.dumps(self.refused))
         return subprocess.run(
             ["bash", "-s", "--", *args]
             if piped
@@ -219,7 +277,7 @@ else:
             check=False,
         )
 
-    def assert_packages(self, names):
+    def assert_packages(self, names, left_out=()):
         downloaded = {
             url.rsplit("/", 1)[1]
             for url in self.calls("requests")
@@ -231,31 +289,167 @@ else:
             for a in call
             if a.endswith(".deb")
         }
-        self.assertEqual(downloaded, set(names))
+        self.assertEqual(downloaded, set(names) | set(left_out))
         self.assertEqual(installed, set(names))
 
-    def test_ubuntu_2404_excludes_bluetooth_before_download_and_install(self):
+    def assert_one_apt_install(self, result):
+        bundle_installs = [
+            call for call in self.calls("apt") if any(a.endswith(".deb") for a in call)
+        ]
+        self.assertEqual(len(bundle_installs), 1, bundle_installs)
+        self.assertNotIn("falling back", result.stdout)
+        self.assertEqual(self.calls("dpkg"), [])
+        self.assertNotIn("did not install", result.stderr)
+
+    @staticmethod
+    def skipped(result):
+        return [line for line in result.stderr.splitlines() if "skipping" in line]
+
+    @staticmethod
+    def quoted(*reasons):
+        return SKIPPED + "".join(f"   {reason}\n" for reason in reasons)
+
+    def test_a_plugin_apt_refuses_is_left_out_of_a_single_apt_install(self):
+        reason = "Depends: bluez-alsa-utils (>= 4.3.1) but 4.0.0 is to be installed"
+        self.refused = {BLUETOOTH: [reason]}
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_packages(self.base_names + [self.web])
-        self.assertIn("skipping the Bluetooth plugin on Ubuntu 24.04", result.stderr)
-        self.assertIn("kalinka-v5.17.0 installed", result.stdout)
-        self.assertNotIn("did not install", result.stderr)
-        self.assertEqual(self.calls("dpkg"), [])
+        self.assert_packages(self.base_names + [self.web], left_out=[self.bluetooth])
+        self.assert_one_apt_install(result)
+        self.assertEqual(len(self.skipped(result)), 1, result.stderr)
+        self.assertIn(self.quoted(reason), result.stderr)
+        self.assertIn(">> Installing 4 package(s) with apt ...", result.stdout)
+        self.assertIn(">> Done. kalinka-v5.17.0 installed.", result.stdout)
 
-    def test_other_platforms_keep_the_complete_bundle(self):
-        for distro, version in [
-            ("debian", "13"),
-            ("raspbian", "13"),
-            ("ubuntu", "22.04"),
-            ("ubuntu", "26.04"),
+    def test_bookworm_installs_without_bluetooth_and_with_no_fallback(self):
+        """Its Python 3.11 runs the server, and its BlueZ is older than the plugin's."""
+        self.platform("debian", "12")
+        self.python(3, 11, 2)
+        self.refused = {BLUETOOTH: BOOKWORM_REFUSAL}
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_packages(self.base_names + [self.web], left_out=[self.bluetooth])
+        self.assert_one_apt_install(result)
+        self.assertIn(self.quoted(*BOOKWORM_REFUSAL), result.stderr)
+        self.assertIn("kalinka-v5.17.0 installed", result.stdout)
+        self.assertNotIn("stays, not upgraded", result.stderr)
+
+    def test_a_left_out_plugin_already_installed_is_said_to_stay_as_it_was(self):
+        self.installed = {BLUETOOTH: "installed 5.16.0"}
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_packages(self.base_names + [self.web], left_out=[self.bluetooth])
+        self.assertIn(
+            "   Its installed 5.16.0 stays, not upgraded to 5.17.0.\n", result.stderr
+        )
+
+    def test_a_left_out_plugin_the_rest_of_the_bundle_removes_is_said_to_go(self):
+        """An installed plugin the new SDK no longer satisfies does not stay."""
+        self.installed = {BLUETOOTH: "installed 5.16.0"}
+        self.env["APT_REMOVES"] = BLUETOOTH
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_packages(self.base_names + [self.web], left_out=[self.bluetooth])
+        self.assert_one_apt_install(result)
+        self.assertIn(
+            "   Its installed 5.16.0 is removed: apt cannot keep it beside the rest "
+            "of the bundle.\n",
+            result.stderr,
+        )
+        self.assertNotIn("stays, not upgraded", result.stderr)
+
+    def test_a_held_plugin_is_left_out_rather_than_changed_by_the_fallback(self):
+        """The install's -y makes apt refuse what its simulation must refuse too."""
+        self.refused = {}
+        self.installed = {BLUETOOTH: "installed 5.16.0"}
+        self.env["HELD"] = BLUETOOTH
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_packages(self.base_names + [self.web], left_out=[self.bluetooth])
+        self.assert_one_apt_install(result)
+        self.assertIn(
+            self.quoted(
+                "E: Held packages were changed and -y was used without "
+                "--allow-change-held-packages."
+            )
+            + "   Its installed 5.16.0 stays, not upgraded to 5.17.0.\n",
+            result.stderr,
+        )
+
+    def test_ubuntu_2404_leaves_bluetooth_out_by_the_same_rule(self):
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_packages(self.base_names + [self.web], left_out=[self.bluetooth])
+        self.assert_one_apt_install(result)
+        self.assertIn(self.quoted(*UBUNTU_2404_REFUSAL), result.stderr)
+        self.assertIn("kalinka-v5.17.0 installed", result.stdout)
+
+    def test_a_bundle_apt_accepts_is_installed_whole_after_one_simulation(self):
+        """apt judges it, so a dependency met only through a Provides or an
+        alternative keeps the plugin, whatever /etc/os-release names."""
+        self.refused = {}
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_packages(self.base_names + [self.bluetooth, self.web])
+        self.assert_one_apt_install(result)
+        self.assertEqual(self.skipped(result), [])
+        self.assertEqual(len(self.calls("simulations")), 1)
+
+    def test_whatever_apt_refuses_a_plugin_for_is_quoted_from_it(self):
+        for case, reasons in [
+            ("no candidate", ["Depends: libfoo but it is not installable"]),
+            ("breaks", ["Breaks: bluez (<< 5.79) but 5.66-1 is to be installed"]),
+            ("pre-depends", ["PreDepends: dpkg (>= 1.22) but 1.21 is to be installed"]),
+            (
+                "alternatives",
+                [
+                    "Depends: bluez-alsa-utils (>= 4.3.1) but 4.0.0 is to be "
+                    "installed or",
+                    "bluealsa (>= 4.3.1) but it is not installable",
+                ],
+            ),
+            ("no line of its own", ["E: Invalid archive signature"]),
         ]:
-            with self.subTest(distro=distro, version=version):
-                self.platform(distro, version)
+            with self.subTest(case):
+                self.refused = {BLUETOOTH: reasons}
                 result = self.run_installer()
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assert_packages(self.base_names + [self.bluetooth, self.web])
-                self.assertNotIn("skipping the Bluetooth plugin", result.stderr)
+                self.assert_packages(
+                    self.base_names + [self.web], left_out=[self.bluetooth]
+                )
+                self.assert_one_apt_install(result)
+                self.assertIn(self.quoted(*reasons), result.stderr)
+
+    def test_each_plugin_is_judged_beside_the_rest_of_the_bundle(self):
+        """A plugin depends on the SDK and the server, which only the bundle brings."""
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rest = ["kalinka-plugin-sdk", "kalinka-server", "kalinka-web"]
+        self.assertEqual(
+            self.calls("simulations"),
+            [
+                [*rest, BLUETOOTH, "kalinka-plugin-localfiles"],
+                rest,
+                [*rest, BLUETOOTH],
+                [*rest, "kalinka-plugin-localfiles"],
+            ],
+        )
+
+    def test_no_plugin_is_left_out_where_apt_refuses_the_rest_too(self):
+        """Leaving the plugin out would not save the install; apt says why it fails."""
+        self.refused = {
+            BLUETOOTH: BOOKWORM_REFUSAL,
+            "kalinka-server": ["Depends: python3-venv but it is not installable"],
+        }
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.skipped(result), [])
+        self.assertEqual(len(self.calls("simulations")), 2)
+        self.assertIn(
+            self.bluetooth,
+            {Path(a).name for call in self.calls("apt") for a in call},
+        )
+        self.assertIn("falling back", result.stdout)
 
     def test_old_bundles_work_with_latest_and_each_supported_version_spelling(self):
         self.release = self.asset_release("kalinka-v5.17.0", self.base_names)
@@ -265,12 +459,12 @@ else:
                 result = self.run_installer(*args)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assert_packages(self.base_names + [self.web])
-                self.assertNotIn("skipping the Bluetooth plugin", result.stderr)
+                self.assertEqual(self.skipped(result), [])
 
     def test_explicit_version_also_excludes_bluetooth(self):
         result = self.run_installer("5.17.0")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_packages(self.base_names + [self.web])
+        self.assert_packages(self.base_names + [self.web], left_out=[self.bluetooth])
 
     def test_piped_installer_supports_current_and_old_bundles(self):
         for names in [self.base_names + [self.bluetooth], self.base_names]:
@@ -279,14 +473,17 @@ else:
                 self.feed()
                 result = self.run_installer("5.17.0", piped=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assert_packages(self.base_names + [self.web])
+                self.assert_packages(
+                    self.base_names + [self.web],
+                    left_out=[n for n in names if n == self.bluetooth],
+                )
 
     def test_repair_fallback_cannot_reintroduce_bluetooth(self):
         self.env["FAIL_BUNDLE"] = "1"
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stderr)
         names = self.base_names + [self.web]
-        self.assert_packages(names)
+        self.assert_packages(names, left_out=[self.bluetooth])
         self.assertEqual(
             {
                 Path(a).name
@@ -342,8 +539,9 @@ else:
         self.assertNotIn(">> Done", result.stdout)
 
     def test_another_package_the_repair_removes_is_named_and_the_server_runs(self):
-        """Bookworm has the server's Python, but not the BlueZ of the Bluetooth plugin."""
-        self.platform("debian", "12")
+        """apt's simulation accepts the plugin, and its install can still fail."""
+        self.platform("debian", "13")
+        self.refused = {}
         self.env.update(FAIL_BUNDLE="1", REPAIR_REMOVES="kalinka-plugin-bluetooth")
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -420,31 +618,15 @@ else:
         self.assertNotIn("Python 3.11 or newer", result.stderr)
         self.assertEqual(self.calls("requests"), [])
 
-    def test_python_311_installs(self):
-        self.platform("debian", "12")
-        self.python(3, 11, 2)
-        result = self.run_installer()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_packages(self.base_names + [self.bluetooth, self.web])
-        self.assertIn("kalinka-v5.17.0 installed", result.stdout)
-
     def test_an_older_python_first_on_path_is_not_the_systems(self):
         """A virtual environment or pyenv on PATH is not what apt installs against."""
         self.platform("debian", "13")
+        self.refused = {}
         self.python(3, 13, 5)
         user_bin = self.root / "user-bin"
         user_bin.mkdir()
         self.python(3, 10, 12, directory=user_bin)
         self.env["PATH"] = f"{user_bin}:{self.env['PATH']}"
-        result = self.run_installer()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_packages(self.base_names + [self.bluetooth, self.web])
-
-    def test_missing_os_release_preserves_selection_and_ignores_inherited_identity(
-        self,
-    ):
-        (self.root / "os-release").unlink()
-        self.env.update(ID="ubuntu", VERSION_ID="24.04")
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_packages(self.base_names + [self.bluetooth, self.web])

@@ -28,6 +28,7 @@ INSTALL_TESTS = REPO / "tests" / "install"
 MAKE = shutil.which("make")
 BASE = "example.invalid/debian:trixie"
 OLD_PYTHON_BASE = "example.invalid/ubuntu:22.04"
+BOOKWORM_BASE = "example.invalid/debian:bookworm"
 
 
 def _load_cases():
@@ -78,6 +79,7 @@ class MakeInstallTestTests(TemporaryDirectoryTest):
                 "install-test",
                 f"INSTALL_TEST_BASE={BASE}",
                 f"INSTALL_TEST_OLD_PYTHON_BASE={OLD_PYTHON_BASE}",
+                f"INSTALL_TEST_BOOKWORM_BASE={BOOKWORM_BASE}",
             ],
             env=dict(
                 os.environ,
@@ -135,15 +137,24 @@ sys.exit(1 if sys.argv[-1] == {unobtainable!r} else 0)
         calls = self.engine_calls()
         self.assertEqual(
             [call for call in calls if call[0] == "image"],
-            [["image", "inspect", base] for base in (BASE, OLD_PYTHON_BASE)],
+            [
+                ["image", "inspect", base]
+                for base in (BASE, OLD_PYTHON_BASE, BOOKWORM_BASE)
+            ],
         )
         self.assertEqual(
-            [call[0] for call in calls], ["image", "run", "run", "image", "run"]
+            [call[0] for call in calls],
+            ["image", "run", "run", "image", "run", "image", "run"],
         )
         runs = [call for call in calls if call[0] == "run"]
         self.assertEqual(
             [(run[-1], run[-4]) for run in runs],
-            [("debian", BASE), ("dietpi", BASE), ("old-python", OLD_PYTHON_BASE)],
+            [
+                ("debian", BASE),
+                ("dietpi", BASE),
+                ("old-python", OLD_PYTHON_BASE),
+                ("bookworm", BOOKWORM_BASE),
+            ],
         )
         for run in runs:
             self.assertEqual(run[:3], ["run", "--pull=never", "--rm"])
@@ -151,7 +162,7 @@ sys.exit(1 if sys.argv[-1] == {unobtainable!r} else 0)
             self.assertIn(f"{REPO}/tests/install:/kalinka/tests/install:ro,z", run)
             self.assertIn("GITHUB_TOKEN", run)
             self.assertEqual(run[-3:-1], ["bash", "/kalinka/tests/install/system.sh"])
-        for system in ("debian", "dietpi", "old-python"):
+        for system in ("debian", "dietpi", "old-python", "bookworm"):
             self.assertIn(
                 f"container output for {system}",
                 (self.logs / f"{system}.log").read_text(),
@@ -185,7 +196,7 @@ sys.exit(1 if sys.argv[-1] == {unobtainable!r} else 0)
             f"could not obtain {OLD_PYTHON_BASE}\n",
         )
         runs = [call[-1] for call in self.engine_calls() if call[0] == "run"]
-        self.assertEqual(runs, ["debian", "dietpi"])
+        self.assertEqual(runs, ["debian", "dietpi", "bookworm"])
 
     def test_an_image_two_systems_share_is_tried_once_and_fails_both(self):
         self.fake_engine(unobtainable=BASE)
@@ -203,7 +214,7 @@ sys.exit(1 if sys.argv[-1] == {unobtainable!r} else 0)
             [["image", "inspect", BASE], ["pull", BASE]],
         )
         self.assertEqual(
-            [call[-1] for call in calls if call[0] == "run"], ["old-python"]
+            [call[-1] for call in calls if call[0] == "run"], ["old-python", "bookworm"]
         )
 
     def test_a_system_without_its_image_is_refused(self):
@@ -298,12 +309,13 @@ class StandInTests(TemporaryDirectoryTest):
     def test_apt_get_leaves_repository_installs_and_repairs_to_apt(self):
         for args in (
             ("-s", "install", "--no-install-recommends", "--no-upgrade", "nfs-common"),
+            ("-s", "install", "--no-install-recommends", "/tmp/dl/x_1.0_all.deb"),
             ("install", "-y", "--no-install-recommends", "libchromaprint-tools"),
             ("install", "-y", "--no-install-recommends", "-f"),
         ):
             with self.subTest(args=args):
                 self.assertEqual(self.apt(*args).returncode, 0)
-        self.assertEqual(len(_lines(self.apt_calls)), 3)
+        self.assertEqual(len(_lines(self.apt_calls)), 4)
         self.assertFalse(Path(f"{self.apt_get}.fired").exists())
 
     def test_systemctl_records_what_it_is_asked_and_succeeds(self):
