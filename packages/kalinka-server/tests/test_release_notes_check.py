@@ -93,6 +93,8 @@ def test_the_notes_the_workflows_and_the_docs_are_all_checked_for_links():
         ".github/workflows/image-build.yml",
         ".github/workflows/image-release.yml",
         ".github/workflows/supervisor-release.yml",
+        "scripts/install-release.sh",
+        "scripts/install-renderer.sh",
         "README.md",
         "docs/log-export-design.md",
         "packages/kalinka-image/README.md",
@@ -106,6 +108,72 @@ def test_a_renamed_heading_breaks_a_bare_link_from_beside_the_guide():
     problems = list(check.broken_guide_links(guide, {design: text}))
     assert [problem.message for problem in problems] == [
         "`#troubleshooting` names no heading in docs/installation.md"
+    ]
+
+
+def test_a_renamed_heading_breaks_an_installers_link_to_it():
+    installer = "scripts/install-release.sh"
+    text = (REPO / installer).read_text(encoding="utf-8")
+    guide = GUIDE.replace(
+        "### D. Install with one command\n", "### D. One command install\n"
+    )
+    problems = list(check.broken_guide_links(guide, {installer: text}))
+    assert [problem.message for problem in problems] == [
+        "`#d-install-with-one-command` names no heading in docs/installation.md"
+    ]
+
+
+def test_a_moved_flatpak_readme_breaks_both_installers_links_to_it():
+    readme = "packages/kalinka-renderer/flatpak/README.md"
+    files = {
+        path: (REPO / path).read_text(encoding="utf-8") for path in check.INSTALLERS
+    }
+    assert set(check.installer_docs(files)) == {check.GUIDE, readme}
+    files.update(check.installer_docs(files))
+    assert list(check.broken_installer_doc_links(files)) == []
+    del files[readme]
+    problems = list(check.broken_installer_doc_links(files))
+    assert [(problem.path, problem.message) for problem in problems] == [
+        ("scripts/install-release.sh", f"{readme} is not in the repository"),
+        ("scripts/install-renderer.sh", f"{readme} is not in the repository"),
+    ]
+
+
+MAIN_URL = "https://github.com/Kalinka-Player/KalinkaPlayer/blob/main/"
+
+
+def _installers_linking(release: list, renderer: list):
+    def links(docs):
+        return "".join(f"# {MAIN_URL}{doc}\n" for doc in docs)
+
+    return {
+        "scripts/install-release.sh": links(release),
+        "scripts/install-renderer.sh": links(renderer),
+    }
+
+
+def test_an_installers_link_to_a_missing_doc_breaks_with_or_without_a_heading():
+    files = _installers_linking(["docs/gone.md"], ["docs/gone.md#build"])
+    problems = list(check.broken_installer_doc_links(files))
+    assert [(problem.path, problem.message) for problem in problems] == [
+        ("scripts/install-release.sh", "docs/gone.md is not in the repository"),
+        ("scripts/install-renderer.sh", "docs/gone.md is not in the repository"),
+    ]
+
+
+def test_an_installers_link_below_the_globbed_docs_is_checked_too():
+    readme = "tests/install/README.md"
+    files = _installers_linking(
+        [readme, f"{readme}#install-test", f"{readme}#cases"], ["docs/gone.md"]
+    )
+    assert check.installer_docs(files) == {
+        readme: (REPO / readme).read_text(encoding="utf-8")
+    }
+    files.update(check.installer_docs(files))
+    problems = list(check.broken_installer_doc_links(files))
+    assert [(problem.path, problem.message) for problem in problems] == [
+        ("scripts/install-release.sh", f"`#cases` names no heading in {readme}"),
+        ("scripts/install-renderer.sh", "docs/gone.md is not in the repository"),
     ]
 
 
