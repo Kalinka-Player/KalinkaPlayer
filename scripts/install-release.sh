@@ -5,7 +5,9 @@
 # Downloads the .deb assets for a `kalinka-v*` GitHub release and installs them
 # with apt so system dependencies are pulled in automatically. Every package
 # in the bundle — server, plugins, SDK — is pure Python and arch-independent
-# (_all), so the same artifacts install on any machine.
+# (_all), so the same artifacts install on any machine. It targets Debian 13,
+# Raspberry Pi OS (64-bit) or DietPi on Debian 13, and Ubuntu 26.04. Ubuntu
+# 24.04 gets the server, with the renderer left to its Flatpak.
 # A plugin apt cannot install beside the rest of the bundle is left out, as the
 # Bluetooth plugin is on Debian 12 and Ubuntu 24.04, whose BlueZ is too old.
 #
@@ -87,7 +89,7 @@ print("%d.%d.%d" % sys.version_info[:3])
 sys.exit(sys.version_info < (3, 11))')"; then
   [ -n "$python_version" ] || die "$SYSTEM_PYTHON does not run, and the server needs it"
   die "Kalinka needs Python 3.11 or newer, and ${PRETTY_NAME:-this system} has Python ${python_version}.
-  It installs on Debian 13, Raspberry Pi OS (64-bit) or DietPi on Debian 13, or Ubuntu 24.04:
+  It installs on Debian 13, Raspberry Pi OS (64-bit) or DietPi on Debian 13, or Ubuntu 26.04:
   https://github.com/Kalinka-Player/KalinkaPlayer/blob/main/docs/installation.md#d-install-with-one-command"
 fi
 
