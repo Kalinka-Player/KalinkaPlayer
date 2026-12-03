@@ -5,10 +5,13 @@ The image release notes link docs/installation.md by heading rather than
 repeat its steps, and nothing else would notice a broken link or a broken
 heredoc before a release is published with it. It fails when:
 
-* an ``installation.md#anchor`` link in the notes, in a release workflow, or
-  in the Markdown at the top of the repository, in docs/ or at the top of a
-  package, or a ``#anchor`` link in the guide itself, names no heading of
-  the guide, as happens when a heading is renamed;
+* an ``installation.md#anchor`` link in the notes, in a release workflow, in
+  an installer's messages, or in the Markdown at the top of the repository,
+  in docs/ or at the top of a package, or a ``#anchor`` link in the guide
+  itself, names no heading of the guide, as happens when a heading is renamed;
+* an installer's link to the repository's other Markdown at main, such as
+  the renderer Flatpak's README, names a file that is not there, or a
+  heading that is not in it;
 * bash, running the notes script for a sample tag, does not write the image
   table with a row for each target the image workflow builds and the
   checksum line at the start of a line, as happens when the heredoc is
@@ -29,7 +32,7 @@ import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
-from typing import Iterator, List, Mapping, NamedTuple, Optional, Set
+from typing import Dict, Iterator, List, Mapping, NamedTuple, Optional, Set
 
 REPO = Path(__file__).resolve().parents[1]
 GUIDE = "docs/installation.md"
@@ -42,6 +45,7 @@ RELEASE_WORKFLOWS = (
     ".github/workflows/renderer-release.yml",
     ".github/workflows/supervisor-release.yml",
 )
+INSTALLERS = ("scripts/install-release.sh", "scripts/install-renderer.sh")
 DOCS = ("*.md", "docs/*.md", "packages/*/*.md")
 
 SAMPLE_TAG = "kalinka-image-v0.0.0"
@@ -51,6 +55,11 @@ OLDER_IMAGES_NOTE = "Older Debian PC images"
 
 _GUIDE_LINK_RE = re.compile(r"(?<![\w-])installation\.md#([\w-]+)")
 _SELF_LINK_RE = re.compile(r"\]\(#([\w-]+)\)")
+# The installers spell the repository ${REPO} where KALINKA_REPO may name a fork.
+_MAIN_DOC_LINK_RE = re.compile(
+    r"github\.com/(?:Kalinka-Player/KalinkaPlayer|\$\{REPO\})/blob/main/"
+    r"([\w./-]+\.md)(?:#([\w-]+))?"
+)
 _REPO_REF_RE = re.compile(
     r"github\.com/Kalinka-Player/KalinkaPlayer/(?:blob|tree)/([^/\s)]+)/"
 )
@@ -109,6 +118,32 @@ def broken_guide_links(guide: str, files: Mapping[str, str]) -> Iterator[Problem
             for anchor in (a for pattern in patterns for a in pattern.findall(line)):
                 if anchor not in anchors:
                     message = f"`#{anchor}` names no heading in {GUIDE}"
+                    yield Problem(path, number, message)
+
+
+def installer_docs(files: Mapping[str, str]) -> Dict[str, str]:
+    """The Markdown the installers link at main that is in the repository."""
+    linked = {
+        doc for path in INSTALLERS for doc, _ in _MAIN_DOC_LINK_RE.findall(files[path])
+    }
+    return {
+        doc: (REPO / doc).read_text(encoding="utf-8")
+        for doc in sorted(linked)
+        if (REPO / doc).is_file()
+    }
+
+
+def broken_installer_doc_links(files: Mapping[str, str]) -> Iterator[Problem]:
+    for path in INSTALLERS:
+        for number, line in enumerate(files[path].splitlines(), 1):
+            for doc, anchor in _MAIN_DOC_LINK_RE.findall(line):
+                # broken_guide_links checks the guide's.
+                if doc == GUIDE:
+                    continue
+                if doc not in files:
+                    yield Problem(path, number, f"{doc} is not in the repository")
+                elif anchor and anchor not in heading_anchors(files[doc]):
+                    message = f"`#{anchor}` names no heading in {doc}"
                     yield Problem(path, number, message)
 
 
@@ -188,15 +223,17 @@ def guide_linkers() -> List[str]:
         for pattern in DOCS
         for path in REPO.glob(pattern)
     }
-    return [*RELEASE_WORKFLOWS, IMAGE_NOTES, *sorted(docs)]
+    return [*RELEASE_WORKFLOWS, IMAGE_NOTES, *INSTALLERS, *sorted(docs)]
 
 
 def check_repository() -> List[Problem]:
     files = {
         path: (REPO / path).read_text(encoding="utf-8") for path in guide_linkers()
     }
+    files.update(installer_docs(files))
     return [
         *broken_guide_links(files[GUIDE], files),
+        *broken_installer_doc_links(files),
         *debian_settings_file_problems(files[GUIDE]),
         *image_notes_problems(files[IMAGE_NOTES], files[IMAGE_WORKFLOW]),
     ]
