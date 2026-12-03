@@ -448,7 +448,7 @@ else:
                     "error: Kalinka needs Python 3.11 or newer, and "
                     f"{name} has Python {'.'.join(map(str, version))}.\n"
                     "  It installs on Debian 13, Raspberry Pi OS (64-bit) or DietPi "
-                    "on Debian 13, or Ubuntu 24.04:\n"
+                    "on Debian 13, or Ubuntu 26.04:\n"
                     "  https://github.com/Kalinka-Player/KalinkaPlayer/blob/main/"
                     "docs/installation.md#d-install-with-one-command\n",
                     result.stderr,
