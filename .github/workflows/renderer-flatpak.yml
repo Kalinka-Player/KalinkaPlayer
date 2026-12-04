@@ -1,0 +1,78 @@
+name: Renderer Flatpak
+
+on:
+  pull_request:
+    paths:
+      - 'packages/kalinka-renderer/**'
+      - '.github/workflows/renderer-flatpak.yml'
+      - '.github/workflows/renderer-release.yml'
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    name: Ubuntu 26.04 (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ubuntu:26.04
+      options: --privileged
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      MANIFEST: packages/kalinka-renderer/flatpak/io.github.Kalinka_Player.KalinkaRenderer.yml
+      APP_ID: io.github.Kalinka_Player.KalinkaRenderer
+      FLATHUB: https://dl.flathub.org/repo/flathub.flatpakrepo
+      XDG_RUNTIME_DIR: /tmp/flatpak-runtime
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends flatpak-builder flatpak ca-certificates \
+            dbus-daemon git xz-utils patch unzip zstd bzip2 elfutils
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: Stamp the release version
+        if: inputs.tag != ''
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          VERSION="${TAG#kalinka-renderer-v}"
+          sed -i "/^  - name: kalinka-renderer\$/,/^    sources:/ s|^      - -DCMAKE_BUILD_TYPE=Release\$|&\\n      - -DKALINKA_VERSION=$VERSION|" "$MANIFEST"
+          grep -Fxq -- "      - -DKALINKA_VERSION=$VERSION" "$MANIFEST"
+
+      - name: Build, install and launch the bundle
+        shell: dbus-run-session -- bash -eo pipefail {0}
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          flatpak remote-add --user flathub "$FLATHUB"
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
+            --repo=repo build-flatpak "$MANIFEST"
+          bundle="kalinka-renderer-$ARCH.flatpak"
+          flatpak build-bundle --runtime-repo="$FLATHUB" repo "$bundle" "$APP_ID"
+          flatpak install --user --noninteractive "./$bundle"
+          flatpak run --user "$APP_ID" --help
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renderer-flatpak-${{ matrix.arch }}
+          path: kalinka-renderer-${{ matrix.arch }}.flatpak
+          if-no-files-found: error
