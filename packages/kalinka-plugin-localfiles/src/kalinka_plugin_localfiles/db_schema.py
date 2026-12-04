@@ -68,6 +68,15 @@ STASH_AUDIO_EMBEDDINGS = f"""
 
 STASH_TRACK_AUDIO_EMBEDDING = STASH_AUDIO_EMBEDDINGS + " AND id = ?"
 
+FAVORITES_DDL = """
+    CREATE TABLE IF NOT EXISTS favorites (
+        kind         TEXT NOT NULL,
+        item_id      TEXT NOT NULL,
+        marked_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (kind, item_id)
+    )
+"""
+
 
 async def init_db(db_path: str) -> None:
     """Create the complete database schema. Safe to call on every startup."""
@@ -580,6 +589,8 @@ async def init_db(db_path: str) -> None:
             "CREATE INDEX IF NOT EXISTS idx_play_history_played_at"
             " ON play_history (played_at)"
         )
+
+        await cursor.execute(FAVORITES_DDL)
 
         # The fts_tracks FTS5 index is retired — BEST MATCH moved to the server
         # (it now uses the input modules' search()). Drop the orphaned table from
