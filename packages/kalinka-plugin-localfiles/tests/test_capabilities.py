@@ -1,10 +1,12 @@
-"""My Library always has catalogs; AI search and continuation are reported
-only while the setting gave the module a searcher."""
+"""My Library always has catalogs and keeps favourites; AI search and
+continuation are reported only while the setting gave the module a searcher."""
 
 from kalinka_plugin_sdk.inputmodule import ModuleCapability
 
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.localfiles import LocalFilesInputModule
+
+ALWAYS = {ModuleCapability.CATALOGS, ModuleCapability.FAVORITES}
 
 
 def _module(tmp_path, queues):
@@ -18,14 +20,12 @@ def _module(tmp_path, queues):
 
 def test_reported_with_a_searcher(tmp_path):
     module = _module(tmp_path, (object(), object()))
-    assert module.capabilities() == {
-        ModuleCapability.CATALOGS,
+    assert module.capabilities() == ALWAYS | {
         ModuleCapability.AI_SEARCH,
         ModuleCapability.CONTINUATION,
     }
 
 
 def test_left_out_when_the_setting_is_off(tmp_path):
-    catalogs_only = {ModuleCapability.CATALOGS}
-    assert _module(tmp_path, (None, None)).capabilities() == catalogs_only
-    assert _module(tmp_path, (object(), None)).capabilities() == catalogs_only
+    assert _module(tmp_path, (None, None)).capabilities() == ALWAYS
+    assert _module(tmp_path, (object(), None)).capabilities() == ALWAYS

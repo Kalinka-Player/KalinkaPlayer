@@ -3,6 +3,8 @@ import logging
 import multiprocessing
 import os
 import re
+import time
+from enum import Enum
 from functools import partial
 from pathlib import Path
 from dataclasses import dataclass, replace
@@ -137,6 +139,7 @@ TRACK_SHELF_FILTERS = [_text_filter("titles, artists and albums"), GENRE_FILTER,
 PLAYLIST_SHELF_FILTERS = [_text_filter("names and descriptions"), GENRE_FILTER]
 LIBRARY_FILTERS = [_text_filter("your library"), TYPE_FILTER, GENRE_FILTER, DECADE_FILTER]
 RECENT_FILTERS = [_text_filter("recent additions"), TYPE_FILTER, GENRE_FILTER, DECADE_FILTER]
+FAVOURITE_FILTERS = [_text_filter("your favourites"), TYPE_FILTER, GENRE_FILTER, DECADE_FILTER]
 #: Every folder of the library offers the same, and narrows to what holds a
 #: track they keep.
 FOLDER_FILTERS = [_text_filter("folders and tracks"), GENRE_FILTER]
@@ -144,6 +147,9 @@ FOLDER_FILTERS = [_text_filter("folders and tracks"), GENRE_FILTER]
 LIBRARY_ENDPOINT = "library"
 FILES_ENDPOINT = "files"
 RECENT_ENDPOINT = "recent"
+FAVOURITES_ENDPOINT = "favourites"
+FAVOURITES_TITLE = "Favourites"
+FAVOURITES_DESCRIPTION = "Everything you have marked as a favourite"
 FOR_YOU_ENDPOINT = "for-you"
 FOR_YOU_TITLE = "Albums you may like"
 FOR_YOU_DESCRIPTION = "Picked from what you play to the end"
@@ -159,6 +165,14 @@ COVER_CANDIDATES = 8
 _AI_CARD_TITLE = f"FROM {DISPLAY_NAME.upper()}"
 
 
+class _Shelf(Enum):
+    """Which of a kind's items a section lists."""
+
+    ALL = "all"
+    RECENT = "recent"
+    FAVOURITES = "favourites"
+
+
 @dataclass(frozen=True)
 class _LibrarySection:
     """A kind's catalog, with its presentation and supported filters."""
@@ -169,7 +183,7 @@ class _LibrarySection:
     noun: str
     content_type: PreviewContentType
     filters: List[FilterSpec]
-    recent: bool = False
+    shelf: _Shelf = _Shelf.ALL
 
 
 LIBRARY_SECTIONS = (
@@ -210,14 +224,27 @@ LIBRARY_SECTIONS = (
 SECTION_BY_ENDPOINT = {section.endpoint: section for section in LIBRARY_SECTIONS}
 TYPE_VALUES = tuple(section.kind for section in LIBRARY_SECTIONS)
 RECENT_SECTIONS = tuple(
-    replace(SECTION_BY_ENDPOINT[f"{kind}s"], endpoint=f"recent-{kind}s", recent=True)
+    replace(
+        SECTION_BY_ENDPOINT[f"{kind}s"], endpoint=f"recent-{kind}s", shelf=_Shelf.RECENT
+    )
     for kind in RECENT_KINDS
 )
-SECTION_BY_ENDPOINT.update({section.endpoint: section for section in RECENT_SECTIONS})
+FAVOURITE_SECTIONS = tuple(
+    replace(
+        SECTION_BY_ENDPOINT[f"{kind}s"],
+        endpoint=f"favourite-{kind}s",
+        shelf=_Shelf.FAVOURITES,
+    )
+    for kind in ("track", "album", "artist", "playlist")
+)
+SECTION_BY_ENDPOINT.update(
+    {section.endpoint: section for section in RECENT_SECTIONS + FAVOURITE_SECTIONS}
+)
 
 SHELF_FILTERS = {
     LIBRARY_ENDPOINT: LIBRARY_FILTERS,
     RECENT_ENDPOINT: RECENT_FILTERS,
+    FAVOURITES_ENDPOINT: FAVOURITE_FILTERS,
     **{section.endpoint: section.filters for section in SECTION_BY_ENDPOINT.values()},
 }
 
@@ -467,13 +494,14 @@ class LocalFilesInputModule(InputModule):
         return DISPLAY_NAME
 
     def capabilities(self) -> FrozenSet[ModuleCapability]:
-        """Catalogs always; AI search and continuation only while the setting
-        gave this module a searcher."""
+        """Catalogs and favourites always; AI search and continuation only
+        while the setting gave this module a searcher."""
+        always = {ModuleCapability.CATALOGS, ModuleCapability.FAVORITES}
         if self._has_searcher():
             return frozenset(
-                {ModuleCapability.CATALOGS, ModuleCapability.AI_SEARCH, ModuleCapability.CONTINUATION}
+                always | {ModuleCapability.AI_SEARCH, ModuleCapability.CONTINUATION}
             )
-        return frozenset({ModuleCapability.CATALOGS})
+        return frozenset(always)
 
     def _has_searcher(self) -> bool:
         return self._searcher is not None
@@ -702,10 +730,18 @@ class LocalFilesInputModule(InputModule):
             return self._browse_albums(offset, limit, listing)
         if endpoint == FOR_YOU_ENDPOINT:
             return await self._browse_for_you(offset, limit)
+        if endpoint == FAVOURITES_ENDPOINT:
+            return await self._browse_favourites(
+                _filtered_kinds(filter), offset, limit, listing
+            )
         section = SECTION_BY_ENDPOINT.get(endpoint)
         if section is not None:
-            if section.recent:
+            if section.shelf is _Shelf.RECENT:
                 return self._browse_recent(offset, limit, (section.kind,), listing)
+            if section.shelf is _Shelf.FAVOURITES:
+                return await self._browse_favourites(
+                    (section.kind,), offset, limit, listing
+                )
             return self._browse_kind(section.kind, offset, limit, listing)
 
         ep = endpoint.split("-")
@@ -715,8 +751,10 @@ class LocalFilesInputModule(InputModule):
         return EmptyList(offset, limit)
 
     def _section_total(self, section: _LibrarySection) -> int:
-        if section.recent:
+        if section.shelf is _Shelf.RECENT:
             return self.db_manager.list_recently_added(limit=0, kinds=(section.kind,))[1]
+        if section.shelf is _Shelf.FAVOURITES:
+            return self.db_manager.list_favorites((section.kind,), limit=0)[1]
         return self.db_manager.get_kind_total(section.kind)
 
     def _section_card(
@@ -728,11 +766,11 @@ class LocalFilesInputModule(InputModule):
             return None
 
         id = catalog_id(section.endpoint)
-        description = (
-            f"Recently added {section.noun}"
-            if section.recent
-            else f"All your {section.noun}"
-        )
+        description = {
+            _Shelf.ALL: f"All your {section.noun}",
+            _Shelf.RECENT: f"Recently added {section.noun}",
+            _Shelf.FAVOURITES: f"Your favourite {section.noun}",
+        }[section.shelf]
         return BrowseItem(
             id=id,
             name=section.title,
@@ -785,30 +823,61 @@ class LocalFilesInputModule(InputModule):
         )
 
     def _recent_card(self) -> BrowseItem:
-        sections = [self._section_card(section) for section in RECENT_SECTIONS]
-        id = catalog_id(RECENT_ENDPOINT)
+        return self._shelves_card(
+            RECENT_ENDPOINT,
+            "Recently added",
+            "Latest additions to your library",
+            RECENT_SECTIONS,
+            icon="recent",
+            image=catalog_image(RECENT_ENDPOINT),
+        )
+
+    def _favourites_card(self) -> Optional[BrowseItem]:
+        """None while nothing the library holds is a favourite."""
+        card = self._shelves_card(
+            FAVOURITES_ENDPOINT,
+            FAVOURITES_TITLE,
+            FAVOURITES_DESCRIPTION,
+            FAVOURITE_SECTIONS,
+            icon="favorite",
+        )
+        return card if card.sections else None
+
+    def _shelves_card(
+        self,
+        endpoint: str,
+        title: str,
+        description: str,
+        sections: Tuple[_LibrarySection, ...],
+        icon: str,
+        image: Optional[CoverImage] = None,
+    ) -> BrowseItem:
+        """A catalog opening on one shelf per section, those holding nothing
+        left out."""
+        shelves = [self._section_card(section) for section in sections]
+        id = catalog_id(endpoint)
         return BrowseItem(
             id=id,
-            name="Recently added",
+            name=title,
             can_browse=True,
             can_add=False,
-            subname="Latest additions to your library",
+            subname=description,
             catalog=Catalog(
                 id=id,
-                title="Recently added",
-                description="Latest additions to your library",
-                image=catalog_image(RECENT_ENDPOINT),
-                filters=RECENT_FILTERS,
+                title=title,
+                description=description,
+                image=image,
+                filters=SHELF_FILTERS[endpoint],
                 preview_config=Preview(
                     type=PreviewType.IMAGE_TEXT,
-                    icon="recent",
+                    icon=icon,
                     items_count=10,
                     rows_count=1,
                     card_size=CardSize.SMALL,
                 ),
                 role=CatalogRole.LIBRARY,
             ),
-            sections=[section for section in sections if section is not None],
+            sections=[shelf for shelf in shelves if shelf is not None],
         )
 
     def _for_you_card(self) -> BrowseItem:
@@ -850,8 +919,9 @@ class LocalFilesInputModule(InputModule):
         )
 
     def _browse_root(self, offset: int, limit: int) -> BrowseItemList:
-        """Folders, alphabetical library browsers, arrivals, any playlists, and
-        album recommendations while there is a searcher to rank them."""
+        """Folders, alphabetical library browsers, arrivals, album
+        recommendations while there is a searcher to rank them, and any
+        favourites and playlists."""
         if not self.db_manager.is_good():
             logger.warning("Database is not initialized or corrupted")
             return EmptyList(0, 0)
@@ -864,6 +934,9 @@ class LocalFilesInputModule(InputModule):
             items.append(self._recent_card())
             if self._has_searcher():
                 items.append(self._for_you_card())
+        favourites = self._favourites_card()
+        if favourites is not None:
+            items.append(favourites)
         playlists = self._section_card(SECTION_BY_ENDPOINT["playlists"], root=True)
         if playlists is not None:
             items.append(playlists)
@@ -1088,6 +1161,24 @@ class LocalFilesInputModule(InputModule):
         items = [self._create_kind_browse_item(kind, row) for kind, row in rows]
         return BrowseItemList(offset=offset, limit=limit, total=total, items=items)
 
+    async def _browse_favourites(
+        self,
+        kinds: Tuple[str, ...],
+        offset: int,
+        limit: int,
+        filter: ListingFilter,
+    ) -> BrowseItemList:
+        """Favourites, the most recently marked first, each dated by when."""
+        rows, total = await asyncio.to_thread(
+            self.db_manager.list_favorites, kinds, offset, limit, filter
+        )
+        items = []
+        for kind, row in rows:
+            item = self._create_kind_browse_item(kind, row)
+            item.timestamp = row["marked_at_ms"] // 1000
+            items.append(item)
+        return BrowseItemList(offset=offset, limit=limit, total=total, items=items)
+
     def _browse_playlist(
         self, id: str, offset: int = 0, limit: int = 50
     ) -> BrowseItemList:
@@ -1134,8 +1225,7 @@ class LocalFilesInputModule(InputModule):
         return result
 
     async def get_track_source(self, track_id: str) -> TrackSource:
-        if not self.db_manager.is_good():
-            raise SourceUnavailableError(f"{self.display_name()} is not ready yet")
+        self._require_library()
         track = self.db_manager.get_track_by_id(track_id)
         if not track:
             raise LookupError(f"Track not found: {track_id}")
@@ -1360,37 +1450,47 @@ class LocalFilesInputModule(InputModule):
     async def list_favorite(
         self, type: SearchType, filter: str, offset: int = 0, limit: int = 50
     ) -> BrowseItemList:
-        """List favorites - for playlists, returns all user playlists"""
-        if not self.db_manager.is_good():
-            logger.warning("Database is not initialized or corrupted")
-            return EmptyList(0, 0)
-
-        if type == SearchType.playlist:
-            # Return all user playlists as favorites
-            playlists, total = self.db_manager.list_kind(
-                "playlist", offset, limit, ListingFilter(text=filter or "")
-            )
-
-            items = []
-            for playlist in playlists:
-                items.append(self._create_playlist_browse_item(playlist))
-
-            return BrowseItemList(offset=offset, limit=limit, total=total, items=items)
-        else:
-            # For other types, return an empty list as before
-            return EmptyList(offset, limit)
+        """One kind of favourite, the most recently marked first."""
+        self._require_library()
+        return await self._browse_favourites(
+            (type.value,), offset, limit, ListingFilter(text=filter)
+        )
 
     async def get_favorite_ids(self) -> FavoriteIds:
-        """Get favorite IDs (not supported)"""
-        return FavoriteIds(tracks=[], albums=[], artists=[], playlists=[])
+        """Every favourite the library holds, by kind."""
+        self._require_library()
+        held = await asyncio.to_thread(self.db_manager.favorite_ids)
+        return FavoriteIds(
+            tracks=[track_id(id) for id in held["track"]],
+            albums=[album_id(id) for id in held["album"]],
+            artists=[artist_id(id) for id in held["artist"]],
+            playlists=[playlist_id(id) for id in held["playlist"]],
+        )
 
     async def add_to_favorite(self, id: str):
-        """Add to favorites (not supported)"""
-        logger.warning("Favorites are not supported in local files input module")
+        kind, item = self._favourite_of(id)
+        marked = await asyncio.to_thread(
+            self.db_manager.add_favorite, kind, item, time.time_ns() // 1_000_000
+        )
+        if not marked:
+            raise LookupError(f"{self.display_name()} has no {kind} {item}")
 
     async def remove_from_favorite(self, id: str):
-        """Remove from favorites (not supported)"""
-        logger.warning("Favorites are not supported in local files input module")
+        kind, item = self._favourite_of(id)
+        await asyncio.to_thread(self.db_manager.remove_favorite, kind, item)
+
+    def _favourite_of(self, id: str) -> Tuple[str, str]:
+        """The kind and library id of the item ``id`` names, refusing what
+        cannot be a favourite."""
+        self._require_library()
+        entity = EntityId.from_string(id)
+        if entity.id == LOOSE_TRACKS_ID:
+            raise ValueError(f"{SINGLES_TITLE} cannot be a favourite")
+        return entity.type.value, entity.id
+
+    def _require_library(self) -> None:
+        if not self.db_manager.is_good():
+            raise SourceUnavailableError(f"{self.display_name()} is not ready yet")
 
     async def list_filter_values(
         self,
@@ -1406,9 +1506,10 @@ class LocalFilesInputModule(InputModule):
             raise UnsupportedFilter(field, "not filterable here")
 
         if field == TYPE_FIELD:
-            sections = (
-                RECENT_SECTIONS if catalog_id.id == RECENT_ENDPOINT else LIBRARY_SECTIONS
-            )
+            sections = {
+                RECENT_ENDPOINT: RECENT_SECTIONS,
+                FAVOURITES_ENDPOINT: FAVOURITE_SECTIONS,
+            }.get(catalog_id.id, LIBRARY_SECTIONS)
             return self._type_values(offset, limit, q, sections)
         if field == GENRE_FILTER.id:
             # A folder offers the genres found in it.
