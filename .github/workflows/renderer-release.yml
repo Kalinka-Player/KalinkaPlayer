@@ -233,7 +233,7 @@ jobs:
           The deb/rpm install a systemd service that starts immediately and on
           every boot.
 
-          **Flatpak (any distro, Ubuntu 24.04 included):** \`flatpak install --user ./kalinka-renderer-<arch>.flatpak\`, then \`flatpak run io.github.Kalinka_Player.KalinkaRenderer\`. It needs the Flathub remote for its runtime and cannot register a system service: [the Flatpak README](https://github.com/$GITHUB_REPOSITORY/blob/main/packages/kalinka-renderer/flatpak/README.md) has the systemd user unit.
+          **Platforms without a native package (including Ubuntu 24.04 on amd64 and arm64):** \`flatpak install --user ./kalinka-renderer-<arch>.flatpak\`, then \`flatpak run io.github.Kalinka_Player.KalinkaRenderer\`. It needs the Flathub remote for its runtime and cannot register a system service: [the Flatpak README](https://github.com/$GITHUB_REPOSITORY/blob/main/packages/kalinka-renderer/flatpak/README.md) has the systemd user unit.
 
           Verify downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`.
           EOF
