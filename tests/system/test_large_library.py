@@ -182,12 +182,25 @@ def test_a_restart_leaves_the_settled_library_settled(large):
         timeout=SETTLE_TIMEOUT_S,
         what="the planted albums to be indexed",
     )
+    synthetic = (f"{large.planted_root.resolve()}/%",)
     reopened = _count(
         large.instance,
         "SELECT COUNT(*) FROM tracks WHERE enriched = 0 AND file_path NOT LIKE ?",
-        (f"{large.planted_root.resolve()}/%",),
+        synthetic,
     )
-    assert reopened == 0
+    requeued = _count(
+        large.instance,
+        """
+        SELECT COUNT(*) FROM tracks t
+        WHERE t.file_path NOT LIKE ?
+          AND (t.embedding_clap_audio IS NULL OR t.embedding_clap_text IS NULL
+               OR (SELECT COUNT(*) FROM embedding_jobs j
+                   WHERE j.entity_type = 'track' AND j.entity_id = t.id
+                     AND j.status = 'done') < 2)
+        """,
+        synthetic,
+    )
+    assert (reopened, requeued) == (0, 0)
 
 
 def test_the_new_albums_are_enriched_and_embedded(large):

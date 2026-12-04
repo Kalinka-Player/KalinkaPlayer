@@ -140,3 +140,15 @@ async def test_a_transaction_cancelled_while_it_waits_for_the_lock_leaves_none_h
             other.close()
     finally:
         holder.close()
+
+
+@pytest.mark.asyncio
+async def test_total_changes_counts_the_rows_written(db_path):
+    conn = await SharedSqlite.connect(db_path)
+    try:
+        await conn.begin_immediate()
+        await (await conn.executemany("INSERT INTO notes VALUES (?)", [("a",), ("b",)])).close()
+        await conn.commit()
+        assert conn.total_changes == 2
+    finally:
+        await conn.close()
