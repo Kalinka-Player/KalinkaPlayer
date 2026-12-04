@@ -35,7 +35,6 @@ class ReleaseInstallerTests(unittest.TestCase):
             DPKG_LOCKED="0",
             REPAIR_REMOVES="",
             REPAIR_FAILS="0",
-            DPKG_ARCH="amd64",
         )
         self.installed = {}
         self.installer = self.root / "install-release.sh"
@@ -77,6 +76,8 @@ if "api.github.com" in url:
         if "/tags/" in url:
             data = next(r for r in data if r["tag_name"] == url.rsplit("/", 1)[1])
     print(json.dumps(data))
+elif url == "https://example.test/custom-installer":
+    pathlib.Path(args[args.index("-o") + 1]).write_text((root / "custom.sh").read_text())
 else:
     pathlib.Path(args[args.index("-o") + 1]).write_text(url)
 """,
@@ -116,13 +117,6 @@ status.write_text(json.dumps(states))
             "dpkg",
             """#!/usr/bin/env python3
 import json, os, pathlib, sys
-if sys.argv[1] == "--compare-versions":  # Only "<release> lt <release>", for Ubuntu's.
-    left, _, right = sys.argv[2:]
-    release = lambda version: [int(n) for n in version.split(".")]
-    sys.exit(0 if release(left) < release(right) else 1)
-if sys.argv[1] == "--print-architecture":
-    print(os.environ["DPKG_ARCH"])
-    sys.exit(0)
 root = pathlib.Path(os.environ["FIXTURE"])
 with (root / "dpkg.jsonl").open("a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
@@ -216,9 +210,11 @@ else:
             log.unlink()
         (self.root / "status.json").write_text(json.dumps(self.installed))
         return subprocess.run(
-            ["bash", "-s", "--", *args]
-            if piped
-            else ["bash", str(self.installer), *args],
+            (
+                ["bash", "-s", "--", *args]
+                if piped
+                else ["bash", str(self.installer), *args]
+            ),
             input=self.installer.read_text() if piped else None,
             env=self.env,
             capture_output=True,
@@ -265,38 +261,19 @@ else:
                 self.assert_packages(self.base_names + [self.bluetooth, self.web])
                 self.assertNotIn("skipping the Bluetooth plugin", result.stderr)
 
-    def test_ubuntu_2404_gets_the_server_and_the_flatpak_instead_of_a_renderer(self):
+    def test_ubuntu_2404_honours_an_override_and_continues_after_no_package(self):
         self.env["KALINKA_RENDERER"] = "1"
-        no_package = (
-            ">> note: no renderer package for Ubuntu 24.04 (need 26.04 or newer), so "
-            "the\n   server below installs without one, and the browser player plays "
-            "the audio.\n"
+        self.env["KALINKA_RENDERER_INSTALLER"] = "https://example.test/custom-installer"
+        (self.root / "install-renderer.sh").write_text("exit 1\n")
+        (self.root / "custom.sh").write_text(
+            "echo custom-renderer-installer >&2\nexit 69\n"
         )
-        flatpak = (
-            "   For a renderer on this machine, install the Flatpak instead:\n"
-            "   https://github.com/Kalinka-Player/KalinkaPlayer/blob/main/"
-            "packages/kalinka-renderer/flatpak/README.md\n"
-        )
-        for arch, says in [
-            ("amd64", no_package + flatpak),
-            ("arm64", no_package + flatpak),
-            ("armhf", no_package),
-        ]:
-            with self.subTest(arch=arch):
-                self.env["DPKG_ARCH"] = arch
-                result = self.run_installer()
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assert_packages(self.base_names + [self.web])
-                self.assertIn(says, result.stderr)
-                if arch == "armhf":
-                    self.assertNotIn("Flatpak", result.stderr)
-                self.assertNotIn("Installing the renderer", result.stdout)
-                self.assertNotIn(
-                    "https://kalinkaplayer.com/install-renderer.sh",
-                    self.calls("requests"),
-                )
-                self.assertNotIn("the renderer could not be installed", result.stderr)
-                self.assertEqual(self.calls("dpkg"), [])
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("custom-renderer-installer", result.stderr)
+        self.assertIn("Continuing with the server install", result.stderr)
+        self.assertNotIn("Install it later", result.stderr)
+        self.assert_packages(self.base_names + [self.web])
 
     def test_other_platforms_run_the_renderer_installer(self):
         self.env["KALINKA_RENDERER"] = "1"
