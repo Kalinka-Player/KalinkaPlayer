@@ -182,7 +182,7 @@ Use this on a computer that already runs one of these 64-bit systems:
 - **Debian 13** (trixie)
 - **Raspberry Pi OS (64-bit)** based on Debian 13 (trixie). The older Bookworm release gets the server but no sound output.
 - **DietPi** on Debian 13
-- **Ubuntu 26.04 LTS**. Ubuntu 24.04 has no renderer package, since its libraries are older than the renderer needs, but it can run the [renderer Flatpak](../packages/kalinka-renderer/flatpak/README.md).
+- **Ubuntu 26.04 LTS** uses the native renderer `.deb` on amd64 and arm64. On Ubuntu 24.04, the server installs on its own. For local audio, use the [renderer Flatpak](../packages/kalinka-renderer/flatpak/README.md) when the renderer release includes a bundle for your architecture.
 
 A Raspberry Pi 1, Pi 2 or original Pi Zero is not among them, but it can be an output for a server on another computer, such as your desktop: see [Add more outputs](#add-more-outputs).
 
