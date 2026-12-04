@@ -33,17 +33,7 @@ REQUEST="${1:-}"   # optional version or tag
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
-# Releases carry Flatpak bundles for x86_64 and aarch64 only.
-flatpak_covers() { case "$1" in amd64|arm64|x86_64|aarch64) return 0 ;; esac; return 1; }
-
 die() { echo "error: $*" >&2; exit 1; }
-
-SUDO=""
-if [ "$(id -u)" -ne 0 ]; then
-  if have sudo; then SUDO="sudo"; else
-    die "not root and 'sudo' not found — re-run as root or install sudo"
-  fi
-fi
 
 # --- detect package format, distro and architecture ---------------------------
 ID="" VERSION_ID=""
@@ -65,16 +55,13 @@ elif have rpm; then
     *) die "unsupported architecture: $(uname -m) (need aarch64 or x86_64)" ;;
   esac
 else
-  msg="neither dpkg nor rpm found"
-  flatpak_covers "$(uname -m)" && msg+=" — install the Flatpak instead: $FLATPAK_README"
-  die "$msg"
+  FORMAT=flatpak
+  ARCH="$(uname -m)"
 fi
 
-# The Ubuntu debs are built on 26.04; older releases lack the libraries.
-if [ "$ID" = ubuntu ] && dpkg --compare-versions "${VERSION_ID:-0}" lt 26.04; then
-  msg="no renderer package for Ubuntu $VERSION_ID (need 26.04 or newer)"
-  flatpak_covers "$ARCH" && msg+=" — install the Flatpak instead: $FLATPAK_README"
-  die "$msg"
+# Older Ubuntu cannot load the libraries used by the native renderer.
+if [ "$FORMAT" = deb ] && [ "$ID" = ubuntu ] && dpkg --compare-versions "${VERSION_ID:-0}" lt 26.04; then
+  FORMAT=flatpak
 fi
 
 if [ "${KALINKA_SUPERVISOR:-0}" = 1 ]; then
@@ -116,7 +103,7 @@ else
   json="$(fetch "$API?per_page=30")" || die "could not query releases for $REPO"
 fi
 
-# Prints the tag on line 1 and the chosen asset URL on line 2. Debs are
+# Prints the tag, native package URL and matching Flatpak URL on separate lines. Debs are
 # platform-specific (built against one distro's sonames): prefer the exact
 # distro match, then another release of the same distro, then any deb of the
 # right arch — apt's dependency check will refuse it if the sonames don't fit.
@@ -143,6 +130,7 @@ if not rel:
     sys.stderr.write("no kalinka-renderer-v* release found\n")
     sys.exit(1)
 names = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
+choice = None
 if fmt == "deb":
     debs = sorted(n for n in names if n.endswith(f".{arch}.deb"))
     exact = [n for n in debs if n.endswith(f".{platform}.{arch}.deb")]
@@ -153,21 +141,42 @@ if fmt == "deb":
         sys.stderr.write(
             f"note: this release has no deb built for {platform}; trying {pick},\n"
             "      which apt will refuse if its library versions differ.\n")
-else:
+elif fmt == "rpm":
     choice = next((u for n, u in names.items()
                    if n.endswith(f".{arch}.rpm") and "debuginfo" not in n
                    and "debugsource" not in n), None)
-if not choice:
-    sys.stderr.write(f"release {rel.get('tag_name')} has no {fmt} for {arch}\n")
-    sys.exit(1)
+bundle_arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
 print(rel["tag_name"])
-print(choice)
+print(choice or "")
+print(names.get(f"kalinka-renderer-{bundle_arch}.flatpak", ""))
 PY
 parsed="$(printf '%s' "$json" | python3 "$PARSER" "$FORMAT" "$ARCH" "$PLATFORM")" \
   || die "failed to pick a package from the release"
 
 TAG="$(printf '%s\n' "$parsed" | sed -n '1p')"
 URL="$(printf '%s\n' "$parsed" | sed -n '2p')"
+BUNDLE_URL="$(printf '%s\n' "$parsed" | sed -n '3p')"
+
+no_native_package() {
+  echo ">> $TAG has no compatible native renderer for $PLATFORM ($ARCH)." >&2
+  if [ -n "$BUNDLE_URL" ]; then
+    echo "   Download the renderer Flatpak: $BUNDLE_URL" >&2
+    echo "   Installation instructions: $FLATPAK_README" >&2
+  else
+    echo "   This release has no Flatpak for $ARCH. Use the browser player or a renderer on another machine." >&2
+  fi
+  # EX_UNAVAILABLE lets install-release.sh continue without suggesting a retry.
+  exit 69
+}
+
+[ -n "$URL" ] || no_native_package
+SUDO=""
+if [ "$(id -u)" -ne 0 ]; then
+  if have sudo; then SUDO="sudo"; else
+    die "not root and 'sudo' not found — re-run as root or install sudo"
+  fi
+fi
+
 NAME="${URL##*/}"
 
 echo ">> Release: $TAG   package: $NAME"
@@ -207,10 +216,7 @@ error: $NAME is built for another distro, and $TAG ships no deb for $PLATFORM,
        so apt cannot satisfy its library versions. Build a package on this
        machine with 'make renderer-deb'.
 EOF
-      if flatpak_covers "$ARCH"; then
-        echo "       Or install the Flatpak: $FLATPAK_README" >&2
-      fi
-      exit 1
+      no_native_package
     fi
     echo ">> note: apt reported a failure, but $pkg $have is installed — the" >&2
     echo "   failure was another package's, left half-configured on this machine." >&2
