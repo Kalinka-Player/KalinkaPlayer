@@ -253,6 +253,10 @@ class SharedSqlite:
     def in_transaction(self) -> bool:
         return self._conn.in_transaction
 
+    @property
+    def total_changes(self) -> int:
+        return self._conn.total_changes
+
     async def begin_immediate(self) -> None:
         """Take the write lock, waiting out ``busy_timeout`` for it; a read
         upgraded to a write later would fail at once instead."""

@@ -17,7 +17,8 @@ from pathlib import Path
 
 import numpy as np
 import soundfile
-from kalinka_plugin_localfiles.embedding_utils import CLAP_MODEL_VERSION
+import sqlite_vec
+from kalinka_plugin_localfiles.embedding_utils import CLAP_MODEL_VERSION, encode_embedding
 from mutagen.flac import FLAC
 
 TRACKS_PER_ALBUM = 12
@@ -25,6 +26,7 @@ ALBUMS_PER_ARTIST = 3
 
 _SAMPLE_RATE = 44100
 _SECONDS = 2
+_CLAP_DIMS = 512
 
 
 def _template(directory: Path) -> Path:
@@ -74,8 +76,28 @@ def mark_settled(db_path: Path) -> None:
     embedded by both CLAP stages. The server must be stopped."""
     conn = sqlite3.connect(db_path)
     try:
+        conn.enable_load_extension(True)
+        conn.load_extension(sqlite_vec.loadable_path())
+        conn.enable_load_extension(False)
         for table in ("artists", "albums", "tracks"):
             conn.execute(f"UPDATE {table} SET enriched = 1")
+        # A done job whose track holds no embedding is queued again at startup.
+        ids = [row[0] for row in conn.execute("SELECT id FROM tracks")]
+        vectors = np.random.default_rng(0).standard_normal((len(ids), 2, _CLAP_DIMS))
+        vectors /= np.linalg.norm(vectors, axis=-1, keepdims=True)
+        blobs = [(encode_embedding(audio), encode_embedding(text)) for audio, text in vectors]
+        conn.executemany(
+            "UPDATE tracks SET embedding_clap_audio = ?, embedding_clap_text = ?,"
+            " embedding_version = ?, embedded_at = CURRENT_TIMESTAMP,"
+            " mood_valence = 0.0, mood_arousal = 0.0 WHERE id = ?",
+            [(audio, text, CLAP_MODEL_VERSION, track_id) for track_id, (audio, text) in zip(ids, blobs)],
+        )
+        for stage, vec_table in enumerate(("vec_tracks_clap", "vec_tracks_clap_text")):
+            conn.execute(f"DELETE FROM {vec_table}")
+            conn.executemany(
+                f"INSERT INTO {vec_table} (track_id, embedding) VALUES (?, vec_int8(?))",
+                [(track_id, pair[stage]) for track_id, pair in zip(ids, blobs)],
+            )
         conn.execute(
             """
             INSERT OR IGNORE INTO embedding_jobs
