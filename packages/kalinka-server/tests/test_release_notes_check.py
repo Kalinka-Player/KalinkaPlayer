@@ -123,7 +123,7 @@ def test_a_renamed_heading_breaks_an_installers_link_to_it():
     ]
 
 
-def test_a_moved_flatpak_readme_breaks_both_installers_links_to_it():
+def test_a_moved_flatpak_readme_breaks_the_renderer_installers_link_to_it():
     readme = "packages/kalinka-renderer/flatpak/README.md"
     files = {
         path: (REPO / path).read_text(encoding="utf-8") for path in check.INSTALLERS
@@ -134,7 +134,6 @@ def test_a_moved_flatpak_readme_breaks_both_installers_links_to_it():
     del files[readme]
     problems = list(check.broken_installer_doc_links(files))
     assert [(problem.path, problem.message) for problem in problems] == [
-        ("scripts/install-release.sh", f"{readme} is not in the repository"),
         ("scripts/install-renderer.sh", f"{readme} is not in the repository"),
     ]
 

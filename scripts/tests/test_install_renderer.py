@@ -88,6 +88,7 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
             "kalinka-renderer-0.15.0.debian-13.amd64.deb",
             "kalinka-renderer-0.15.0.debian-13.armhf.deb",
             "kalinka-renderer-0.15.0.ubuntu-26.04.amd64.deb",
+            "kalinka-renderer-aarch64.flatpak",
         )
 
     def command(self, name, contents, directory=None):
@@ -96,9 +97,7 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
         path.chmod(0o755)
 
     def platform(self, distro, version):
-        (self.root / "os-release").write_text(
-            f'ID={distro}\nVERSION_ID="{version}"\n'
-        )
+        (self.root / "os-release").write_text(f'ID={distro}\nVERSION_ID="{version}"\n')
 
     def publish(self, *names):
         (self.root / "release.json").write_text(
@@ -139,21 +138,23 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
         )
 
     @NEEDS_DPKG
-    def test_ubuntu_before_2604_is_sent_to_the_flatpak_where_one_is_built(self):
-        flatpak = f" — install the Flatpak instead: {FLATPAK_README}"
-        for version in ["24.04", "22.04"]:
-            for arch, says in [("amd64", flatpak), ("arm64", flatpak), ("armhf", "")]:
-                with self.subTest(version=version, arch=arch):
-                    self.platform("ubuntu", version)
-                    self.env["DPKG_ARCH"] = arch
-                    result = self.run_installer()
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertEqual(
+    def test_older_ubuntu_offers_only_a_bundle_in_the_selected_release(self):
+        self.platform("ubuntu", "24.04")
+        for arch in ["amd64", "arm64", "armhf"]:
+            with self.subTest(arch=arch):
+                self.env["DPKG_ARCH"] = arch
+                result = self.run_installer()
+                self.assertEqual(result.returncode, 69, result.stderr)
+                self.assertEqual(self.calls("apt"), [])
+                if arch == "arm64":
+                    self.assertIn(
+                        "https://example.test/kalinka-renderer-aarch64.flatpak",
                         result.stderr,
-                        f"error: no renderer package for Ubuntu {version} "
-                        f"(need 26.04 or newer){says}\n",
                     )
-                    self.assertEqual(self.calls("requests"), [])
+                    self.assertIn(FLATPAK_README, result.stderr)
+                else:
+                    self.assertIn("browser player", result.stderr)
+                    self.assertNotIn(FLATPAK_README, result.stderr)
 
     @NEEDS_DPKG
     def test_ubuntu_2604_installs_its_own_deb(self):
@@ -169,40 +170,32 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
         self.assertEqual(installed, ["kalinka-renderer-0.15.0.ubuntu-26.04.amd64.deb"])
         self.assertIn(f">> Done. {RELEASE} installed.", result.stdout)
 
-    def test_a_deb_built_for_another_distro_is_refused_with_the_flatpak_as_well(self):
+    def test_incompatible_deb_offers_an_existing_bundle(self):
         self.platform("debian", "12")
         self.env["APT_FAILS"] = "1"
-        flatpak = f"       Or install the Flatpak: {FLATPAK_README}\n"
-        for arch, says in [("amd64", flatpak), ("armhf", "")]:
-            with self.subTest(arch=arch):
-                self.env["DPKG_ARCH"] = arch
-                result = self.run_installer()
-                self.assertEqual(result.returncode, 1, result.stderr)
-                refusal = (
-                    f"\nerror: kalinka-renderer-0.15.0.debian-13.{arch}.deb is built "
-                    f"for another distro, and {RELEASE} ships no deb for debian-12,\n"
-                    "       so apt cannot satisfy its library versions. Build a "
-                    "package on this\n"
-                    "       machine with 'make renderer-deb'.\n" + says
-                )
-                self.assertTrue(result.stderr.endswith(refusal), result.stderr)
+        self.publish("renderer.debian-13.amd64.deb", "kalinka-renderer-x86_64.flatpak")
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 69, result.stderr)
+        self.assertIn("this release has no deb built for debian-12", result.stderr)
+        self.assertIn(
+            "https://example.test/kalinka-renderer-x86_64.flatpak", result.stderr
+        )
 
-    def test_no_dpkg_or_rpm_is_sent_to_the_flatpak_where_one_is_built(self):
+    def test_no_dpkg_or_rpm_checks_the_release_for_the_machine(self):
         bare = self.root / "bare"
         bare.mkdir()
-        self.command("id", "#!/bin/sh\necho 0\n", directory=bare)
+        for name in ("id", "curl"):
+            (bare / name).symlink_to(self.bin / name)
+        for name in ("python3", "mktemp", "cat", "sed", "rm"):
+            (bare / name).symlink_to(shutil.which(name))
         self.platform("arch", "")
         self.env["PATH"] = str(bare)
-        flatpak = f" — install the Flatpak instead: {FLATPAK_README}"
-        machines = [("x86_64", flatpak), ("aarch64", flatpak), ("riscv64", "")]
-        for machine, says in machines:
-            with self.subTest(machine=machine):
-                self.command("uname", f"#!/bin/sh\necho {machine}\n", directory=bare)
+        for arch in ["aarch64", "x86_64", "riscv64"]:
+            with self.subTest(arch=arch):
+                self.command("uname", f"#!/bin/sh\necho {arch}\n", directory=bare)
                 result = self.run_installer()
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertEqual(
-                    result.stderr, f"error: neither dpkg nor rpm found{says}\n"
-                )
+                self.assertEqual(result.returncode, 69, result.stderr)
+                self.assertEqual(FLATPAK_README in result.stderr, arch == "aarch64")
 
 
 if __name__ == "__main__":
