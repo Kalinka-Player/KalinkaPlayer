@@ -4,10 +4,13 @@ The Flatpak runs on any distro with `flatpak`, including those the deb and rpm d
 
 ## Install a release
 
-Renderer releases carry `kalinka-renderer-x86_64.flatpak` and `kalinka-renderer-aarch64.flatpak`. With Flathub configured for your user (`flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`), install the one for your machine; flatpak fetches the runtime from Flathub:
+Find your renderer version in the [renderer releases](https://github.com/Kalinka-Player/KalinkaPlayer/releases?q=kalinka-renderer-v&expanded=true). Download the bundle matching `uname -m` from **Assets**. Older releases can be missing one or both bundles.
+
+On Ubuntu, install the Flatpak tooling with `sudo apt install flatpak`. Run the following as the user who will run the renderer, from the download directory. Flatpak fetches the Freedesktop runtime from Flathub.
 
 ```sh
-flatpak install --user ./kalinka-renderer-x86_64.flatpak
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user "./kalinka-renderer-$(uname -m).flatpak"
 flatpak run io.github.Kalinka_Player.KalinkaRenderer
 ```
 

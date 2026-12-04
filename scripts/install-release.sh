@@ -60,7 +60,6 @@ set -euo pipefail
 
 REPO="${KALINKA_REPO:-Kalinka-Player/KalinkaPlayer}"
 API="https://api.github.com/repos/${REPO}/releases"
-RENDERER_INSTALLER="${KALINKA_RENDERER_INSTALLER:-https://kalinkaplayer.com/install-renderer.sh}"
 REQUEST="${1:-}"   # optional version or tag
 SELF="${BASH_SOURCE[0]:-}"   # empty when piped into bash
 
@@ -111,11 +110,11 @@ download() {  # download <url> <dest>
 }
 
 # The sibling script when run from a checkout, else the published one, downloaded.
-installer_script() {  # installer_script <name> <url> -> path
-  if [ -f "$SELF" ] && [ -r "$(dirname "$SELF")/$1" ]; then
+installer_script() {  # installer_script <name> <url> [override URL] -> path
+  if [ -z "${3:-}" ] && [ -f "$SELF" ] && [ -r "$(dirname "$SELF")/$1" ]; then
     echo "$(cd "$(dirname "$SELF")" && pwd)/$1"
   else
-    download "$2" "$TMPDIR_DL/$1" >&2 && echo "$TMPDIR_DL/$1"
+    download "${3:-$2}" "$TMPDIR_DL/$1" >&2 && echo "$TMPDIR_DL/$1"
   fi
 }
 
@@ -275,32 +274,26 @@ fi
 # with the server installed below.
 install_renderer() {
   local script
-  script="$(installer_script install-renderer.sh "$RENDERER_INSTALLER")" || return
+  script="$(installer_script install-renderer.sh https://kalinkaplayer.com/install-renderer.sh \
+    "${KALINKA_RENDERER_INSTALLER:-}")" || return
   KALINKA_REPO="$REPO" bash "$script"
 }
 
 if [ "${KALINKA_RENDERER:-1}" != "0" ]; then
   echo
-  # install-renderer.sh refuses these, and the note on a failed install would send the owner back to it.
-  if [ "$ID" = ubuntu ] && dpkg --compare-versions "${VERSION_ID:-0}" lt 26.04; then
-    echo ">> note: no renderer package for Ubuntu $VERSION_ID (need 26.04 or newer), so the" >&2
-    echo "   server below installs without one, and the browser player plays the audio." >&2
-    # Releases carry Flatpak bundles for x86_64 and aarch64 only.
-    case "$(dpkg --print-architecture)" in
-      amd64|arm64)
-        echo "   For a renderer on this machine, install the Flatpak instead:" >&2
-        echo "   https://github.com/${REPO}/blob/main/packages/kalinka-renderer/flatpak/README.md" >&2
-        ;;
-    esac
-  else
-    echo ">> Installing the renderer on this machine ..."
-    if ! install_renderer; then
+  echo ">> Installing the renderer on this machine ..."
+  renderer_status=0
+  install_renderer || renderer_status=$?
+  case "$renderer_status" in
+    0) ;;
+    69) # install-renderer.sh already explained the available playback options.
+      echo ">> Continuing with the server install." >&2 ;;
+    *)
       echo ">> note: the renderer could not be installed — the server install" >&2
       echo "   below still goes ahead, and the browser player plays audio in the" >&2
       echo "   browser. Install it later with scripts/install-renderer.sh, or set" >&2
-      echo "   KALINKA_RENDERER=0 to skip this step." >&2
-    fi
-  fi
+      echo "   KALINKA_RENDERER=0 to skip this step." >&2 ;;
+  esac
 fi
 
 # --- install ------------------------------------------------------------------
