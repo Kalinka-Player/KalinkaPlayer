@@ -91,6 +91,30 @@ async def test_a_link_under_a_regrouped_albums_old_id_shows_its_new_cover(config
 
 
 @pytest.mark.asyncio
+async def test_a_link_under_an_id_in_use_again_shows_that_albums_cover(config):
+    again = "album_000000000000000c"
+    _cover_files(config, "album", NEW)
+    _cover_files(config, "album", again)
+    with closing(sqlite3.connect(config.db_path)) as conn:
+        conn.execute(
+            "INSERT INTO albums (id, title, artist_id, image_url) "
+            "VALUES (?, 'Henry''s Dream', 'ar', ?)",
+            (OLD, f"{again}.jpg"),
+        )
+        conn.execute(
+            "INSERT INTO entity_id_alias (old_id, current_id, entity_type) "
+            "VALUES (?, ?, 'album')",
+            (OLD, NEW),
+        )
+        conn.commit()
+    module = LocalFilesInputModule(config, LocalFilesInputModuleDb(config))
+
+    path = await module.get_resource_path(f"album/{OLD}_small.jpg")
+
+    assert path == os.path.join(config.artwork_path, "album", f"{again}_small.jpg")
+
+
+@pytest.mark.asyncio
 async def test_a_link_to_a_track_cover_since_cleared_shows_what_the_track_shows(
     config,
 ):

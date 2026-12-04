@@ -4,7 +4,8 @@ The "Rebuild library" one-shot must wipe everything derived
 from the library — index tables and the whole artwork tree — but preserve
 finished CLAP audio embeddings: they depend only on the file bytes and the
 model, and track IDs are stable path hashes, so they are snapshotted into
-``embedding_snapshot`` for the embedder to re-attach after the rescan. When
+``embedding_snapshot`` for the embedder to re-attach after the rescan. The
+listener's favourites are not derived from the library and stay. When
 the DB can't be cleared in place (not our schema), the file is removed
 instead, which is the old full-recompute behaviour.
 """
@@ -134,6 +135,70 @@ async def test_purge_carries_over_an_older_versions_snapshot(tmp_path):
             "FROM embedding_snapshot ORDER BY track_id"
         ).fetchall()
     assert rows == [("away", 10, 1), ("t1", None, 1)]
+
+
+def _favourites(db, kinds=()):
+    rows, _ = db.list_favorites(kinds)
+    return [(kind, row["id"], row["marked_at_ms"]) for kind, row in rows]
+
+
+@pytest.mark.asyncio
+async def test_purge_keeps_favourites_for_the_items_the_rescan_brings_back(tmp_path):
+    db = _db(tmp_path)
+    await _seed(str(db.db_path))
+    assert db.add_favorite("track", "t1", marked_at_ms=5)
+
+    db.purge_all()
+    await _seed(str(db.db_path))
+
+    assert _favourites(db) == [("track", "t1", 5)]
+
+
+@pytest.mark.asyncio
+async def test_purge_keeps_a_regrouped_albums_favourite_under_its_current_id(tmp_path):
+    db = _db(tmp_path)
+    await _seed(str(db.db_path))
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute(
+            "INSERT INTO favorites (kind, item_id, marked_at_ms)"
+            " VALUES ('album', 'old_al', 7)"
+        )
+        conn.execute(
+            "INSERT INTO entity_id_alias (old_id, current_id, entity_type)"
+            " VALUES ('old_al', 'al1', 'album')"
+        )
+
+    db.purge_all()
+    await _seed(str(db.db_path))
+
+    assert _favourites(db) == [("album", "al1", 7)]
+
+
+@pytest.mark.asyncio
+async def test_purge_keeps_favourites_when_it_removes_the_file(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    await _seed(str(db.db_path))
+    assert db.add_favorite("artist", "ar1", marked_at_ms=9)
+    monkeypatch.setattr(db, "_clear_database_keeping_embeddings", lambda _: False)
+
+    db.purge_all()
+    await _seed(str(db.db_path))
+
+    assert _favourites(db) == [("artist", "ar1", 9)]
+
+
+@pytest.mark.asyncio
+async def test_purge_drops_favourite_playlists_with_the_playlists(tmp_path):
+    db = _db(tmp_path)
+    await _seed(str(db.db_path))
+    db.create_playlist("p1", "Evening", "", "test")
+    assert db.add_favorite("playlist", "p1", marked_at_ms=3)
+
+    db.purge_all()
+    await _seed(str(db.db_path))
+    db.create_playlist("p1", "Evening", "", "test")
+
+    assert _favourites(db) == []
 
 
 @pytest.mark.asyncio

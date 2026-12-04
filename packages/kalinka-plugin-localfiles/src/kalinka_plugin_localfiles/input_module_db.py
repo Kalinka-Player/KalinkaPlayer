@@ -3,14 +3,14 @@ import re
 import shutil
 import sqlite3
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Dict, Optional, Any, Sequence, Tuple
 import time
 from functools import lru_cache
 from pathlib import Path
 
 from .config_model import LocalFilesConfig
-from .db_schema import STASH_AUDIO_EMBEDDINGS, ensure_embedding_snapshot
+from .db_schema import FAVORITES_DDL, STASH_AUDIO_EMBEDDINGS, ensure_embedding_snapshot
 from .kept_connections import KeptConnections
 from .play_history import PlayRecord
 from .utils.name_utils import fold_diacritics
@@ -189,6 +189,59 @@ KINDS: Dict[str, _KindQuery] = {
     ),
 }
 
+def _id_now(kind: str, id_sql: str) -> str:
+    """SQL for the id the item of ``kind`` that ``id_sql`` names has now: the
+    same id while the library holds it, else the one its alias leads to, as
+    for an album regrouped since. An alias is never followed from a live id:
+    one left behind by a regroup that was undone would lead elsewhere."""
+    query = KINDS[kind]
+    return (
+        f"CASE WHEN EXISTS (SELECT 1 FROM {query.source}"
+        f" WHERE {query.id_expr} = {id_sql}) THEN {id_sql}"
+        " ELSE COALESCE((SELECT current_id FROM entity_id_alias"
+        f" WHERE old_id = {id_sql} AND entity_type = '{kind}'), {id_sql}) END"
+    )
+
+
+def _marked(kind: str) -> str:
+    """One kind's favourites as ``(item_id, marked_at_ms)``, each under the id
+    its item has now; where a regroup gathered two marks onto one item, the
+    later stands."""
+    return (
+        f"SELECT {_id_now(kind, 'f.item_id')} AS item_id,"
+        " MAX(f.marked_at_ms) AS marked_at_ms"
+        f" FROM favorites f WHERE f.kind = '{kind}' GROUP BY 1"
+    )
+
+
+def _marking(kind: str) -> str:
+    """SQL selecting the rows of ``favorites`` that mark the item of ``kind``
+    whose id is now ``:id``."""
+    return (
+        f"favorites.kind = '{kind}'"
+        f" AND {_id_now(kind, 'favorites.item_id')} = :id"
+    )
+
+
+#: Each kind narrowed to the listener's favourites the library holds, dated
+#: by when they were marked, which every row carries as ``marked_at_ms``.
+FAVORITE_KINDS: Dict[str, _KindQuery] = {
+    kind: replace(
+        query,
+        columns=f"{query.columns}, fav.marked_at_ms AS marked_at_ms",
+        source=(
+            f"{query.source} JOIN ({_marked(kind)}) fav"
+            f" ON fav.item_id = {query.id_expr}"
+        ),
+        ts_expr="fav.marked_at_ms",
+    )
+    for kind, query in KINDS.items()
+}
+
+#: Kinds whose favourites a rebuild keeps: their ids are derived from the
+#: files, so the rescan gives the same ones back. A rebuild empties playlists.
+KEPT_FAVORITE_KINDS = ("track", "album", "artist")
+
 RECENT_KINDS = ("album", "track", "artist")
 
 
@@ -343,15 +396,17 @@ def _summary_of(row: sqlite3.Row) -> FolderSummary:
 
 
 def _materialised(
-    cursor: sqlite3.Cursor, page: List[Tuple[str, str]]
+    cursor: sqlite3.Cursor,
+    page: List[Tuple[str, str]],
+    queries: Dict[str, _KindQuery] = KINDS,
 ) -> List[Tuple[str, Dict]]:
     """The full rows behind a page of ``(kind, id)``, in the page's order, one
-    query per kind. An id whose row has gone since the page was cut is left
-    out."""
+    query per kind, as ``queries`` select them. An id whose row has gone since
+    the page was cut is left out."""
     rows: Dict[Tuple[str, str], Dict] = {}
     for kind in dict.fromkeys(kind for kind, _ in page):
         ids = [id for k, id in page if k == kind]
-        query = KINDS[kind]
+        query = queries[kind]
         placeholders = ",".join("?" for _ in ids)
         cursor.execute(
             f"SELECT {query.columns} FROM {query.source}"
@@ -402,7 +457,8 @@ class LocalFilesInputModuleDb:
 
     def purge_all(self):
         """Wipe everything derived from the library so the index is rebuilt
-        from scratch, preserving finished CLAP audio embeddings.
+        from scratch, preserving finished CLAP audio embeddings and the
+        listener's favourite tracks, albums and artists.
 
         An audio embedding depends only on the file's bytes and the model,
         and track IDs are stable path hashes — so finished blobs are stashed
@@ -412,18 +468,74 @@ class LocalFilesInputModuleDb:
         selective wipe fails (foreign schema, undroppable vec tables) the DB
         file is removed instead — correct, just recomputes the embeddings.
 
+        Favourites are kept whichever way the DB is cleared, each under the
+        id its item has now: the aliases leading from older ids go with the
+        index, and the rescan derives the current ids again from the files.
+
         Used by the "Rebuild library" one-shot. Call before
         any worker opens the DB (i.e. early in setup), so nothing recreates
         the tables mid-purge.
         """
-        if not self._clear_database_keeping_embeddings():
+        favorites = self._favorites_to_keep()
+        if not self._clear_database_keeping_embeddings(favorites):
             self._purge_database()
+            self._restore_favorites(favorites)
         self._purge_artwork()
 
-    def _clear_database_keeping_embeddings(self) -> bool:
-        """Snapshot audio embeddings, then empty every other table. Returns
-        False when the DB can't be cleared in place (caller falls back to
-        deleting the file)."""
+    def _favorites_to_keep(self) -> List[Tuple[str, str, int]]:
+        """The favourites a rebuild keeps, as ``(kind, item_id,
+        marked_at_ms)`` rows; none where the DB holds none or cannot be read."""
+        if not self.db_path.exists():
+            return []
+        try:
+            conn = self._get_connection()
+            try:
+                if not conn.execute(
+                    "SELECT 1 FROM sqlite_master"
+                    " WHERE type = 'table' AND name = 'favorites'"
+                ).fetchone():
+                    return []
+                return [
+                    (kind, item_id, marked_at_ms)
+                    for kind in KEPT_FAVORITE_KINDS
+                    for item_id, marked_at_ms in conn.execute(_marked(kind))
+                ]
+            finally:
+                conn.close()
+        except sqlite3.Error as e:
+            logger.warning(f"Favourites could not be read for the rebuild: {e}")
+            return []
+
+    def _restore_favorites(self, favorites: List[Tuple[str, str, int]]) -> None:
+        """Put the kept favourites into the DB that replaced a removed file."""
+        if not favorites:
+            return
+        try:
+            conn = self._get_connection()
+            try:
+                self._write_favorites(conn, favorites)
+                conn.commit()
+            finally:
+                conn.close()
+        except sqlite3.Error as e:
+            logger.error(f"{len(favorites)} favourite(s) lost in the rebuild: {e}")
+
+    @staticmethod
+    def _write_favorites(
+        conn: sqlite3.Connection, favorites: List[Tuple[str, str, int]]
+    ) -> None:
+        conn.execute(FAVORITES_DDL)
+        conn.executemany(
+            "INSERT INTO favorites (kind, item_id, marked_at_ms) VALUES (?, ?, ?)",
+            favorites,
+        )
+
+    def _clear_database_keeping_embeddings(
+        self, favorites: List[Tuple[str, str, int]]
+    ) -> bool:
+        """Snapshot audio embeddings, empty every other table, and put
+        ``favorites`` back. Returns False when the DB can't be cleared in place
+        (caller falls back to deleting the file)."""
         if not self.db_path.exists():
             logger.info("No existing database to purge.")
             return True
@@ -444,6 +556,7 @@ class LocalFilesInputModuleDb:
                 ).fetchall()
                 for (table,) in tables:
                     conn.execute(f'DELETE FROM "{table}"')
+                self._write_favorites(conn, favorites)
                 conn.commit()
                 snapshot = conn.execute(
                     "SELECT COUNT(*) FROM embedding_snapshot"
@@ -769,13 +882,9 @@ class LocalFilesInputModuleDb:
         conn = self._get_connection()
         try:
             if entity_type == "album":
-                alias = conn.execute(
-                    "SELECT current_id FROM entity_id_alias WHERE old_id = ?",
-                    (entity_id,),
-                ).fetchone()
                 row = conn.execute(
                     "SELECT image_url FROM albums WHERE id = ?",
-                    (alias[0] if alias else entity_id,),
+                    (self._current_id(conn, "album", entity_id),),
                 ).fetchone()
                 return ("album", _image_id(row[0])) if row and row[0] else None
             row = conn.execute(
@@ -1169,20 +1278,45 @@ class LocalFilesInputModuleDb:
     ) -> Tuple[List[Tuple[str, Dict]], int]:
         """The library as one listing: every kind in ``kinds`` interleaved by
         recency, newest first, as ``(kind, row)`` pairs. Empty ``kinds`` means
-        all of them.
+        all of them."""
+        return self._interleaved(KINDS, kinds, offset, limit, filter)
+
+    def list_favorites(
+        self,
+        kinds: Tuple[str, ...] = (),
+        offset: int = 0,
+        limit: int = 50,
+        filter: Optional[ListingFilter] = None,
+    ) -> Tuple[List[Tuple[str, Dict]], int]:
+        """The listener's favourites as one listing: every kind in ``kinds``
+        interleaved, the most recently marked first, as ``(kind, row)`` pairs
+        whose row carries ``marked_at_ms``. Empty ``kinds`` means all of them.
+        A favourite whose item the library no longer holds is left out."""
+        return self._interleaved(FAVORITE_KINDS, kinds, offset, limit, filter)
+
+    def _interleaved(
+        self,
+        queries: Dict[str, _KindQuery],
+        kinds: Tuple[str, ...],
+        offset: int,
+        limit: int,
+        filter: Optional[ListingFilter],
+    ) -> Tuple[List[Tuple[str, Dict]], int]:
+        """Every kind in ``kinds``, as ``queries`` select it, interleaved by
+        its ``ts_expr``, newest first.
 
         Each kind is narrowed by the same filter in its own terms, so one text
         query reaches a track's title, an album's title and an artist's name at
         once. Ordering across kinds needs no full rows, so identity is paged
         first and only the page is materialised.
         """
-        wanted = tuple(kinds) or tuple(KINDS)
+        wanted = tuple(kinds) or tuple(queries)
         filter = filter or ListingFilter()
 
         branches: List[str] = []
         params: List[Any] = []
         for kind in wanted:
-            query = KINDS[kind]
+            query = queries[kind]
             where, where_params = self._listing_where(
                 filter, query.text_fields, query.genre_predicate, query.decade_predicate
             )
@@ -1205,7 +1339,7 @@ class LocalFilesInputModuleDb:
                 (*params, limit, offset),
             )
             page = [(row["kind"], row["id"]) for row in cursor.fetchall()]
-            return _materialised(cursor, page), total
+            return _materialised(cursor, page, queries), total
         finally:
             conn.close()
 
@@ -1810,6 +1944,69 @@ class LocalFilesInputModuleDb:
         finally:
             conn.close()
 
+    def favorite_ids(self) -> Dict[str, List[str]]:
+        """The id of every favourite the library holds, by kind."""
+        conn = self._get_connection()
+        try:
+            return {
+                kind: [
+                    row[0]
+                    for row in conn.execute(
+                        f"SELECT {query.id_expr} FROM {query.source}"
+                        f" ORDER BY {query.ts_expr} DESC, {query.id_expr}"
+                    )
+                ]
+                for kind, query in FAVORITE_KINDS.items()
+            }
+        finally:
+            conn.close()
+
+    def add_favorite(self, kind: str, item_id: str, marked_at_ms: int) -> bool:
+        """Mark an item a favourite, under the id it has now; one already
+        marked keeps when it was.
+
+        @return False when the library holds no such item.
+        """
+        query = KINDS[kind]
+        conn = self._get_connection()
+        try:
+            current = self._current_id(conn, kind, item_id)
+            held = conn.execute(
+                f"SELECT 1 FROM {query.source} WHERE {query.id_expr} = ?",
+                (current,),
+            ).fetchone()
+            if held is None:
+                return False
+            conn.execute(
+                "INSERT INTO favorites (kind, item_id, marked_at_ms)"
+                " SELECT :kind, :id, :marked_at_ms"
+                f" WHERE NOT EXISTS (SELECT 1 FROM favorites WHERE {_marking(kind)})",
+                {"kind": kind, "id": current, "marked_at_ms": marked_at_ms},
+            )
+            conn.commit()
+            return True
+        finally:
+            conn.close()
+
+    def remove_favorite(self, kind: str, item_id: str) -> None:
+        """Make an item no longer a favourite, under whichever of its ids it
+        was marked."""
+        conn = self._get_connection()
+        try:
+            conn.execute(
+                f"DELETE FROM favorites WHERE {_marking(kind)}",
+                {"id": self._current_id(conn, kind, item_id)},
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _current_id(conn: sqlite3.Connection, kind: str, item_id: str) -> str:
+        return conn.execute(
+            f"SELECT {_id_now(kind, ':id')}", {"id": item_id}
+        ).fetchone()[0]
+
     def create_playlist(
         self, playlist_id: str, name: str, description: str, created_by: str
     ) -> None:
@@ -1852,6 +2049,11 @@ class LocalFilesInputModuleDb:
             # Playlist tracks will be automatically deleted due to the ON DELETE CASCADE constraint
             cursor.execute("DELETE FROM playlists WHERE id = ?", (playlist_id,))
             deleted = cursor.rowcount > 0
+            # A new playlist of the same name gets the same id.
+            cursor.execute(
+                "DELETE FROM favorites WHERE kind = 'playlist' AND item_id = ?",
+                (playlist_id,),
+            )
             conn.commit()
             return deleted
         except Exception as e:

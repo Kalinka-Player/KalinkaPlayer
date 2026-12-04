@@ -2,11 +2,9 @@
 
 The local library indexes MP3, FLAC, WAV (`.wav`, `.wave`), Ogg Vorbis (`.ogg`, `.oga`), MP4 audio (`.m4a`, or `.alac` as some rippers name Apple Lossless), raw AAC (`.aac`), DSF (`.dsf`) and DSDIFF (`.dff`) files from local folders and configured network shares.
 
-The root offers **Folders** ("As on your storage"), **Albums**, **Artists**,
-**Tracks** and **Recently added**, followed by **Playlists** when present.
-Folders keeps the existing `files` catalog ID and stays available before
-indexing; the music categories appear once tracks have been indexed. Albums,
-Artists, Tracks and Playlists browse alphabetically, ignoring case and accents.
+The root offers **Folders** ("As on your storage"), **Albums**, **Artists**, **Tracks** and **Recently added**, followed by **Favourites** and **Playlists** when present. Folders keeps the existing `files` catalog ID and stays available before indexing; the music categories appear once tracks have been indexed. Albums, Artists, Tracks and Playlists browse alphabetically, ignoring case and accents.
+
+Tracks, albums, artists and playlists can be marked as favourites. **Favourites** lists them with one shelf per kind, the most recently marked first. Favourite tracks, albums and artists survive **Rebuild library**; favourite playlists go with the playlists it removes. An album the scanner regroups stays a favourite. A favourite whose files are gone is hidden until they come back. **Singles & loose tracks** cannot be marked.
 
 Albums starts with **Singles & loose tracks** when the existing `unknown_album`
 umbrella contains tracks. It includes loose tracks with both known and unknown
@@ -16,7 +14,7 @@ as its subtitle. It can be played or queued and lists its tracks by title with
 individual artwork. Its local ID stays `unknown_album`; old album links still
 resolve, and the database sentinel and file tags are unchanged.
 
-Each root category carries a bundled banner in three sizes, served through the module's existing resource endpoint. The JPEGs are in `src/kalinka_plugin_localfiles/catalog_artwork/`; they are included in the package and need no runtime generation or network access. They are rendered from the SVGs in `artwork/` by `scripts/render_catalog_artwork.py`; Playlists uses the generic catalogue banner. Earlier versions stay in the package so links clients already hold still resolve, and `prompts.json` records how the first photographic versions were generated.
+Each root category carries a bundled banner in three sizes, served through the module's existing resource endpoint. The JPEGs are in `src/kalinka_plugin_localfiles/catalog_artwork/`; they are included in the package and need no runtime generation or network access. They are rendered from the SVGs in `artwork/` by `scripts/render_catalog_artwork.py`; Playlists uses the generic catalogue banner, and Favourites has none. Earlier versions stay in the package so links clients already hold still resolve, and `prompts.json` records how the first photographic versions were generated.
 
 Loose files in a configured library root or a generic container such as
 `Music` or `Downloads` are listed individually in Recently Added. Those
