@@ -157,8 +157,12 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
                     self.assertNotIn(FLATPAK_README, result.stderr)
 
     @NEEDS_DPKG
-    def test_ubuntu_2604_installs_its_own_deb(self):
+    def test_ubuntu_2604_installs_only_its_native_package(self):
         self.platform("ubuntu", "26.04")
+        self.publish(
+            "kalinka-renderer-0.15.0.ubuntu-26.04.amd64.deb",
+            "kalinka-renderer-x86_64.flatpak",
+        )
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stderr)
         installed = [
@@ -169,6 +173,10 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
         ]
         self.assertEqual(installed, ["kalinka-renderer-0.15.0.ubuntu-26.04.amd64.deb"])
         self.assertIn(f">> Done. {RELEASE} installed.", result.stdout)
+        self.assertFalse(
+            any(url.endswith(".flatpak") for url in self.calls("requests"))
+        )
+        self.assertNotIn("Flatpak", result.stdout + result.stderr)
 
     def test_incompatible_deb_offers_an_existing_bundle(self):
         self.platform("debian", "12")
