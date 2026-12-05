@@ -139,20 +139,31 @@ TEST_F(PlaybackPositionTest, PlaysWhatItIsGiven) {
   EXPECT_EQ(streaming->streamInfo->format.sampleRate, 22050u);
 }
 
-TEST_F(PlaybackPositionTest, PlaysOggVorbis) {
-  Playing playing;
-  playing.player().append(1, fixture("ladder.ogg"), AudioFormat::FormatVorbis);
+TEST_F(PlaybackPositionTest, PlaysVorbisAndMusepack) {
+  struct Case {
+    const char *fixture;
+    AudioFormat format;
+    unsigned rate;
+    unsigned bits;
+  };
+  for (const auto &c :
+       {Case{"ladder.ogg", AudioFormat::FormatVorbis, 22050, 16},
+        Case{"ladder.mpc", AudioFormat::FormatMusepack, 44100, 32}}) {
+    SCOPED_TRACE(c.fixture);
+    Playing playing;
+    playing.player().append(1, fixture(c.fixture), c.format);
 
-  const auto streaming = playing.nextOf(0, AudioGraphNodeState::STREAMING);
-  ASSERT_TRUE(streaming.has_value()) << "never started";
-  ASSERT_TRUE(streaming->streamInfo.has_value());
-  EXPECT_EQ(streaming->streamInfo->format.sampleRate, 22050u);
-  EXPECT_EQ(streaming->streamInfo->format.bitsPerSample, 16u);
-  // On a real-time device it finishes only once all of it has played.
-  EXPECT_TRUE(playing
-                  .nextOf(0, AudioGraphNodeState::FINISHED,
-                          std::chrono::milliseconds(kTrackMs) + kWait)
-                  .has_value());
+    const auto streaming = playing.nextOf(0, AudioGraphNodeState::STREAMING);
+    ASSERT_TRUE(streaming.has_value()) << "never started";
+    ASSERT_TRUE(streaming->streamInfo.has_value());
+    EXPECT_EQ(streaming->streamInfo->format.sampleRate, c.rate);
+    EXPECT_EQ(streaming->streamInfo->format.bitsPerSample, c.bits);
+    // On a real-time device it finishes only once all of it has played.
+    EXPECT_TRUE(playing
+                    .nextOf(0, AudioGraphNodeState::FINISHED,
+                            std::chrono::milliseconds(kTrackMs) + kWait)
+                    .has_value());
+  }
 }
 
 TEST_F(PlaybackPositionTest, SeekingForwardReportsWhereItLanded) {

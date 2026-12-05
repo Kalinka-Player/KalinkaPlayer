@@ -784,7 +784,7 @@ TEST_F(NativePlayerSettingsTest, BufferingIsItsOwnSection) {
   const renderer_pb::ConfigSection section = buffers();
 
   EXPECT_EQ(section.path(), "buffers");
-  EXPECT_EQ(section.fields_size(), 9);
+  EXPECT_EQ(section.fields_size(), 10);
   for (const renderer_pb::ConfigField &knob : section.fields()) {
     EXPECT_TRUE(knob.path().starts_with("buffers."));
     EXPECT_FALSE(knob.value().empty()) << knob.path();
@@ -1700,11 +1700,14 @@ TEST_F(NativePlayerSettingsTest, AStoredValueItsKnobWouldRefuseIsIgnored) {
   EXPECT_EQ(field(sink, "output.device")->value(), "null");
 }
 
-TEST_F(NativePlayerSettingsTest, VorbisBufferCanBeConfiguredAndPersisted) {
+TEST_F(NativePlayerSettingsTest, CodecBuffersCanBeConfiguredAndPersisted) {
   auto section = player_->bufferSettings();
-  ASSERT_TRUE(section->applyConfig("buffers.vorbis", "200000", error_)) << error_;
-  EXPECT_EQ(field(buffers(), "buffers.vorbis")->value(), "200000");
-  EXPECT_EQ(loadSettingsOverrides().at("buffers.vorbis"), "200000");
+  for (const char *key : {"buffers.vorbis", "buffers.musepack"}) {
+    SCOPED_TRACE(key);
+    ASSERT_TRUE(section->applyConfig(key, "200000", error_)) << error_;
+    EXPECT_EQ(field(buffers(), key)->value(), "200000");
+    EXPECT_EQ(loadSettingsOverrides().at(key), "200000");
+  }
 }
 
 TEST_F(NativePlayerSettingsTest, DsdBufferIsPersistedAndReachesTheNextTrack) {
@@ -1741,6 +1744,7 @@ TEST_F(NativePlayerSettingsTest, SupportedSourcesPlayThroughTheProtocolAdapter) 
     const char *mime;
     const char *name;
     const char *fixture = "ladder.ogg";
+    unsigned rate = 22050;
   };
   const SourceCase cases[] = {
       {"audio/ogg", "track"},
@@ -1785,6 +1789,14 @@ TEST_F(NativePlayerSettingsTest, SupportedSourcesPlayThroughTheProtocolAdapter) 
       {"", "track.wav", "generated.wav"},
       {"", "track.wave", "generated.wav"},
       {"application/octet-stream", "track.WAV?token=opaque#fragment", "generated.wav"},
+      // Musepack has no 22050 Hz mode.
+      {"audio/x-musepack", "track", "ladder.mpc", 44100},
+      {"audio/musepack", "track", "ladder.mpc", 44100},
+      {"audio/x-mpc", "track", "ladder.mpc", 44100},
+      {"musepack", "track", "ladder.mpc", 44100},
+      {"mpc", "track", "ladder.mpc", 44100},
+      {"", "track.mpc", "ladder.mpc", 44100},
+      {"application/octet-stream", "track.MPC?token=opaque#fragment", "ladder.mpc", 44100},
   };
   auto work = boost::asio::make_work_guard(ioc_);
   for (const auto &test : cases) {
@@ -1821,10 +1833,10 @@ TEST_F(NativePlayerSettingsTest, SupportedSourcesPlayThroughTheProtocolAdapter) 
     player_->setStateSink({});
     player_->stop();
     EXPECT_TRUE(
-        std::any_of(states.begin(), states.end(), [](const auto &state) {
+        std::any_of(states.begin(), states.end(), [&test](const auto &state) {
           return state.state() == renderer_pb::PLAYBACK_STATE_PLAYING &&
                  state.has_format() &&
-                 state.format().sample_rate_hz() == 22050 &&
+                 state.format().sample_rate_hz() == test.rate &&
                  state.position_ms() >= 2000;
         }));
     EXPECT_TRUE(

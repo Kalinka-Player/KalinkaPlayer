@@ -14,6 +14,7 @@
 #include "Log.h"
 #include "Mp3StreamDecoder.h"
 #include "Mp4StreamDecoder.h"
+#include "MusepackStreamDecoder.h"
 #include "PerfMon.h"
 #include "PlaybackPcm.h"
 #include "SineWaveNode.h"
@@ -46,6 +47,8 @@ namespace {
 const size_t FLAC_BUFFER_SIZE = 1536000;
 const size_t MPEG_BUFFER_SIZE = 768000;
 const size_t VORBIS_BUFFER_SIZE = 768000;
+// Decoded to float: twice the bytes of 16-bit audio.
+const size_t MUSEPACK_BUFFER_SIZE = 1536000;
 const size_t WAV_BUFFER_SIZE = 1536000;
 const size_t DSD_BUFFER_SIZE = 1536000;
 // 0.7 s of DSD512, 6 s of DSD64.
@@ -321,6 +324,11 @@ struct StreamNodes {
     case AudioFormat::FormatVorbis:
       return decoding<VorbisStreamDecoder>(
           value_or(config, "decoder.vorbis.buffer_size", VORBIS_BUFFER_SIZE),
+          startOffsetMs);
+    case AudioFormat::FormatMusepack:
+      return decoding<MusepackStreamDecoder>(
+          value_or(config, "decoder.musepack.buffer_size",
+                   MUSEPACK_BUFFER_SIZE),
           startOffsetMs);
     case AudioFormat::FormatMp4:
       return decoding<Mp4StreamDecoder>(

@@ -45,7 +45,7 @@ build set from its README. With 2 GB of RAM or less, use
 ```
 sudo apt install cmake ninja-build g++ libprotobuf-dev protobuf-compiler \
   libboost-dev libspdlog-dev libasound2-dev libflac++-dev libvorbis-dev \
-  libssl-dev libcurl4-openssl-dev libcurlpp-dev libxml2-dev libfaad-dev libsoxr-dev \
+  libssl-dev libcurl4-openssl-dev libcurlpp-dev libxml2-dev libfaad-dev libmpcdec-dev libsoxr-dev \
   libgtest-dev libhwy-dev flac linux-perf
 cd KalinkaPlayer/packages/kalinka-renderer
 cmake -G Ninja -B build-bench -DCMAKE_BUILD_TYPE=Release -DKALINKA_BUILD_BENCHMARKS=ON

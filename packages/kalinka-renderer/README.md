@@ -3,7 +3,7 @@
 The playback end of Kalinka. A standalone C++ binary that finds Kalinka Cores
 on the network, accepts a playback session from one of them, and plays what it
 is told to play through the local sound card. Core keeps the play queue, the
-library and the UI; the audio graph — HTTP fetch, FLAC/WAV/MP3/Ogg Vorbis/AAC decode,
+library and the UI; the audio graph — HTTP fetch, FLAC/WAV/MP3/Ogg Vorbis/AAC/Musepack decode,
 buffering, output and volume — lives here.
 
 Output is **ALSA only**, which covers any Linux sink ALSA can reach: a card's
@@ -138,7 +138,7 @@ explicit **DoP** selection; Automatic converts to PCM instead.
 ## Build
 
 Dependencies (dev headers): protobuf (+ compiler), Boost (headers only — asio
-and beast), spdlog, ALSA, FLAC++, libvorbisfile, libcurl, curlpp, OpenSSL libcrypto, libxml2, faad2, libsoxr, and Highway 1.2
+and beast), spdlog, ALSA, FLAC++, libvorbisfile, libcurl, curlpp, OpenSSL libcrypto, libxml2, faad2, libmpcdec, libsoxr, and Highway 1.2
 or newer for the DSP's vector kernels (Debian 13 or Ubuntu 26.04; Ubuntu 24.04's is too old). GoogleTest is
 optional and only builds the test binary. mDNS is self-contained (vendored public-domain
 `third_party/mdns`), so no avahi or Bonjour daemon is needed.
@@ -147,8 +147,8 @@ CMake fetches the SHA-256-pinned PFFFT v1.3.0 archive for FIR convolution.
 For an offline build, add `-DFETCHCONTENT_SOURCE_DIR_PFFFT=/path/to/pffft-1.3.0`
 to the configure command and point it at the unpacked archive.
 
-- Fedora: `sudo dnf install cmake gcc-c++ protobuf-devel protobuf-compiler protobuf-lite-devel boost-devel spdlog-devel alsa-lib-devel flac-devel libvorbis-devel openssl-devel libcurl-devel curlpp-devel libxml2-devel faad2-devel soxr-devel highway-devel gtest-devel`
-- Debian/Ubuntu: `sudo apt install ca-certificates cmake g++ libprotobuf-dev protobuf-compiler libboost-dev libspdlog-dev libasound2-dev libflac++-dev libvorbis-dev libssl-dev libcurl4-openssl-dev libcurlpp-dev libxml2-dev libfaad-dev libsoxr-dev libhwy-dev libgtest-dev`
+- Fedora: `sudo dnf install cmake gcc-c++ protobuf-devel protobuf-compiler protobuf-lite-devel boost-devel spdlog-devel alsa-lib-devel flac-devel libvorbis-devel openssl-devel libcurl-devel curlpp-devel libxml2-devel faad2-devel libmpcdec-devel soxr-devel highway-devel gtest-devel`
+- Debian/Ubuntu: `sudo apt install ca-certificates cmake g++ libprotobuf-dev protobuf-compiler libboost-dev libspdlog-dev libasound2-dev libflac++-dev libvorbis-dev libssl-dev libcurl4-openssl-dev libcurlpp-dev libxml2-dev libfaad-dev libmpcdec-dev libsoxr-dev libhwy-dev libgtest-dev`
 
 From the repo root:
 
@@ -166,6 +166,8 @@ decodes to 16-bit PCM, with mono and stereo supported. Seekable files and HTTP
 streams support seeking and start offsets; sequential streams play from the
 beginning. Chained Vorbis streams must keep the same sample rate and channel
 count. Other codecs in an Ogg container, such as Opus, are not supported.
+
+Musepack (`audio/x-musepack`, `audio/musepack`, `audio/x-mpc` or `.mpc`) plays stream versions 7 and 8, decoded by libmpcdec to 32-bit float PCM in mono or stereo, with the encoder's delay and padding trimmed. Seekable files and HTTP streams support seeking and start offsets. An SV8 file needs a seekable source, because its header points to a seek table at the end of the file; SV7 plays from the beginning from a source that cannot seek. Stream versions 4 to 6 are not supported.
 
 Web radio with ICY headers is read as one continuous HTTP response, even when
 the server advertises byte ranges and a placeholder file length. Legacy

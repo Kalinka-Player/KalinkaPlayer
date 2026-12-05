@@ -36,7 +36,8 @@ enum AudioFormat {
   FormatDash,
   FormatMp4,
   FormatAdts,
-  FormatLivePcm
+  FormatLivePcm,
+  FormatMusepack
 };
 
 using StreamId = size_t;
