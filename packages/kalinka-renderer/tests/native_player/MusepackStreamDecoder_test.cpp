@@ -7,6 +7,7 @@
 #include "StallingFileInput.h"
 #include "TestHelpers.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -151,10 +152,11 @@ struct SeekCase {
   size_t target;
 };
 
-// SV7 finds its target by reading frame by frame, SV8 by its seek table.
+// SV7 reads frame by frame to its target. The ladder's seek table holds every
+// other packet, so SV8 reads past one packet to reach either target.
 const SeekCase kSeekCases[] = {
     {"click.mpc", kClickFrames, 300, 1500},
-    {"ladder.mpc", kFrames, kRate, kRate * 3 + 1234}};
+    {"ladder.mpc", kFrames, kRate * 2, kRate * 3 + 1234}};
 
 TEST(MusepackStreamDecoderTest, ASeekPlaysWhatDecodingStraightThroughDoes) {
   for (const auto &c : kSeekCases) {
@@ -217,11 +219,11 @@ TEST(MusepackStreamDecoderTest, ReportsSeekFailureAfterAcknowledgement) {
 
   source->stall();
   auto seeking =
-      std::async(std::launch::async, [&] { return decoder.seekTo(kRate); });
+      std::async(std::launch::async, [&] { return decoder.seekTo(kRate * 2); });
   EXPECT_TRUE(source->waitUntilStalled());
   EXPECT_EQ(seeking.wait_for(1s), std::future_status::ready);
   source->release(true);
-  EXPECT_EQ(seeking.get(), kRate);
+  EXPECT_EQ(seeking.get(), kRate * 2);
 
   const auto state = waitForStatus(decoder, AudioGraphNodeState::ERROR, 5s);
   ASSERT_EQ(state.state, AudioGraphNodeState::ERROR);
@@ -229,6 +231,46 @@ TEST(MusepackStreamDecoderTest, ReportsSeekFailureAfterAcknowledgement) {
   EXPECT_EQ(state.error->source, StreamErrorSource::DECODER);
   EXPECT_EQ(state.error->message, "Test input failed during seek");
   EXPECT_EQ(decoder.waitForDataFor({}, 1s, 1), 0);
+  EXPECT_EQ(decoder.seekTo(0), static_cast<size_t>(-1));
+}
+
+/// @brief A BytesInput that refuses every move once told to.
+class RefusingInput : public BytesInput {
+public:
+  using BytesInput::BytesInput;
+  std::atomic<bool> refuses = false;
+  size_t seekTo(size_t n) override {
+    return refuses ? size_t(-1) : BytesInput::seekTo(n);
+  }
+};
+
+TEST(MusepackStreamDecoderTest, FailsASeekItsSourceRefuses) {
+  auto source = std::make_shared<RefusingInput>(encoded());
+  MusepackStreamDecoder decoder(1, 4096, 4000);
+  decoder.connectTo(source);
+  // Full, so the seek finds the worker writing rather than reading.
+  ASSERT_EQ(decoder.waitForDataFor({}, 5s, 4096), 4096);
+
+  source->refuses = true;
+  ASSERT_EQ(decoder.seekTo(kRate), kRate);
+  const auto state = waitForStatus(decoder, AudioGraphNodeState::ERROR, 5s);
+  ASSERT_EQ(state.state, AudioGraphNodeState::ERROR);
+  ASSERT_TRUE(state.error);
+  EXPECT_EQ(state.error->message, "Musepack seek failed");
+}
+
+/// @brief A BytesInput that answers every move with where it stands, as an
+/// HTTP stream without ranges does once its bytes have all been read.
+class ReadsOnInput : public BytesInput {
+public:
+  using BytesInput::BytesInput;
+  size_t seekTo(size_t) override { return position; }
+};
+
+TEST(MusepackStreamDecoderTest, ASourceThatOnlyReadsOnCannotSeek) {
+  MusepackStreamDecoder decoder(1, 4096);
+  decoder.connectTo(std::make_shared<ReadsOnInput>(encoded("click.mpc")));
+  EXPECT_EQ(drain(decoder).size(), kClickFrames * kFrameBytes);
   EXPECT_EQ(decoder.seekTo(0), static_cast<size_t>(-1));
 }
 
@@ -264,6 +306,20 @@ TEST(MusepackStreamDecoderTest, PlaysAfterAnId3v2Tag) {
   const auto pcm = drain(decoder);
   EXPECT_EQ(pcm.size(), (kFrames - 2 * kRate) * kFrameBytes);
   EXPECT_NEAR(levelAt(pcm, 0), levelOf(2), 0.01);
+}
+
+TEST(MusepackStreamDecoderTest, ReadsPastALongId3v2TagWhereItCannotMove) {
+  constexpr size_t kTagBytes = 300000;
+  Bytes tagged = {'I', 'D', '3', 4, 0, 0};
+  // ID3v2 gives its size in four 7-bit bytes.
+  for (const int shift : {21, 14, 7, 0})
+    tagged.push_back(uint8_t(kTagBytes >> shift & 0x7f));
+  tagged.resize(tagged.size() + kTagBytes);
+  const auto audio = encoded("click.mpc");
+  tagged.insert(tagged.end(), audio.begin(), audio.end());
+  MusepackStreamDecoder decoder(1, 4096);
+  decoder.connectTo(std::make_shared<BytesInput>(std::move(tagged), false));
+  EXPECT_EQ(drain(decoder).size(), kClickFrames * kFrameBytes);
 }
 
 TEST(MusepackStreamDecoderTest, AnSv8FileNeedsASourceThatSeeks) {

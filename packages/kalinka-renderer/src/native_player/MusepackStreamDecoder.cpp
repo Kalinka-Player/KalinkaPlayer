@@ -10,13 +10,21 @@ static_assert(std::is_same_v<MPC_SAMPLE_FORMAT, float>,
               "libmpcdec must be built for float output");
 
 namespace {
-// Each move of an HTTP source is a new request; libmpcdec makes many short
-// ones.
+// Each move of an HTTP source is a new request, and libmpcdec makes many.
 constexpr uint64_t kReadThroughBytes = 256 * 1024;
 constexpr auto kMaxOffset = uint64_t(std::numeric_limits<mpc_int32_t>::max());
+// An SV8 audio packet holding nothing: its key, then a size that is all header.
+constexpr std::array<uint8_t, 3> kEmptyAudioBlock{'A', 'P', 3};
 
 mpc_int32_t offsetOrFailure(uint64_t offset) {
   return offset > kMaxOffset ? -1 : mpc_int32_t(offset);
+}
+
+mpc_int32_t emptyAudioBlocks(void *data, mpc_int32_t size) {
+  auto *bytes = static_cast<uint8_t *>(data);
+  for (mpc_int32_t at = 0; at < size; ++at)
+    bytes[at] = kEmptyAudioBlock[size_t(at) % kEmptyAudioBlock.size()];
+  return std::max(size, 0);
 }
 } // namespace
 
@@ -42,8 +50,10 @@ StreamInfo MusepackStreamDecoder::open() {
   openDemuxer();
   mpc_streaminfo info;
   mpc_demux_get_info(demux.get(), &info);
-  // Probe without moving: libmpcdec has read exactly up to here.
-  setSeekable(sourceLength() && reposition(sourcePosition()));
+  // A source that only reads on answers a move with where it already stands.
+  uint8_t last;
+  setSeekable(sourceLength() && sourcePosition() &&
+              reposition(sourcePosition() - 1) && readSome(&last, 1) == 1);
   return {.format = {.sampleRate = info.sample_freq,
                      .channels = info.channels,
                      .bitsPerSample = 32,
@@ -81,7 +91,10 @@ void MusepackStreamDecoder::seekSource(uint64_t frame) {
     openDemuxer();
     reopenBeforeSeek = false;
   }
-  check(mpc_demux_seek_sample(demux.get(), frame), "seek");
+  seeking = true;
+  const auto status = mpc_demux_seek_sample(demux.get(), frame);
+  seeking = false;
+  check(status, "seek");
 }
 
 void MusepackStreamDecoder::close() { demux.reset(); }
@@ -100,8 +113,11 @@ bool MusepackStreamDecoder::seekInput(mpc_int32_t offset) {
     return false;
   const auto target = uint64_t(offset);
   const auto position = sourcePosition();
-  if (target < position || target - position > kReadThroughBytes)
+  if (target < position)
     return reposition(target);
+  // Where the source cannot move, reading on still gets there.
+  if (target - position > kReadThroughBytes && reposition(target))
+    return true;
   std::array<uint8_t, 4096> skipped;
   for (auto left = target - position; left;) {
     const auto count =
@@ -116,27 +132,33 @@ bool MusepackStreamDecoder::seekInput(mpc_int32_t offset) {
 mpc_int32_t MusepackStreamDecoder::readCallback(mpc_reader *reader, void *data,
                                                 mpc_int32_t size) noexcept {
   auto &self = *static_cast<MusepackStreamDecoder *>(reader->data);
-  if (self.callbackFailed())
-    return 0;
-  try {
-    return self.readInput(data, size);
-  } catch (...) {
-    self.keepCallbackFailure();
-    return 0;
+  if (!self.callbackFailed()) {
+    try {
+      return self.readInput(data, size);
+    } catch (...) {
+      self.keepCallbackFailure();
+    }
   }
+  return self.seeking ? emptyAudioBlocks(data, size) : 0;
 }
 
 mpc_bool_t MusepackStreamDecoder::seekCallback(mpc_reader *reader,
                                                mpc_int32_t offset) noexcept {
   auto &self = *static_cast<MusepackStreamDecoder *>(reader->data);
-  if (self.callbackFailed())
-    return MPC_FALSE;
-  try {
-    return self.seekInput(offset) ? MPC_TRUE : MPC_FALSE;
-  } catch (...) {
-    self.keepCallbackFailure();
-    return MPC_FALSE;
+  if (!self.callbackFailed()) {
+    try {
+      if (self.seekInput(offset))
+        return MPC_TRUE;
+      // mpc_demux_seek_sample reads on after a move that failed.
+      if (self.seeking)
+        self.keepCallbackFailure(std::make_exception_ptr(
+            std::runtime_error("Musepack seek failed")));
+    } catch (...) {
+      self.keepCallbackFailure();
+    }
   }
+  // While seeking, the reads that follow hand out empty audio blocks.
+  return self.seeking ? MPC_TRUE : MPC_FALSE;
 }
 
 mpc_int32_t MusepackStreamDecoder::tellCallback(mpc_reader *reader) noexcept {

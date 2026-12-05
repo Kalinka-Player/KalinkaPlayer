@@ -34,6 +34,10 @@ private:
   /// A call cut short by its input leaves libmpcdec's buffer and seek table
   /// in doubt, so the next seek starts from a fresh demuxer.
   bool reopenBeforeSeek = false;
+  /// Set while libmpcdec seeks. Its SV8 seek reads on until it has passed
+  /// enough audio blocks, whatever the reader answers, so once a callback has
+  /// failed the reader hands it empty ones to end the walk.
+  bool seeking = false;
   std::array<MPC_SAMPLE_FORMAT, MPC_DECODER_BUFFER_LENGTH> pcm;
 
   std::string name() const override { return "Musepack"; }
