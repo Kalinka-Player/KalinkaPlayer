@@ -20,6 +20,7 @@ The Kalinka logo, icon and related artwork under `docs/images/` are **not** unde
 | Component | Where | License |
 |---|---|---|
 | [minimp3](https://github.com/lieff/minimp3) | `packages/kalinka-renderer/src/native_player/minimp3/` | CC0-1.0 (public domain dedication) |
+| [mutagen](https://github.com/quodlibet/mutagen)'s `click.mpc` test file | `packages/kalinka-renderer/tests/data/click.mpc` | GPL-2.0-or-later |
 
 minimp3 is vendored verbatim, with its upstream notice retained in the headers.
 
@@ -39,6 +40,7 @@ These are system libraries resolved at build time; the Debian and RPM packages d
 |---|---|
 | [FLAC / libFLAC++](https://xiph.org/flac/) | BSD-3-Clause |
 | [FAAD2](https://github.com/knik0/faad2) (AAC decoding) | GPL-2.0-or-later |
+| [libmpcdec](https://www.musepack.net/) (Musepack decoding) | BSD-3-Clause |
 | [libxml2](https://gitlab.gnome.org/GNOME/libxml2) (DASH manifests) | MIT |
 | [ALSA (libasound)](https://www.alsa-project.org/) | LGPL-2.1-or-later |
 | [libcurl](https://curl.se/) | curl license (MIT-style) |

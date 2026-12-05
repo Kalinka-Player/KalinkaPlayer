@@ -16,8 +16,8 @@ KEY_FINGERPRINT=A0DA38D0D76E8B5D638872819165938D90FDDD2E
 BUILD_DEPS=(
   build-essential ca-certificates dpkg-dev cmake pkg-config libboost-dev
   libcurlpp-dev libssl-dev libcurl4-openssl-dev libflac++-dev libvorbis-dev
-  libxml2-dev libfaad-dev libsoxr-dev libasound2-dev libspdlog-dev libfmt-dev
-  libhwy-dev protobuf-compiler libprotobuf-dev
+  libxml2-dev libfaad-dev libmpcdec-dev libsoxr-dev libasound2-dev libspdlog-dev
+  libfmt-dev libhwy-dev protobuf-compiler libprotobuf-dev
 )
 
 die() { echo "error: $*" >&2; exit 1; }

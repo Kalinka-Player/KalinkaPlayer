@@ -95,6 +95,11 @@ AudioFormat formatOf(const renderer_pb::Source &source) {
       {"audio/x-vorbis+ogg", AudioFormat::FormatVorbis},
       {"ogg", AudioFormat::FormatVorbis},
       {"vorbis", AudioFormat::FormatVorbis},
+      {"audio/x-musepack", AudioFormat::FormatMusepack},
+      {"audio/musepack", AudioFormat::FormatMusepack},
+      {"audio/x-mpc", AudioFormat::FormatMusepack},
+      {"musepack", AudioFormat::FormatMusepack},
+      {"mpc", AudioFormat::FormatMusepack},
   };
   if (const auto found = declared.find(mime); found != declared.end()) {
     return found->second;
@@ -127,6 +132,8 @@ AudioFormat formatOf(const renderer_pb::Source &source) {
   if (path.ends_with(".ogg") || path.ends_with(".oga")) {
     return AudioFormat::FormatVorbis;
   }
+  if (path.ends_with(".mpc"))
+    return AudioFormat::FormatMusepack;
   return AudioFormat::FormatUnsupported;
 }
 
@@ -357,6 +364,12 @@ const Knob kBufferKnobs[] = {
      renderer_pb::CONFIG_FIELD_TYPE_INT,
      "bytes",
      {64000, 33554432}},
+    {"buffers.musepack",
+     "Musepack buffer",
+     "Memory for audio kept ready when playing Musepack.",
+     renderer_pb::CONFIG_FIELD_TYPE_INT,
+     "bytes",
+     {64000, 33554432}},
     {"buffers.wav",
      "WAV buffer",
      "Memory for audio kept ready when playing WAV.",
@@ -581,6 +594,7 @@ const std::map<std::string, std::string> &graphKeys() {
       {"buffers.flac", "decoder.flac.buffer_size"},
       {"buffers.mpeg", "decoder.mpeg.buffer_size"},
       {"buffers.vorbis", "decoder.vorbis.buffer_size"},
+      {"buffers.musepack", "decoder.musepack.buffer_size"},
       {"buffers.wav", "decoder.wav.buffer_size"},
       {"buffers.dsd", "decoder.dsd.buffer_size"},
       {"buffers.aac", "decoder.aac.buffer_size"},
@@ -715,6 +729,7 @@ const std::map<std::string, std::string> &NativePlayer::defaultSettings() {
       {"buffers.flac", "1536000"},
       {"buffers.mpeg", "768000"},
       {"buffers.vorbis", "768000"},
+      {"buffers.musepack", "1536000"},
       {"buffers.wav", "1536000"},
       {"buffers.dsd", "1536000"},
       {"buffers.aac", "1536000"},

@@ -7,7 +7,11 @@ from kalinka_plugin_sdk.media.formats import MEDIA_TYPES, is_dsd
 
 
 #: What libsndfile, through which analysis reads PCM, cannot decode.
-_UNDECODABLE_FOR_ANALYSIS = {"audio/mp4": "MP4", "audio/aac": "AAC"}
+_UNDECODABLE_FOR_ANALYSIS = {
+    "audio/mp4": "MP4",
+    "audio/aac": "AAC",
+    "audio/x-musepack": "Musepack",
+}
 
 
 def analysis_refusal(path: str) -> Optional[str]:

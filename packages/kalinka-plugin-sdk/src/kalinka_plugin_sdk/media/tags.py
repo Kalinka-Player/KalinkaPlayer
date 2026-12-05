@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, BinaryIO, Callable, Dict, List, Mapping, NamedTuple, Optional
 
 from mutagen import MutagenError
+from mutagen.apev2 import BINARY
 from mutagen.dsdiff import DSDIFF
 from mutagen.dsf import DSF
 from mutagen.flac import FLAC, Picture
@@ -23,6 +24,7 @@ from mutagen.mp3 import MP3
 from .adts import AdtsFile
 from .formats import media_type_of
 from .mp4 import open_mp4_audio
+from .musepack import ape_comments, open_musepack
 from .ogg import open_ogg_vorbis, open_ogg_vorbis_tags
 from .wav import open_pcm_wave
 
@@ -98,6 +100,30 @@ def vorbis_cover(vorbis) -> Optional[EmbeddedCover]:
             continue
         if data:
             return EmbeddedCover(data, int(PictureType.OTHER))
+    return None
+
+
+#: The APEv2 picture items taken for the cover, in order of preference.
+_APE_COVERS = (
+    ("cover art (front)", PictureType.COVER_FRONT),
+    ("cover art (other)", PictureType.OTHER),
+)
+
+
+def ape_cover(audio_file) -> Optional[EmbeddedCover]:
+    """The front cover from a file's APEv2 tag, else the picture marked
+    "other", or None.
+
+    Each picture item holds a file name, a NUL and then the image.
+    """
+    tags = audio_file.tags or {}
+    for key, picture_type in _APE_COVERS:
+        item = tags.get(key)
+        if item is None or item.kind != BINARY:
+            continue
+        _name, found, image = item.value.partition(b"\0")
+        if found and image:
+            return EmbeddedCover(image, int(picture_type))
     return None
 
 
@@ -231,6 +257,12 @@ TAG_READERS: Dict[str, TagReader] = {
         lambda mp4: mp4.codec,
     ),
     "audio/aac": TagReader(AdtsFile, id3_cover, _id3_values, _fixed("aac")),
+    "audio/x-musepack": TagReader(
+        open_musepack,
+        ape_cover,
+        lambda mpc: _vorbis_values(ape_comments(mpc.tags)),
+        _fixed("musepack"),
+    ),
     "audio/x-dsf": TagReader(DSF, id3_cover, _id3_values, _fixed("dsd")),
     "audio/x-dff": TagReader(DSDIFF, id3_cover, _id3_values, _fixed("dsd")),
 }
