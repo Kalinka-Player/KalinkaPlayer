@@ -42,13 +42,15 @@ from mutagen.oggvorbis import OggVorbis
 from mutagen.id3 import ID3
 from mutagen.dsf import DSF
 from mutagen.dsdiff import DSDIFF
+from mutagen.musepack import Musepack
 
-from ..replaygain_tags import read_replaygain
+from ..replaygain_tags import read_musepack_replaygain, read_replaygain
 from kalinka_plugin_sdk.media.adts import AdtsFile
 from kalinka_plugin_sdk.media.formats import is_supported_audio_file
 from kalinka_plugin_sdk.media.dsd import native_dsdiff_tags
 from kalinka_plugin_sdk.media.folder_art import is_cover_image_name
 from kalinka_plugin_sdk.media.mp4 import Mp4Audio
+from kalinka_plugin_sdk.media.musepack import ape_comments
 from kalinka_plugin_sdk.media.tags import TAG_READERS, EmbeddedCover, TagReader
 from kalinka_plugin_sdk.media.unplayable import READERS_VERSION, UnplayableFile
 from ..config_model import LocalFilesConfig
@@ -2287,6 +2289,21 @@ class FileIndexer:
         )
         return metadata
 
+    def _extract_musepack_metadata(
+        self, mpc: Musepack, audio: BinaryIO, metadata: Dict
+    ) -> Dict:
+        metadata = self._extract_vorbis_comment_metadata(
+            ape_comments(mpc.tags), mpc.info, metadata, "musepack"
+        )
+        metadata["stream_info"]["bitrate"] = mpc.info.bitrate or None
+        # mpcgain writes ReplayGain into the stream header, not the tags.
+        header = read_musepack_replaygain(mpc.info)
+        for prefix in ("replaygain", "replaygain_album"):
+            pair = {f"{prefix}_gain", f"{prefix}_peak"}
+            if not pair & metadata.keys():
+                metadata.update({k: v for k, v in header.items() if k in pair})
+        return metadata
+
     def _extract_vorbis_comment_metadata(
         self, comments, info, metadata: Dict, codec: str
     ) -> Dict:
@@ -2351,6 +2368,7 @@ class FileIndexer:
             "audio/ogg": _extract_ogg_vorbis_metadata,
             "audio/mp4": _extract_mp4_metadata,
             "audio/aac": _extract_adts_metadata,
+            "audio/x-musepack": _extract_musepack_metadata,
             "audio/x-dsf": _extract_dsf_metadata,
             "audio/x-dff": _extract_dsdiff_metadata,
         }.items()
