@@ -28,3 +28,15 @@ ffmpeg -i ladder.wav -ac 1 -t 0.5 -c:a libvorbis -q:a 4 mono.ogg
 ```
 
 `mono.ogg` is the first half second downmixed to mono, for channel-count tests.
+
+`ladder.mpc` is the ladder at 44100 Hz, as Musepack has no 22050 Hz mode, encoded as Musepack SV8; `mono.mpc` is its first half second downmixed to mono. They were encoded with Debian's `mpcenc`, as Fedora's crashes on every input:
+
+```sh
+ffmpeg -i ladder.wav -ar 44100 -bitexact -map_metadata -1 -fflags +bitexact ladder44.wav
+ffmpeg -i ladder44.wav -ac 1 -t 0.5 -bitexact -map_metadata -1 -fflags +bitexact mono44.wav
+podman run --rm -v "$PWD":/w:Z -w /w debian:trixie sh -c \
+  'apt-get update && apt-get install -y musepack-tools &&
+   mpcenc --telephone ladder44.wav ladder.mpc && mpcenc --telephone mono44.wav mono.mpc'
+```
+
+`click.mpc` is Musepack SV7, which no encoder packaged today writes. It is [mutagen's test file](https://github.com/quodlibet/mutagen/blob/main/tests/data/click.mpc), unchanged and under mutagen's GPL-2.0-or-later, and carries ReplayGain measured in its header.

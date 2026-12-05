@@ -83,6 +83,22 @@ modules:
         url: https://github.com/knik0/faad2/archive/refs/tags/2.11.4.tar.gz
         sha256: ee479ccbae4a8387ab696e6f21a481bd83fe3881471cafa81b4ae59d7d3aed43
 
+  # The decoder alone: the musepack tools need libraries the runtime lacks.
+  - name: libmpcdec
+    buildsystem: simple
+    license-files:
+      - libmpcdec/COPYING
+    build-commands:
+      # -fcommon: r475 predates upstream's r479 fix for GCC 10's -fno-common.
+      - cc $CFLAGS -fPIC -fcommon -Iinclude -c libmpcdec/*.c common/crc32.c
+      - ar rcs libmpcdec.a *.o
+      - install -Dm644 -t /app/lib libmpcdec.a
+      - install -Dm644 -t /app/include/mpc include/mpc/*.h
+    sources:
+      - type: archive
+        url: https://files.musepack.net/source/musepack_src_r475.tar.gz
+        sha256: a4b1742f997f83e1056142d556a8c20845ba764b70365ff9ccf2e3f81c427b2b
+
   - name: soxr
     buildsystem: cmake-ninja
     builddir: true

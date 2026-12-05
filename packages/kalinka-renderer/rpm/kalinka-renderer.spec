@@ -26,6 +26,7 @@ BuildRequires:  flac-devel
 BuildRequires:  libvorbis-devel
 BuildRequires:  libxml2-devel
 BuildRequires:  faad2-devel
+BuildRequires:  libmpcdec-devel
 BuildRequires:  soxr-devel
 BuildRequires:  highway-devel
 BuildRequires:  pkgconf-pkg-config

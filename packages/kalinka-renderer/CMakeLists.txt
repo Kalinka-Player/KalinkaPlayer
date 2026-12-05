@@ -64,6 +64,12 @@ find_library(FAAD2_LIBRARY faad)
 if(NOT FAAD2_INCLUDE_DIR OR NOT FAAD2_LIBRARY)
   message(FATAL_ERROR "faad2 not found: install libfaad-dev or faad2-devel")
 endif()
+# libmpcdec ships no pkg-config file.
+find_path(MPCDEC_INCLUDE_DIR mpc/mpcdec.h)
+find_library(MPCDEC_LIBRARY mpcdec)
+if(NOT MPCDEC_INCLUDE_DIR OR NOT MPCDEC_LIBRARY)
+  message(FATAL_ERROR "libmpcdec not found: install libmpcdec-dev or libmpcdec-devel")
+endif()
 pkg_check_modules(CURLPP REQUIRED IMPORTED_TARGET curlpp)
 # Debian's curlpp.pc emits a relative "-Iinclude" (empty ${prefix}), which
 # CMake rejects on the imported target. The headers are in the default search
@@ -150,6 +156,7 @@ add_library(kalinka_native_player STATIC
   src/native_player/Mp4SampleTable.cpp
   src/native_player/Mp4StreamDecoder.cpp
   src/native_player/Mp3StreamDecoder.cpp
+  src/native_player/MusepackStreamDecoder.cpp
   src/native_player/PerfMon.cpp
   src/native_player/PlaybackPcm.cpp
   src/native_player/SampleDecoder.cpp
@@ -203,7 +210,8 @@ target_include_directories(kalinka_native_player PRIVATE
   ${FAAD2_INCLUDE_DIR}
   ${CMAKE_CURRENT_SOURCE_DIR}/src/native_player
 )
-target_include_directories(kalinka_native_player PUBLIC ${SOXR_INCLUDE_DIR})
+target_include_directories(kalinka_native_player PUBLIC ${SOXR_INCLUDE_DIR}
+  ${MPCDEC_INCLUDE_DIR})
 target_link_libraries(kalinka_native_player PRIVATE kalinka_pffft PUBLIC
   ALSA::ALSA
   CURL::libcurl
@@ -212,6 +220,7 @@ target_link_libraries(kalinka_native_player PRIVATE kalinka_pffft PUBLIC
   PkgConfig::VORBISFILE
   PkgConfig::XML2
   ${FAAD2_LIBRARY}
+  ${MPCDEC_LIBRARY}
   ${SOXR_LIBRARY}
   Boost::headers
   spdlog::spdlog
@@ -450,6 +459,7 @@ if(GTest_FOUND)
     tests/native_player/Mp3StreamDecoder_test.cpp
     tests/native_player/Mp4Format_test.cpp
     tests/native_player/Mp4StreamDecoder_test.cpp
+    tests/native_player/MusepackStreamDecoder_test.cpp
     tests/native_player/PlaybackPcm_test.cpp
     tests/native_player/SineWaveNode_test.cpp
     tests/native_player/SourceStreamDecoder_test.cpp
