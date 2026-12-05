@@ -1,23 +1,32 @@
 """Reading a track's tags and cover straight from its file."""
 
 import io
+import shutil
+import struct
+from pathlib import Path
 
 import numpy as np
 import pytest
 import soundfile
+from mutagen.apev2 import APEBinaryValue, APEv2
 from mutagen.flac import FLAC, Picture
 from mutagen.id3 import PictureType
+from mutagen.musepack import Musepack
 from PIL import Image
 
 from kalinka_plugin_sdk.media.folder_art import LocalFiles, find_folder_cover
 from kalinka_plugin_sdk.media.formats import is_supported_audio_file, media_type_of
 from kalinka_plugin_sdk.media.images import resize_to_jpeg
+from kalinka_plugin_sdk.media.musepack import ape_comments, open_musepack
 from kalinka_plugin_sdk.media.tags import (
     TagSummary,
     read_cover,
     read_summary,
     title_from_filename,
 )
+from kalinka_plugin_sdk.media.unplayable import UnplayableFile
+
+MUSEPACK = Path(__file__).resolve().parents[2] / "kalinka-renderer" / "tests" / "data"
 
 
 def _png(width=300, height=300, colour=(200, 30, 50)) -> bytes:
@@ -69,6 +78,73 @@ def test_a_tagged_flac_is_summarised(tmp_path):
     assert read_cover(str(path)) == _png()
 
 
+def test_a_tagged_musepack_is_summarised(tmp_path):
+    path = tmp_path / "03 Ladder.mpc"
+    shutil.copyfile(MUSEPACK / "ladder.mpc", path)
+    mpc = Musepack(path)
+    mpc.add_tags()
+    mpc.tags.update(
+        {
+            "Title": "Ladder",
+            "Artist": "The Sines",
+            "Album": "Test Tones",
+            "Album Artist": "Various Artists",
+            "Track": "3/10",
+            "Disc": "2",
+            "Year": "2024",
+        }
+    )
+    mpc.tags["Cover Art (Front)"] = APEBinaryValue(b"front.png\0" + _png())
+    mpc.save()
+
+    assert read_summary(str(path)) == TagSummary(
+        title="Ladder",
+        artist="The Sines",
+        album="Test Tones",
+        album_artist="Various Artists",
+        track_number=3,
+        disc_number=2,
+        year=2024,
+        duration_s=pytest.approx(6.0, abs=0.01),
+        codec="musepack",
+        has_cover=True,
+    )
+    assert read_cover(str(path)) == _png()
+
+
+def test_an_untagged_sv7_musepack_is_read(tmp_path):
+    summary = read_summary(str(MUSEPACK / "click.mpc"))
+
+    assert summary.codec == "musepack" and summary.title is None
+    assert summary.duration_s == pytest.approx(0.065, abs=0.001)
+
+
+def test_a_musepack_stream_older_than_sv7_is_unplayable(tmp_path):
+    path = tmp_path / "old.mpc"
+    path.write_bytes(struct.pack("<II", (5 << 11) | (128 << 23), 100) + bytes(1024))
+
+    with open(path, "rb") as audio, pytest.raises(UnplayableFile, match="SV5"):
+        open_musepack(audio)
+    assert read_summary(str(path)) is None
+    assert read_cover(str(path)) is None
+
+
+def test_ape_items_are_named_as_vorbis_comments():
+    tags = APEv2()
+    tags["TRACK"] = "3/10"
+    tags["Album Artist"] = "Various Artists"
+    tags["Artist"] = ["One", "", "Two"]
+    tags["Comment"] = ""
+    tags["Cover Art (Front)"] = APEBinaryValue(b"front.png\0image")
+
+    assert ape_comments(tags) == {
+        "tracknumber": ["3/10"],
+        "albumartist": ["Various Artists"],
+        "artist": ["One", "Two"],
+    }
+    assert ape_comments(None) == {}
+
+
 def test_an_untagged_file_has_an_empty_summary(tmp_path):
     path = tmp_path / "take.wav"
     soundfile.write(str(path), np.zeros(4410, dtype="int16"), 44100, format="WAV")
@@ -96,6 +172,7 @@ def test_an_unknown_format_is_not_read(tmp_path):
 
 def test_formats_are_named_by_extension_alone():
     assert media_type_of("smb://nas/music/Symphony #5.flac") == "audio/flac"
+    assert media_type_of("/music/Ladder.MPC") == "audio/x-musepack"
     assert is_supported_audio_file("/media/kalinka/X/Kind of Blue/01.m4a")
     assert not is_supported_audio_file("/media/kalinka/X/._01.m4a")
 
