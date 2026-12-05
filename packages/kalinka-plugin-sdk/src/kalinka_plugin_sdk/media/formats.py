@@ -24,6 +24,7 @@ MEDIA_TYPES = {
     # Some rippers name M4A files holding Apple Lossless this way.
     ".alac": "audio/mp4",
     ".aac": "audio/aac",
+    ".mpc": "audio/x-musepack",
 }
 
 SUPPORTED_AUDIO_EXTENSIONS = frozenset(MEDIA_TYPES)
