@@ -145,6 +145,7 @@ def test_every_url_suffix_the_renderer_decodes_is_accepted(
         ("oga", "audio/ogg"),
         ("dsf", "audio/x-dsf"),
         ("DFF", "audio/x-dff"),
+        ("MPC", "audio/x-musepack"),
     ],
 )
 def test_missing_metadata_uses_url_path(extension, format):

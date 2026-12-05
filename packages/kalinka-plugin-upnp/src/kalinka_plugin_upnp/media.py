@@ -49,6 +49,9 @@ MIME_TYPES = {
     "audio/aac": "audio/aac",
     "audio/x-aac": "audio/aac",
     "audio/aacp": "audio/aac",
+    "audio/x-musepack": "audio/x-musepack",
+    "audio/musepack": "audio/x-musepack",
+    "audio/x-mpc": "audio/x-musepack",
 }
 DSD_FORMATS = frozenset({"audio/x-dsf", "audio/x-dff", "audio/dsd"})
 EXTENSION_TYPES = {
@@ -64,6 +67,7 @@ EXTENSION_TYPES = {
     "m4a": "audio/mp4",
     "mp4": "audio/mp4",
     "aac": "audio/aac",
+    "mpc": "audio/x-musepack",
 }
 
 
