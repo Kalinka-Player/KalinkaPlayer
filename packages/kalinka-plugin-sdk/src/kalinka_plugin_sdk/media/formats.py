@@ -25,6 +25,9 @@ MEDIA_TYPES = {
     ".alac": "audio/mp4",
     ".aac": "audio/aac",
     ".mpc": "audio/x-musepack",
+    # Musepack was MPEGplus until 2001, and its files were named so.
+    ".mp+": "audio/x-musepack",
+    ".mpp": "audio/x-musepack",
 }
 
 SUPPORTED_AUDIO_EXTENSIONS = frozenset(MEDIA_TYPES)

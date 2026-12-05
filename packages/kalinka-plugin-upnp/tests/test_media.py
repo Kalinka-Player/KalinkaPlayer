@@ -127,7 +127,7 @@ def test_every_portable_type_the_renderer_decodes_is_accepted(renderer_formats):
 def test_every_url_suffix_the_renderer_decodes_is_accepted(
     format_of, renderer_formats
 ):
-    suffixes = re.findall(r'ends_with\("\.(\w+)"\)', format_of)
+    suffixes = re.findall(r'ends_with\("\.([^"]+)"\)', format_of)
     assert suffixes
     for suffix in suffixes:
         media = Media.parse(f"http://media.test/a.{suffix}", "")
@@ -146,6 +146,8 @@ def test_every_url_suffix_the_renderer_decodes_is_accepted(
         ("dsf", "audio/x-dsf"),
         ("DFF", "audio/x-dff"),
         ("MPC", "audio/x-musepack"),
+        ("mp+", "audio/x-musepack"),
+        ("MPP", "audio/x-musepack"),
     ],
 )
 def test_missing_metadata_uses_url_path(extension, format):

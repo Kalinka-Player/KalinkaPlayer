@@ -167,7 +167,7 @@ streams support seeking and start offsets; sequential streams play from the
 beginning. Chained Vorbis streams must keep the same sample rate and channel
 count. Other codecs in an Ogg container, such as Opus, are not supported.
 
-Musepack (`audio/x-musepack`, `audio/musepack`, `audio/x-mpc` or `.mpc`) plays stream versions 7 and 8, decoded by libmpcdec to 32-bit float PCM in mono or stereo, with the encoder's delay and padding trimmed. Seekable files and HTTP streams support seeking and start offsets. An SV8 file needs a seekable source, because its header points to a seek table at the end of the file; SV7 plays from the beginning from a source that cannot seek. Stream versions 4 to 6 are not supported.
+Musepack (`audio/x-musepack`, `audio/musepack`, `audio/x-mpc`, or a `.mpc`, `.mp+` or `.mpp` suffix) plays stream versions 7 and 8, decoded by libmpcdec to 32-bit float PCM in mono or stereo, with the encoder's delay and padding trimmed. Seekable files and HTTP streams support seeking and start offsets. An SV8 file needs a seekable source, because its header points to a seek table at the end of the file; SV7 plays from the beginning from a source that cannot seek. Stream versions 4 to 6 are not supported.
 
 Web radio with ICY headers is read as one continuous HTTP response, even when
 the server advertises byte ranges and a placeholder file length. Legacy

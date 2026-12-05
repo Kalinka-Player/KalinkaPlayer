@@ -132,7 +132,9 @@ AudioFormat formatOf(const renderer_pb::Source &source) {
   if (path.ends_with(".ogg") || path.ends_with(".oga")) {
     return AudioFormat::FormatVorbis;
   }
-  if (path.ends_with(".mpc"))
+  // A URL may carry the "+" of an MPEGplus-era name percent-encoded.
+  if (path.ends_with(".mpc") || path.ends_with(".mpp") ||
+      path.ends_with(".mp+") || path.ends_with(".mp%2b"))
     return AudioFormat::FormatMusepack;
   return AudioFormat::FormatUnsupported;
 }
