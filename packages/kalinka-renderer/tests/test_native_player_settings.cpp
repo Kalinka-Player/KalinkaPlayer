@@ -1797,6 +1797,9 @@ TEST_F(NativePlayerSettingsTest, SupportedSourcesPlayThroughTheProtocolAdapter) 
       {"mpc", "track", "ladder.mpc", 44100},
       {"", "track.mpc", "ladder.mpc", 44100},
       {"application/octet-stream", "track.MPC?token=opaque#fragment", "ladder.mpc", 44100},
+      {"", "track.mp+", "ladder.mpc", 44100},
+      {"", "track.MPP", "ladder.mpc", 44100},
+      {"", "track.mp%2B?token=opaque", "ladder.mpc", 44100},
   };
   auto work = boost::asio::make_work_guard(ioc_);
   for (const auto &test : cases) {

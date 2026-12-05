@@ -68,6 +68,8 @@ EXTENSION_TYPES = {
     "mp4": "audio/mp4",
     "aac": "audio/aac",
     "mpc": "audio/x-musepack",
+    "mp+": "audio/x-musepack",
+    "mpp": "audio/x-musepack",
 }
 
 

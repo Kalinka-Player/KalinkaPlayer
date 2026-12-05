@@ -173,6 +173,8 @@ def test_an_unknown_format_is_not_read(tmp_path):
 def test_formats_are_named_by_extension_alone():
     assert media_type_of("smb://nas/music/Symphony #5.flac") == "audio/flac"
     assert media_type_of("/music/Ladder.MPC") == "audio/x-musepack"
+    assert media_type_of("/music/Ladder.mp+") == "audio/x-musepack"
+    assert media_type_of("/music/Ladder.MPP") == "audio/x-musepack"
     assert is_supported_audio_file("/media/kalinka/X/Kind of Blue/01.m4a")
     assert not is_supported_audio_file("/media/kalinka/X/._01.m4a")
 

@@ -91,7 +91,14 @@ def _indexer(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "name", ["track.mpc", "TRACK.MPC", "smb://nas/music/Symphony #5.mpc"]
+    "name",
+    [
+        "track.mpc",
+        "TRACK.MPC",
+        "smb://nas/music/Symphony #5.mpc",
+        "track.mp+",
+        "TRACK.MPP",
+    ],
 )
 def test_musepack_files_are_indexed(name):
     assert is_supported_audio_file(name)
@@ -136,8 +143,9 @@ def test_an_item_of_several_values_keeps_them_all(tmp_path):
     assert metadata["raw_tags"]["artist"] == ["One", "Two"]
 
 
-def test_an_sv7_file_is_read_too(tmp_path):
-    path = _musepack(tmp_path / "click.mpc", source=CLICK)
+@pytest.mark.parametrize("name", ["click.mpc", "click.mp+", "click.mpp"])
+def test_an_sv7_file_is_read_too(tmp_path, name):
+    path = _musepack(tmp_path / name, source=CLICK)
 
     metadata = _indexer(tmp_path)._extract_metadata(LOCAL, str(path))
 
@@ -256,9 +264,10 @@ def test_a_stream_version_the_renderer_cannot_play_stays_out_with_a_warning(
     assert "SV5" in record.getMessage()
 
 
-def test_musepack_audio_is_not_analysed():
+@pytest.mark.parametrize("name", ["t.MPC", "t.mp+", "t.mpp"])
+def test_musepack_audio_is_not_analysed(name):
     assert (
-        analysis_refusal("smb://nas/m/t.MPC")
+        analysis_refusal(f"smb://nas/m/{name}")
         == "libsndfile cannot decode Musepack audio for analysis"
     )
 
