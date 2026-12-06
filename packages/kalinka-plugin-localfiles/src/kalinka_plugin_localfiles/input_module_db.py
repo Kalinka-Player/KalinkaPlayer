@@ -3,16 +3,22 @@ import re
 import shutil
 import sqlite3
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import List, Dict, Optional, Any, Sequence, Tuple
 import time
 from functools import lru_cache
 from pathlib import Path
 
 from .config_model import LocalFilesConfig
-from .db_schema import FAVORITES_DDL, STASH_AUDIO_EMBEDDINGS, ensure_embedding_snapshot
+from .db_schema import (
+    FAVORITE_ALBUM_MEMBERS_DDL,
+    FAVORITES_DDL,
+    STASH_AUDIO_EMBEDDINGS,
+    ensure_embedding_snapshot,
+)
 from .kept_connections import KeptConnections
 from .play_history import PlayRecord
+from .utils.id_generator import generate_track_id
 from .utils.name_utils import fold_diacritics
 from .utils.years import album_year_sql
 
@@ -192,14 +198,27 @@ KINDS: Dict[str, _KindQuery] = {
 def _id_now(kind: str, id_sql: str) -> str:
     """SQL for the id the item of ``kind`` that ``id_sql`` names has now: the
     same id while the library holds it, else the one its alias leads to, as
-    for an album regrouped since. An alias is never followed from a live id:
-    one left behind by a regroup that was undone would lead elsewhere."""
+    for an album regrouped since, else, for a favourite album a rebuild kept,
+    that of the album holding most of the tracks it held. Neither is followed
+    from a live id: an alias left behind by a regroup that was undone would
+    lead elsewhere."""
     query = KINDS[kind]
+    successors = [
+        "(SELECT current_id FROM entity_id_alias"
+        f" WHERE old_id = {id_sql} AND entity_type = '{kind}')"
+    ]
+    if kind == "album":
+        successors.append(
+            "(SELECT kt.album_id FROM favorite_album_members km"
+            " JOIN tracks kt ON kt.id = km.track_id"
+            # Singles & loose tracks cannot be a favourite.
+            f" WHERE km.album_id = {id_sql} AND kt.album_id != 'unknown_album'"
+            " GROUP BY kt.album_id ORDER BY COUNT(*) DESC, kt.album_id LIMIT 1)"
+        )
     return (
         f"CASE WHEN EXISTS (SELECT 1 FROM {query.source}"
         f" WHERE {query.id_expr} = {id_sql}) THEN {id_sql}"
-        " ELSE COALESCE((SELECT current_id FROM entity_id_alias"
-        f" WHERE old_id = {id_sql} AND entity_type = '{kind}'), {id_sql}) END"
+        f" ELSE COALESCE({', '.join(successors)}, {id_sql}) END"
     )
 
 
@@ -238,9 +257,16 @@ FAVORITE_KINDS: Dict[str, _KindQuery] = {
     for kind, query in KINDS.items()
 }
 
-#: Kinds whose favourites a rebuild keeps: their ids are derived from the
-#: files, so the rescan gives the same ones back. A rebuild empties playlists.
-KEPT_FAVORITE_KINDS = ("track", "album", "artist")
+
+@dataclass(frozen=True)
+class _KeptFavourites:
+    """The favourites a rebuild keeps: ``marks`` as ``(kind, item_id,
+    marked_at_ms)`` and ``album_members`` as ``(album_id, track_id)`` rows of
+    ``favorite_album_members``."""
+
+    marks: List[Tuple[str, str, int]] = field(default_factory=list)
+    album_members: List[Tuple[str, str]] = field(default_factory=list)
+
 
 RECENT_KINDS = ("album", "track", "artist")
 
@@ -469,24 +495,26 @@ class LocalFilesInputModuleDb:
         file is removed instead — correct, just recomputes the embeddings.
 
         Favourites are kept whichever way the DB is cleared, each under the
-        id its item has now: the aliases leading from older ids go with the
-        index, and the rescan derives the current ids again from the files.
+        id the rescan will give its item, since the aliases leading from older
+        ids go with the index: a track's is the hash of its file's path. An
+        album's cannot be told before the rescan, so the tracks it holds are
+        kept with it, and the album holding most of them is the favourite.
 
         Used by the "Rebuild library" one-shot. Call before
         any worker opens the DB (i.e. early in setup), so nothing recreates
         the tables mid-purge.
         """
-        favorites = self._favorites_to_keep()
-        if not self._clear_database_keeping_embeddings(favorites):
+        kept = self._favorites_to_keep()
+        if not self._clear_database_keeping_embeddings(kept):
             self._purge_database()
-            self._restore_favorites(favorites)
+            self._restore_favorites(kept)
         self._purge_artwork()
 
-    def _favorites_to_keep(self) -> List[Tuple[str, str, int]]:
-        """The favourites a rebuild keeps, as ``(kind, item_id,
-        marked_at_ms)`` rows; none where the DB holds none or cannot be read."""
+    def _favorites_to_keep(self) -> _KeptFavourites:
+        """The favourites a rebuild keeps; none where the DB holds none or
+        cannot be read."""
         if not self.db_path.exists():
-            return []
+            return _KeptFavourites()
         try:
             conn = self._get_connection()
             try:
@@ -494,48 +522,91 @@ class LocalFilesInputModuleDb:
                     "SELECT 1 FROM sqlite_master"
                     " WHERE type = 'table' AND name = 'favorites'"
                 ).fetchone():
-                    return []
-                return [
+                    return _KeptFavourites()
+                # A rebuild armed before an upgrade runs ahead of init_db.
+                conn.execute(FAVORITE_ALBUM_MEMBERS_DDL)
+                # A renamed file keeps the id its first path gave it.
+                marks = [
+                    ("track", generate_track_id(path) if path else item_id, at_ms)
+                    for item_id, path, at_ms in conn.execute(
+                        "SELECT fav.item_id, t.file_path, fav.marked_at_ms"
+                        f" FROM ({_marked('track')}) fav"
+                        " LEFT JOIN tracks t ON t.id = fav.item_id"
+                    )
+                ]
+                marks += [
                     (kind, item_id, marked_at_ms)
-                    for kind in KEPT_FAVORITE_KINDS
+                    for kind in ("album", "artist")
                     for item_id, marked_at_ms in conn.execute(_marked(kind))
                 ]
+                return _KeptFavourites(
+                    marks,
+                    [
+                        member
+                        for kind, album_id, _ in marks
+                        if kind == "album"
+                        for member in self._kept_album_members(conn, album_id)
+                    ],
+                )
             finally:
                 conn.close()
         except sqlite3.Error as e:
             logger.warning(f"Favourites could not be read for the rebuild: {e}")
-            return []
+            return _KeptFavourites()
 
-    def _restore_favorites(self, favorites: List[Tuple[str, str, int]]) -> None:
+    @staticmethod
+    def _kept_album_members(
+        conn: sqlite3.Connection, album_id: str
+    ) -> List[Tuple[str, str]]:
+        """The tracks an album holds, under the ids the rescan gives their
+        files; for one the library no longer holds, those a rebuild kept."""
+        paths = conn.execute(
+            "SELECT file_path FROM tracks WHERE album_id = ?", (album_id,)
+        ).fetchall()
+        if paths:
+            return [(album_id, generate_track_id(path)) for (path,) in paths]
+        return [
+            (album_id, track_id)
+            for (track_id,) in conn.execute(
+                "SELECT track_id FROM favorite_album_members WHERE album_id = ?",
+                (album_id,),
+            )
+        ]
+
+    def _restore_favorites(self, kept: _KeptFavourites) -> None:
         """Put the kept favourites into the DB that replaced a removed file."""
-        if not favorites:
+        if not kept.marks:
             return
         try:
             conn = self._get_connection()
             try:
-                self._write_favorites(conn, favorites)
+                self._write_favorites(conn, kept)
                 conn.commit()
             finally:
                 conn.close()
         except sqlite3.Error as e:
-            logger.error(f"{len(favorites)} favourite(s) lost in the rebuild: {e}")
+            logger.error(f"{len(kept.marks)} favourite(s) lost in the rebuild: {e}")
 
     @staticmethod
-    def _write_favorites(
-        conn: sqlite3.Connection, favorites: List[Tuple[str, str, int]]
-    ) -> None:
+    def _write_favorites(conn: sqlite3.Connection, kept: _KeptFavourites) -> None:
         conn.execute(FAVORITES_DDL)
+        conn.execute(FAVORITE_ALBUM_MEMBERS_DDL)
         conn.executemany(
-            "INSERT INTO favorites (kind, item_id, marked_at_ms) VALUES (?, ?, ?)",
-            favorites,
+            "INSERT INTO favorites (kind, item_id, marked_at_ms) VALUES (?, ?, ?)"
+            # A removed file's mark meets the one on a file renamed into its path.
+            " ON CONFLICT (kind, item_id)"
+            " DO UPDATE SET marked_at_ms = MAX(marked_at_ms, excluded.marked_at_ms)",
+            kept.marks,
+        )
+        conn.executemany(
+            "INSERT INTO favorite_album_members (album_id, track_id) VALUES (?, ?)",
+            kept.album_members,
         )
 
-    def _clear_database_keeping_embeddings(
-        self, favorites: List[Tuple[str, str, int]]
-    ) -> bool:
-        """Snapshot audio embeddings, empty every other table, and put
-        ``favorites`` back. Returns False when the DB can't be cleared in place
-        (caller falls back to deleting the file)."""
+    def _clear_database_keeping_embeddings(self, kept: _KeptFavourites) -> bool:
+        """Snapshot audio embeddings, empty every other table, and put the
+        ``kept`` favourites back. Returns False when the DB can't be cleared
+        in place (caller falls back to deleting the file)."""
         if not self.db_path.exists():
             logger.info("No existing database to purge.")
             return True
@@ -556,7 +627,7 @@ class LocalFilesInputModuleDb:
                 ).fetchall()
                 for (table,) in tables:
                     conn.execute(f'DELETE FROM "{table}"')
-                self._write_favorites(conn, favorites)
+                self._write_favorites(conn, kept)
                 conn.commit()
                 snapshot = conn.execute(
                     "SELECT COUNT(*) FROM embedding_snapshot"
@@ -1970,6 +2041,8 @@ class LocalFilesInputModuleDb:
         query = KINDS[kind]
         conn = self._get_connection()
         try:
+            # Held from the check on, so no deletion lands before the write.
+            conn.execute("BEGIN IMMEDIATE")
             current = self._current_id(conn, kind, item_id)
             held = conn.execute(
                 f"SELECT 1 FROM {query.source} WHERE {query.id_expr} = ?",

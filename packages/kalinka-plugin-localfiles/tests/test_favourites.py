@@ -4,6 +4,7 @@ as a Favourites catalog of one shelf per kind."""
 
 import asyncio
 import sqlite3
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -285,6 +286,38 @@ def test_an_alias_is_not_followed_from_an_id_in_use_again(module, config):
 def test_a_deleted_playlists_favourite_goes_with_it(module, config):
     mark(module, "playlist", "mix")
     asyncio.run(module.playlist_delete(_id("playlist", "mix")))
+    run_sql(
+        config,
+        "INSERT INTO playlists (id, name, created_by, created_at, last_updated)"
+        " VALUES ('mix', 'Evening', 'test', 0, 0)",
+    )
+
+    assert held(module)["playlists"] == []
+
+
+def test_a_playlist_deleted_while_it_is_marked_leaves_no_mark(
+    module, config, monkeypatch
+):
+    db = module.db_manager
+    lend = db._get_connection
+    deleting = threading.Thread(target=db.delete_playlist, args=("mix",))
+
+    class DeletedBeforeTheWrite:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+        def execute(self, sql, *params):
+            if sql.startswith("INSERT INTO favorites"):
+                deleting.start()
+                deleting.join(timeout=0.2)
+            return self._conn.execute(sql, *params)
+
+    monkeypatch.setattr(db, "_get_connection", lambda: DeletedBeforeTheWrite(lend()))
+    mark(module, "playlist", "mix")
+    deleting.join()
     run_sql(
         config,
         "INSERT INTO playlists (id, name, created_by, created_at, last_updated)"
