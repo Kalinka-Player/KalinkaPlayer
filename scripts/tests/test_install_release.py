@@ -290,11 +290,16 @@ else:
             ],
         )
 
-    def test_the_report_lists_the_renderer_its_own_installer_put_in(self):
-        self.installed = {"kalinka-renderer": "installed 0.13.0"}
+    def test_the_report_lists_the_renderer_and_the_supervisor(self):
+        self.installed = {
+            "kalinka-renderer": "installed 0.13.0",
+            "kalinka-supervisor": "installed 1.4.0",
+        }
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("   kalinka-renderer 0.13.0", self.installed_report(result))
+        report = self.installed_report(result)
+        self.assertIn("   kalinka-renderer 0.13.0", report)
+        self.assertIn("   kalinka-supervisor 1.4.0", report)
 
     def test_old_bundles_work_with_latest_and_each_supported_version_spelling(self):
         self.release = self.asset_release("kalinka-v5.17.0", self.base_names)

@@ -367,8 +367,8 @@ report_missing_debs() {
 
 report_installed() {
   local deb package state
-  # The renderer comes from its own installer, not from this download.
-  for deb in "$TMPDIR_DL"/*.deb kalinka-renderer; do
+  # The renderer and the supervisor come from their own installers, not from this download.
+  for deb in "$TMPDIR_DL"/*.deb kalinka-renderer kalinka-supervisor; do
     package="$(deb_package "$deb")"
     state="$(dpkg_state "$package")"
     if [ "${state%% *}" = installed ]; then
