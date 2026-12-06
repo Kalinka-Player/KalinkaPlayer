@@ -53,6 +53,9 @@ DONE = ">> Done. {tag} installed."
 FALLBACK = ">> apt-get install failed; falling back to dpkg -i + apt-get -f install"
 RENDERER_STEP = ">> Installing the renderer on this machine"
 RENDERER_WARNING = ">> note: the renderer could not be installed"
+# install-renderer.sh names what plays instead, so install-release.sh only goes on.
+NO_NATIVE_RENDERER = "has no compatible native renderer for {platform}"
+RENDERER_HANDED_OFF = ">> Continuing with the server install."
 APP_LOOKUP = ">> Looking up the latest app packages"
 RELEASE_LOOKUP = ">> Looking up"
 MISSING_EXTRA = "could not be installed, so"
@@ -538,7 +541,11 @@ def bookworm():
             and any("bluez" in line for line in quoted),
             f"it did not leave out {BLUETOOTH} alone, quoting apt on its BlueZ",
         )
-        check(RENDERER_WARNING in output, "no warning that the renderer did not come")
+        check(
+            NO_NATIVE_RENDERER.format(platform="debian-12") in output
+            and RENDERER_HANDED_OFF in output,
+            "no word that the renderer did not come",
+        )
         check_installed(latest, output, web=True, renderer=False, left_out={BLUETOOTH})
         check_started("kalinka.service")
         check_server_answers(latest)
