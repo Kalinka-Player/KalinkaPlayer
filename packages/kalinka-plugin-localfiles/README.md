@@ -4,7 +4,7 @@ The local library indexes MP3, FLAC, WAV (`.wav`, `.wave`), Ogg Vorbis (`.ogg`, 
 
 The root offers **Folders** ("As on your storage"), **Albums**, **Artists**, **Tracks** and **Recently added**, followed by **Favourites** and **Playlists** when present. Folders keeps the existing `files` catalog ID and stays available before indexing; the music categories appear once tracks have been indexed. Albums, Artists, Tracks and Playlists browse alphabetically, ignoring case and accents.
 
-Tracks, albums, artists and playlists can be marked as favourites. **Favourites** lists them with one shelf per kind, the most recently marked first. Favourite tracks, albums and artists survive **Rebuild library**; favourite playlists go with the playlists it removes. An album the scanner regroups stays a favourite. A favourite whose files are gone is hidden until they come back. **Singles & loose tracks** cannot be marked.
+Tracks, albums, artists and playlists can be marked as favourites. **Favourites** lists them with one shelf per kind, the most recently marked first. Favourite tracks, albums and artists survive **Rebuild library**; favourite playlists go with the playlists it removes. An album the scanner regroups stays a favourite. A favourite whose files are gone is hidden until they come back; one on a share that is offline stays listed, as the rest of the library does. **Singles & loose tracks** cannot be marked.
 
 Albums starts with **Singles & loose tracks** when the existing `unknown_album`
 umbrella contains tracks. It includes loose tracks with both known and unknown

@@ -77,6 +77,16 @@ FAVORITES_DDL = """
     )
 """
 
+#: The tracks a favourite album held when a rebuild kept it, under the ids the
+#: rescan gives their files: the rescan may give the album itself another id.
+FAVORITE_ALBUM_MEMBERS_DDL = """
+    CREATE TABLE IF NOT EXISTS favorite_album_members (
+        album_id TEXT NOT NULL,
+        track_id TEXT NOT NULL,
+        PRIMARY KEY (album_id, track_id)
+    )
+"""
+
 
 async def init_db(db_path: str) -> None:
     """Create the complete database schema. Safe to call on every startup."""
@@ -591,6 +601,7 @@ async def init_db(db_path: str) -> None:
         )
 
         await cursor.execute(FAVORITES_DDL)
+        await cursor.execute(FAVORITE_ALBUM_MEMBERS_DDL)
 
         # The fts_tracks FTS5 index is retired — BEST MATCH moved to the server
         # (it now uses the input modules' search()). Drop the orphaned table from

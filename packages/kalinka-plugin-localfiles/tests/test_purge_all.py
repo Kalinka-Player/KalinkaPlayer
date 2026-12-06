@@ -20,6 +20,7 @@ import pytest
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_schema import init_db
 from kalinka_plugin_localfiles.input_module_db import LocalFilesInputModuleDb
+from kalinka_plugin_localfiles.utils.id_generator import generate_track_id
 
 
 def _db(tmp_path) -> LocalFilesInputModuleDb:
@@ -142,16 +143,102 @@ def _favourites(db, kinds=()):
     return [(kind, row["id"], row["marked_at_ms"]) for kind, row in rows]
 
 
+async def _rescan(db_path: str, album_id: str = "al1") -> None:
+    """Index ``_seed``'s files as a fresh scan does: each track under its
+    path's hash, which ``_seed``'s ids are not, as for files renamed since."""
+    await init_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("INSERT INTO artists (id, name) VALUES ('ar1', 'Artist')")
+        conn.execute(
+            "INSERT INTO albums (id, title, artist_id) VALUES (?, 'Album', 'ar1')",
+            (album_id,),
+        )
+        conn.executemany(
+            "INSERT INTO tracks (id, title, file_path, format, artist_id, album_id)"
+            " VALUES (?, ?, ?, 'flac', 'ar1', ?)",
+            [
+                (generate_track_id(path), title, path, album_id)
+                for path, title in (
+                    ("/m/a.flac", "Embedded"),
+                    ("/m/b.flac", "Not embedded"),
+                )
+            ],
+        )
+
+
 @pytest.mark.asyncio
-async def test_purge_keeps_favourites_for_the_items_the_rescan_brings_back(tmp_path):
+async def test_purge_keeps_a_favourite_track_under_the_id_the_rescan_gives_it(
+    tmp_path,
+):
     db = _db(tmp_path)
     await _seed(str(db.db_path))
     assert db.add_favorite("track", "t1", marked_at_ms=5)
 
     db.purge_all()
-    await _seed(str(db.db_path))
+    await _rescan(str(db.db_path))
 
-    assert _favourites(db) == [("track", "t1", 5)]
+    assert _favourites(db) == [("track", generate_track_id("/m/a.flac"), 5)]
+
+
+@pytest.mark.asyncio
+async def test_purge_keeps_one_mark_where_two_come_to_name_one_file(tmp_path):
+    db = _db(tmp_path)
+    await _seed(str(db.db_path))
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute(
+            "INSERT INTO favorites (kind, item_id, marked_at_ms) VALUES (?, ?, 4)",
+            ("track", generate_track_id("/m/a.flac")),
+        )
+    assert db.add_favorite("track", "t1", marked_at_ms=6)
+
+    db.purge_all()
+    await _rescan(str(db.db_path))
+
+    assert _favourites(db) == [("track", generate_track_id("/m/a.flac"), 6)]
+
+
+@pytest.mark.asyncio
+async def test_purge_keeps_a_favourite_album_the_rescan_gives_another_id(tmp_path):
+    db = _db(tmp_path)
+    await _seed(str(db.db_path))
+    assert db.add_favorite("album", "al1", marked_at_ms=7)
+
+    db.purge_all()
+    await _rescan(str(db.db_path), album_id="al_rescanned")
+
+    assert _favourites(db) == [("album", "al_rescanned", 7)]
+    db.remove_favorite("album", "al_rescanned")
+    assert _favourites(db) == []
+
+
+@pytest.mark.asyncio
+async def test_purge_keeps_a_favourite_album_through_a_rescan_that_missed_it(
+    tmp_path,
+):
+    db = _db(tmp_path)
+    await _seed(str(db.db_path))
+    assert db.add_favorite("album", "al1", marked_at_ms=7)
+
+    db.purge_all()
+    await init_db(str(db.db_path))
+    db.purge_all()
+    await _rescan(str(db.db_path), album_id="al_back")
+
+    assert _favourites(db) == [("album", "al_back", 7)]
+
+
+@pytest.mark.asyncio
+async def test_purge_armed_before_an_upgrade_keeps_favourite_albums(tmp_path):
+    db = _db(tmp_path)
+    await _seed(str(db.db_path))
+    assert db.add_favorite("album", "al1", marked_at_ms=7)
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute("DROP TABLE favorite_album_members")
+
+    db.purge_all()
+    await _rescan(str(db.db_path), album_id="al_rescanned")
+
+    assert _favourites(db) == [("album", "al_rescanned", 7)]
 
 
 @pytest.mark.asyncio
