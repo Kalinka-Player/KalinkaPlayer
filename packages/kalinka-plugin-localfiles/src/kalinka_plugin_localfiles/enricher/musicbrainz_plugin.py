@@ -54,6 +54,14 @@ def _same_release_group(a: Dict, b: Dict) -> bool:
     return bool(a_id and b_id and a_id == b_id)
 
 
+def _fits_cue_position(track: Dict, disc: int, position: int) -> bool:
+    if not track.get("cue_segment"):
+        return True
+    return position == track.get("track_number") and (
+        track.get("disc_number") is None or disc == track["disc_number"]
+    )
+
+
 def _has_front_art(release: Dict) -> bool:
     """Whether the Cover Art Archive holds a front cover for this release.
 
@@ -955,6 +963,8 @@ class MusicBrainzPlugin(EnricherPlugin):
             return None
 
         disc, pos, rec_id = entry[0], entry[1], entry[2]
+        if not _fits_cue_position(track, disc, pos):
+            return None
         updates: Dict[str, object] = {}
         if disc is not None:
             updates["disc_number"] = disc
@@ -1019,6 +1029,8 @@ class MusicBrainzPlugin(EnricherPlugin):
         best_similarity = 0.0
         runner_up_score = float("-inf")
         for mt in mb_tracks:
+            if not _fits_cue_position(track, mt["medium"], mt["track"]):
+                continue
             similarity = self._string_similarity(l_title, mt["title"])
             dur_score = max(duration_bonus(l_dur, mt["length_s"]), -25.0)
             score = similarity * 100 + dur_score
@@ -1031,6 +1043,9 @@ class MusicBrainzPlugin(EnricherPlugin):
                 runner_up_score = score
 
         if best is None or best_score < 50.0:
+            return None
+
+        if track.get("cue_segment") and best_similarity < self.string_similarity_threshold:
             return None
 
         # Ambiguity guard: many releases have nearly-titled tracks
@@ -1152,7 +1167,7 @@ class MusicBrainzPlugin(EnricherPlugin):
                 in_release = await self._lookup_track_in_release(
                     track, album_mbid
                 )
-                if in_release is not None:
+                if in_release is not None or track.get("cue_segment"):
                     return in_release
 
             # Path 2 below queries MB by ``release=track["album_title"]``;

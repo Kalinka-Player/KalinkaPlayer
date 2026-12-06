@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable, FrozenSet, List, Dict, Optional, Tuple
 
 from fastapi import HTTPException
+from .cue_audio import CueSegment
 from .config_model import DISPLAY_NAME, LocalFilesConfig
 from .catalog_art import ART_PREFIX, catalog_art_path, catalog_image
 from kalinka_plugin_sdk.inputmodule import (
@@ -1236,10 +1237,16 @@ class LocalFilesInputModule(InputModule):
         # change and the next index scan: raising here surfaces the track as
         # unavailable instead of handing the renderer a dead source.
         await self._await_readable(track["file_path"])
+        codec = track.get("audio_codec")
+        mime_type = track["format"]
+        if track.get("cue_segment"):
+            segment = CueSegment.decode(track["cue_segment"])
+            codec = "pcm_float" if segment.dtype.startswith("float") else "pcm"
+            mime_type = "audio/wav"
         return TrackSource(
             source=ModuleAsset(module=self.module_name(), asset_id=track["id"]),
-            format=track["format"],
-            audio_codec=track.get("audio_codec"),
+            format=mime_type,
+            audio_codec=codec,
         )
 
     def _require_readable(self, track_path: str) -> None:
@@ -1379,6 +1386,29 @@ class LocalFilesInputModule(InputModule):
             return None
         mime_type = media_type_of(track_path) or "application/octet-stream"
         storage = self._storage.for_path(track_path)
+        if track.get("cue_segment"):
+            segment = CueSegment.decode(track["cue_segment"])
+            pool = storage.cue_readers
+            size = pool.size_of(track_path)
+            measured = size is None
+            if not measured and not await self._bounded(
+                storage.contains, track_path, self._music_folders
+            ):
+                return None
+            if measured:
+                await self._require_root_available(track_path)
+                try:
+                    stat = await self._bounded(self._measure_servable, track_path)
+                except OSError:
+                    return None
+                size = stat.size
+            header = segment.header(track.get("source_bits"))
+            return ContentInfo(
+                mime_type="audio/wav", size=len(header) + segment.data_size,
+                reader=lambda: pool.wave(track_path, size, segment, measured, header),
+                cacheable=True,
+            )
+
         kept_size = storage.readers.size_of(track_path)
         # The pool outlives a re-setup that narrows the folders.
         if kept_size is not None and storage.contains(track_path, self._music_folders):

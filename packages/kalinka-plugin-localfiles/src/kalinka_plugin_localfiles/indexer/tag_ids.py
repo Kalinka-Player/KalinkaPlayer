@@ -67,6 +67,12 @@ def tag_ids_from_raw(raw_tags: Optional[Mapping[str, Any]]) -> TagIds:
     return TagIds(**single, **many)
 
 
+def disc_tags(raw_tags: Mapping[str, Any]) -> dict:
+    """Retain album identifiers without attributing a whole image's recording to every track."""
+    track_fields = {"musicbrainztrackid", "musicbrainzreleasetrackid", "musicbrainzartistid", _RECORDING_UFID}
+    return {key: value for key, value in raw_tags.items() if _normalized(key) not in track_fields}
+
+
 # A library's files repeat a few dozen tag names between them.
 @functools.lru_cache(maxsize=1024)
 def _normalized(name: str) -> str:

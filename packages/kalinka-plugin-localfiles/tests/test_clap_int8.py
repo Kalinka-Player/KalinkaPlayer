@@ -171,9 +171,10 @@ async def test_write_then_knn_search_int8():
         edb = AsyncEmbedderDb(cfg)
         await edb._check_vec_available()
         vecs = {f"t{i}": _unit_vec(100 + i) for i in range(5)}
-        for tid, v in vecs.items():
-            # job_id 0 is fine; the embedding_jobs row update is a no-op here.
-            await edb.complete_clap_job(0, tid, encode_embedding(v), version=4)
+        await edb.schedule_new_jobs(4)
+        for job in await edb.claim_batch("clap_audio", len(vecs)):
+            track_id = job["entity_id"]
+            await edb.complete_clap_job(job["id"], track_id, encode_embedding(vecs[track_id]), version=4)
 
         sdb = AsyncSearcherDb(cfg)
         await sdb._check_vec_available()

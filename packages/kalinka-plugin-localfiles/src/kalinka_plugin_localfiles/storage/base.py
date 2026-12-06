@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import BinaryIO, Iterable, Iterator, Optional
 
+from .cue_readers import CueReaders
 from .reader_pool import ReaderPool
 
 logger = logging.getLogger(__name__.split(".")[-1])
@@ -270,6 +271,7 @@ class FileStorage(ABC):
         ] = {}
         self._swept = False
         # A reopen stands in for the probe the range skipped, so gets as long.
+        self.cue_readers = CueReaders(self, PROBE_TIMEOUT_S)
         self._readers = ReaderPool(
             lambda path: self.open(path, read_ahead_bytes=0),
             reopen_timeout_s=PROBE_TIMEOUT_S,
@@ -433,6 +435,7 @@ class FileStorage(ABC):
         @note Idempotent. The storage is not used again afterwards.
         """
         self._readers.close()
+        self.cue_readers.close()
 
     def local_path(self, path: str) -> Optional[str]:
         """Where a process on this machine can read the file directly, or

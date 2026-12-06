@@ -201,7 +201,7 @@ async def test_dsd_audio_analysis_is_terminal_without_affecting_text_jobs():
     worker.config = LocalFilesConfig()
     worker.db = SimpleNamespace(
         claim_batch=AsyncMock(return_value=[{"entity_id": "t", "id": 1}]),
-        get_file_path_for_track=AsyncMock(return_value="/m/t.dsf"),
+        get_audio_source=AsyncMock(return_value=("/m/t.dsf", None)),
         fail_job=AsyncMock(),
     )
     assert await worker._process_clap_batch()

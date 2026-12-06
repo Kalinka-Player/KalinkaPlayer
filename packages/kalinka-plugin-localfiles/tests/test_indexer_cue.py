@@ -222,3 +222,269 @@ async def test_the_discs_of_one_set_stay_together_at_the_library_root(indexer):
         fi, config, music, ["Mellon Collie - Disc One", "Mellon Collie - Disc Two"]
     )
     assert len(set(albums)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix,kind", [("bin", "BINARY"), ("flac", "WAVE")])
+async def test_album_playback_and_clap_use_identical_track_windows(indexer, suffix, kind, monkeypatch):
+    import io
+    from kalinka_plugin_localfiles.embedder.embedder import EmbeddingWorker
+    from kalinka_plugin_localfiles.embedder.embedder_db import AsyncEmbedderDb
+    from kalinka_plugin_localfiles.input_module_db import LocalFilesInputModuleDb
+    from kalinka_plugin_localfiles.localfiles import LocalFilesInputModule
+
+    fi, music, config = indexer
+    image = music / f"Disc.{suffix}"
+    cue = music / "Album.cue"
+    # Both tracks end on fractional seconds. The pregap belongs to track 1.
+    samples = np.arange(183 * 588 * 2, dtype="<i2").reshape(-1, 2)
+    if suffix == "bin":
+        image.write_bytes(samples.tobytes())
+    else:
+        sf.write(image, samples, 44100)
+        # An already-indexed whole-disc rip must split on an ordinary scan.
+        await fi.process_file(str(image))
+    cue.write_text(
+        f'PERFORMER "Band"\nTITLE "Disc"\nFILE "{image.name}" {kind}\n'
+        'TRACK 01 AUDIO\nTITLE "First"\nINDEX 01 00:00:00\n'
+        'TRACK 02 AUDIO\nTITLE "Second"\nPERFORMER "Guest"\n'
+        'INDEX 00 00:01:00\nINDEX 01 00:01:03\n'
+    )
+    await fi.run_scan()
+    db = LocalFilesInputModuleDb(config)
+    album_id = (await fi.db_manager.get_all_tracks())[0]["album_id"]
+    tracks, count = db.get_album_tracks(album_id)
+    assert count == 2
+    assert [(t["title"], t["artist_name"], t["duration"]) for t in tracks] == [
+        ("First", "Band", 1), ("Second", "Guest", 1)
+    ]
+    ids = [t["id"] for t in tracks]
+    assert len(set(ids)) == 2
+    module = LocalFilesInputModule(config, db, storage_source=lambda: fi.storage)
+    module._music_folders = [str(music)]
+    infos = await module.get_track_info(ids)
+    assert [i.metadata.title for i in infos] == ["First", "Second"]
+    assert [(await i.source_retriever()).format for i in infos] == ["audio/wav"] * 2
+
+    storage = fi.storage.for_path(str(image))
+    opens, seeks = [], []
+
+    class Counted(io.BytesIO):
+        def seek(self, pos, whence=0):
+            seeks.append(pos)
+            return super().seek(pos, whence)
+
+    def open_disc(path, **kwargs):
+        assert path == str(image)
+        opens.append(path)
+        return Counted(image.read_bytes())
+
+    monkeypatch.setattr(storage, "open", open_disc)
+    audio = []
+    for track in tracks:
+        seeks_before = len(seeks)
+        content = await module.get_content_info(track["id"])
+        with content.reader() as reader:
+            data = reader.read()
+            assert len(data) == content.size and reader.read() == b""
+        if audio:
+            assert len(seeks) == seeks_before
+        with sf.SoundFile(io.BytesIO(data)) as wav:
+            audio.append(wav.read(dtype="int16").tobytes())
+    split = 78 * 588
+    assert audio == [samples[:split].tobytes(), samples[split:].tobytes()]
+    assert opens == [str(image)]
+    if suffix == "bin":
+        assert seeks == []
+
+    # The next track can be prefetched while the first response is still open.
+    first, second = [await module.get_content_info(track_id) for track_id in ids]
+    with first.reader() as a, second.reader() as b:
+        a.seek(44)
+        b.seek(44)
+        assert a.read(17) == audio[0][:17]
+        assert b.read(19) == audio[1][:19]
+        assert a.read() == audio[0][17:]
+        assert b.read() == audio[1][19:]
+    assert opens == [str(image)]
+
+    # Arbitrary HTTP byte ranges and direct entry into the second track.
+    content = await module.get_content_info(ids[1])
+    with content.reader() as reader:
+        reader.seek(45)
+        assert reader.read(7) == audio[1][1:8]
+        reader.seek(-3, 2)
+        assert reader.read(20) == audio[1][-3:]
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from kalinka_server.content_route import register_content_route
+
+    app = FastAPI()
+    register_content_route(app, lambda name: module)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://player") as client:
+        response = await client.get(f"/content/localfiles/{ids[1]}", headers={"Range": "bytes=45-51"})
+        assert response.status_code == 206
+        assert response.content == audio[1][1:8]
+
+    class Encoder:
+        def get_audio_embedding(self, stream):
+            with sf.SoundFile(stream) as wav:
+                received.append(wav.read(dtype="int16").tobytes())
+            return np.ones(512, dtype="float32")
+
+    received = []
+    embed_db = AsyncEmbedderDb(config)
+    await embed_db.schedule_new_jobs(1)
+    worker = EmbeddingWorker(config, embed_db)
+    worker._clap = Encoder()
+    worker._audio_available = True
+    worker.storage = fi.storage
+    assert await worker._process_clap_batch()
+    assert sorted(received) == sorted(audio)
+    count = await _row(config, "SELECT count(*) AS n FROM tracks WHERE embedding_clap_audio IS NOT NULL")
+    assert count["n"] == 2
+    monkeypatch.undo()
+    # An audio write at unchanged boundaries makes both audio jobs due again.
+    await fi.process_file(str(image), force=True)
+    assert await embed_db.schedule_new_jobs(1) >= 2
+    queued = await embed_db.claim_batch("clap_audio", 10)
+    assert {job["entity_id"] for job in queued} == set(ids)
+    fi.storage.close()
+
+
+@pytest.mark.asyncio
+async def test_cue_edits_and_removal_reconcile_the_image(indexer):
+    fi, music, config = indexer
+    image = music / "Disc.bin"
+    image.write_bytes(bytes(200 * 2352))
+    cue = music / "Album.cue"
+    original = _cue("Album", "Band", image.name).replace("WAVE", "BINARY")
+    cue.write_text(original)
+    await fi.process_file(str(image))
+    before = await fi.db_manager.get_all_tracks()
+    assert len(before) == 2
+    from kalinka_plugin_localfiles.embedder.embedder_db import AsyncEmbedderDb
+    jobs = AsyncEmbedderDb(config)
+    await jobs.schedule_new_jobs(1)
+    claims = await jobs.claim_batch("clap_audio", 2)
+    assert len(claims) == 2
+    cue.write_text(original.replace('"Two"', '"Renamed"'))
+    await fi.handle_incremental_changes({("file_closed", str(cue))})
+    after = await fi.db_manager.get_all_tracks()
+    assert {t["id"] for t in after} == {t["id"] for t in before}
+    assert {t["title"] for t in after} == {"One", "Renamed"}
+    cue.write_text(original.replace("00:00:30", "00:00:31"))
+    await fi.run_scan()
+    adjusted = await fi.db_manager.get_all_tracks()
+    assert {t["id"] for t in adjusted} == {t["id"] for t in before}
+    for job in claims:
+        assert not await jobs.complete_clap_job(job["id"], job["entity_id"], b"stale", 1)
+    assert await jobs.schedule_new_jobs(1) >= 2
+    cue.unlink()
+    await fi.handle_incremental_changes({("path_removed", str(cue))})
+    assert await fi.db_manager.get_all_tracks() == []
+
+
+@pytest.mark.asyncio
+async def test_mixed_mode_bin_excludes_data_and_its_pregap(indexer):
+    from kalinka_plugin_localfiles.cue_audio import CueSegment, CueWave, open_pcm
+
+    fi, music, config = indexer
+    image = music / "mixed.bin"
+    image.write_bytes(b"A" * 2352 + b"D" * (2 * 2352) + b"B" * 2352)
+    (music / "mixed.cue").write_text(
+        'FILE "mixed.bin" BINARY\n'
+        'TRACK 01 AUDIO\nINDEX 01 00:00:00\n'
+        'TRACK 02 MODE1/2352\nINDEX 00 00:00:01\nINDEX 01 00:00:02\n'
+        'TRACK 03 AUDIO\nINDEX 01 00:00:03\n'
+    )
+    await fi.process_file(str(image))
+    rows = sorted(await fi.db_manager.get_all_tracks(), key=lambda row: row["track_number"])
+    assert [r["track_number"] for r in rows] == [1, 3]
+    storage = fi.storage.for_path(str(image))
+    for row, sample in zip(rows, [b"A", b"B"]):
+        with CueWave(CueSegment.decode(row["cue_segment"]), open_pcm(storage, str(image))) as stream:
+            stream.seek(44)
+            assert stream.read() == sample * 2352
+
+
+@pytest.mark.asyncio
+async def test_returning_cue_image_restores_only_unchanged_audio_windows(indexer):
+    from kalinka_plugin_localfiles.embedder.embedder_db import AsyncEmbedderDb
+
+    fi, music, config = indexer
+    image = music / "Disc.bin"
+    image.write_bytes(bytes(200 * 2352))
+    cue = music / "Disc.cue"
+    original = _cue("Album", "Band", image.name).replace("WAVE", "BINARY")
+    original += 'TRACK 03 AUDIO\nTITLE "Three"\nINDEX 01 00:01:00\n'
+    cue.write_text(original)
+    await fi.process_file(str(image))
+    db = AsyncEmbedderDb(config)
+    await db.schedule_new_jobs(1)
+    for job in await db.claim_batch("clap_audio", 3):
+        assert await db.complete_clap_job(job["id"], job["entity_id"], b"audio", 1)
+    cue.unlink()
+    await fi.process_file(str(image))
+    cue.write_text(original.replace("00:00:30", "00:00:31"))
+    await fi.process_file(str(image))
+    assert await db.restore_snapshot(1) == 1
+    tracks = sorted(await fi.db_manager.get_all_tracks(), key=lambda r: r["track_number"])
+    assert [r["embedding_clap_audio"] for r in tracks] == [None, None, b"audio"]
+
+
+@pytest.mark.asyncio
+async def test_sidecar_symlink_outside_music_folder_is_ignored(indexer):
+    fi, music, config = indexer
+    image = music / "Disc.bin"
+    image.write_bytes(bytes(200 * 2352))
+    target = music.parent / "outside.cue"
+    target.write_text(_cue("Album", "Band", image.name).replace("WAVE", "BINARY"))
+    (music / "Disc.cue").symlink_to(target)
+    await fi.process_file(str(image))
+    assert await fi.db_manager.get_all_tracks() == []
+
+
+@pytest.mark.parametrize(("suffix", "subtype", "precision"), [("flac", "PCM_24", 24), ("wav", "PCM_32", 32)])
+@pytest.mark.asyncio
+async def test_high_resolution_cue_serves_source_precision(indexer, suffix, subtype, precision):
+    import struct
+    from kalinka_plugin_localfiles.input_module_db import LocalFilesInputModuleDb
+    from kalinka_plugin_localfiles.localfiles import LocalFilesInputModule
+
+    fi, music, config = indexer
+    image = music / f"Disc.{suffix}"
+    rate = 192000
+    rng = np.random.default_rng(19)
+    samples = rng.integers(-(2**31), 2**31, (rate, 2), dtype=np.int32)
+    if precision == 24:
+        samples &= -256
+    sf.write(image, samples, rate, subtype=subtype)
+    (music / "Disc.cue").write_text(_cue("Album", "Band", image.name))
+    await fi.process_file(str(image))
+    db = LocalFilesInputModuleDb(config)
+    module = LocalFilesInputModule(config, db, storage_source=lambda: fi.storage)
+    module._music_folders = [str(music)]
+    tracks = sorted(await fi.db_manager.get_all_tracks(), key=lambda r: r["track_number"])
+    boundary = rate * 30 // 75
+    assert len(tracks) == 2
+    for track, reference in zip(tracks, [samples[:boundary], samples[boundary:]]):
+        content = await module.get_content_info(track["id"])
+        with content.reader() as wav:
+            prefix = wav.read(20)
+            fmt = wav.read(struct.unpack_from("<I", prefix, 16)[0])
+            assert struct.unpack_from("<HHIIHH", fmt) == (
+                0xfffe if precision == 24 else 1, 2, rate, rate * 8, 8, 32
+            )
+            if precision == 24:
+                assert struct.unpack_from("<HH", fmt, 16) == (22, precision)
+                assert fmt[24:] == bytes.fromhex("0100000000001000800000aa00389b71")
+            assert wav.read(8) == struct.pack("<4sI", b"data", reference.nbytes)
+            data_offset = wav.tell()
+            assert content.size == data_offset + reference.nbytes
+            assert struct.unpack_from("<I", prefix, 4)[0] == content.size - 8
+            assert wav.read() == reference.tobytes()
+            wav.seek(data_offset - 2)
+            assert wav.read(7) == struct.pack("<I", reference.nbytes)[-2:] + reference.tobytes()[:5]
+    fi.storage.close()

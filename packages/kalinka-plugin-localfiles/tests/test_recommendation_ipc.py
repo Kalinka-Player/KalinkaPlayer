@@ -216,11 +216,13 @@ async def _indexed_worker(config):
     """A worker over the fixture library with its vectors in the KNN index."""
     pytest.importorskip("sqlite_vec")
     with sqlite3.connect(config.db_path) as conn:
-        vectors = conn.execute("SELECT id, embedding_clap_audio FROM tracks").fetchall()
+        vectors = dict(conn.execute("SELECT id, embedding_clap_audio FROM tracks"))
     embedder_db = AsyncEmbedderDb(config)
     await embedder_db._check_vec_available()
-    for track_id, blob in vectors:
-        await embedder_db.complete_clap_job(0, track_id, blob, version=4)
+    await embedder_db.schedule_new_jobs(4)
+    for job in await embedder_db.claim_batch("clap_audio", len(vectors)):
+        track_id = job["entity_id"]
+        await embedder_db.complete_clap_job(job["id"], track_id, vectors[track_id], version=4)
     config.ai_search.knn_candidate_limit = 2
     worker = _worker(config)
     await worker.db._check_vec_available()

@@ -107,8 +107,10 @@ async def _library(path, tracks, albums, plays=(), arrivals=()):
     cfg = LocalFilesConfig(db_path=path)
     edb = AsyncEmbedderDb(cfg)
     await edb._check_vec_available()
-    for track_id, (_, vector) in tracks.items():
-        await edb.complete_clap_job(0, track_id, encode_embedding(vector), version=4)
+    await edb.schedule_new_jobs(4)
+    for job in await edb.claim_batch("clap_audio", len(tracks)):
+        track_id = job["entity_id"]
+        await edb.complete_clap_job(job["id"], track_id, encode_embedding(tracks[track_id][1]), version=4)
     for album_id, vector in albums.items():
         await edb.update_album_embedding(album_id, encode_embedding(vector))
     sdb = AsyncSearcherDb(cfg)

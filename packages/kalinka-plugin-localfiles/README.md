@@ -106,6 +106,12 @@ precision, including the valid bit count in extensible headers. Integer
 encodings are left out. Untagged WAVs use the existing filename, folder and
 cue-sheet metadata fallback.
 
+A sibling CUE sheet can describe individual tracks in a raw CD audio BIN or
+a decodable disc image such as FLAC or WAV. Each track has its own album
+entry and CLAP audio embedding. Playback starts at its `INDEX 01` and includes
+the recorded pregap before the next audio track. Consecutive tracks can share
+one open image reader. Editing the sheet or rescanning updates the tracklist.
+
 DSD indexing reads ID3 tags, embedded artwork, duration and stream information.
 DSDIFF's native artist and title fields fill gaps in ID3 metadata. Untagged DSD
 uses the existing filename and folder extraction, and normal clustering,

@@ -994,6 +994,11 @@ class MetadataEnricher:
         had_updates = had_updates or chain_updates
         deferred = self._still_worth_deferring(track["id"], deferred)
 
+        if track.get("cue_segment"):
+            # Every position in this image comes from the same local tracklist.
+            updated_track["track_number"] = track["track_number"]
+            updated_track["disc_number"] = track.get("disc_number")
+
         # Resolve the display title from claims: an external match (e.g.
         # AcoustID) re-cases a matching local title but never replaces or invents
         # one (§7). Mostly a no-op that records the title's provenance.

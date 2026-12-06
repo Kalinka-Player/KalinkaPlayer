@@ -200,6 +200,7 @@ class AsyncEmbedderDb(LibraryDb):
                   AND tracks.embedding_clap_audio IS NULL
                   AND tracks.file_size IS s.file_size
                   AND tracks.modified_time IS s.modified_time
+                  AND tracks.cue_segment IS s.cue_segment
                 """,
                 (model_version,),
             )
@@ -436,9 +437,20 @@ class AsyncEmbedderDb(LibraryDb):
 
         return [dict(r) for r in rows]
 
+    @staticmethod
+    async def _finish_track_job(conn, job_id: int, track_id: str, stage: str, version: int) -> bool:
+        # A rescan can invalidate the claim while inference is running.
+        cursor = await conn.execute(
+            "UPDATE embedding_jobs SET status = 'done', error = NULL, updated_at = CURRENT_TIMESTAMP "
+            "WHERE id = ? AND entity_type = 'track' AND entity_id = ? AND stage = ? "
+            "AND model_version = ? AND status = 'in_progress'",
+            (job_id, track_id, stage, version),
+        )
+        return cursor.rowcount == 1
+
     async def complete_clap_job(
         self, job_id: int, track_id: str, blob: bytes, version: int
-    ) -> None:
+    ) -> bool:
         """Mark CLAP job done and write blob to tracks + vec table.
 
         Clears mood (V,A) on (re)write so the backfill recomputes it — mood is a
@@ -450,6 +462,9 @@ class AsyncEmbedderDb(LibraryDb):
                     await self._load_vec(conn)
                 except Exception:
                     pass
+
+            if not await self._finish_track_job(conn, job_id, track_id, "clap_audio", version):
+                return False
 
             await conn.execute(
                 """
@@ -474,15 +489,8 @@ class AsyncEmbedderDb(LibraryDb):
                         "vec_tracks_clap upsert failed for %s: %s", track_id, e
                     )
 
-            await conn.execute(
-                """
-                UPDATE embedding_jobs
-                SET status = 'done', error = NULL, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (job_id,),
-            )
             await conn.commit()
+            return True
 
     async def defer_jobs(self, job_ids: list[int]) -> None:
         """Set claimed jobs aside until :meth:`resume_deferred_jobs`, as
@@ -661,7 +669,7 @@ class AsyncEmbedderDb(LibraryDb):
 
     async def complete_clap_text_job(
         self, job_id: int, track_id: str, blob: bytes, version: int
-    ) -> None:
+    ) -> bool:
         """Mark clap_text job done and write text-embedding blob to tracks + vec table."""
         async with self._open() as conn:
             if self._vec_available:
@@ -669,6 +677,9 @@ class AsyncEmbedderDb(LibraryDb):
                     await self._load_vec(conn)
                 except Exception:
                     pass
+
+            if not await self._finish_track_job(conn, job_id, track_id, "clap_text", version):
+                return False
 
             await conn.execute(
                 """
@@ -689,15 +700,8 @@ class AsyncEmbedderDb(LibraryDb):
                         "vec_tracks_clap_text upsert failed for %s: %s", track_id, e
                     )
 
-            await conn.execute(
-                """
-                UPDATE embedding_jobs
-                SET status = 'done', error = NULL, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (job_id,),
-            )
             await conn.commit()
+            return True
 
     async def get_album_metadata_for_text_embedding(self, album_id: str) -> dict | None:
         """Return album title and artist name for text embedding."""
@@ -773,13 +777,13 @@ class AsyncEmbedderDb(LibraryDb):
                     )
             await conn.commit()
 
-    async def get_file_path_for_track(self, track_id: str) -> str | None:
+    async def get_audio_source(self, track_id: str) -> tuple[str, str | None] | None:
         async with self._open() as conn:
             cursor = await conn.execute(
-                "SELECT file_path FROM tracks WHERE id = ?", (track_id,)
+                "SELECT file_path, cue_segment FROM tracks WHERE id = ?", (track_id,)
             )
             row = await cursor.fetchone()
-        return row[0] if row else None
+        return tuple(row) if row else None
 
     async def get_tracks_needing_va(self, limit: int) -> list[tuple[str, bytes]]:
         """Tracks with a CLAP audio embedding but no mood (V,A) yet, as

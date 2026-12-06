@@ -27,6 +27,7 @@ import time
 from typing import Optional
 
 from ..audio_formats import analysis_refusal
+from ..cue_audio import CueSegment, CueWave, open_pcm
 from ..config_model import LocalFilesConfig
 from ..embedding_utils import (
     CLAP_MODEL_VERSION,
@@ -218,7 +219,7 @@ class EmbeddingWorker:
     # Inference helpers
     # ------------------------------------------------------------------
 
-    def _compute_clap_audio(self, file_path: str) -> Optional[bytes]:
+    def _compute_clap_audio(self, file_path: str, segment: Optional[str] = None) -> Optional[bytes]:
         """Compute 512-dim CLAP audio embedding for file_path.
 
         The file is opened through its storage and the stream handed to the
@@ -235,7 +236,11 @@ class EmbeddingWorker:
         try:
             t0 = time.monotonic()
             storage = self.storage.for_path(file_path)
-            with storage.open(file_path) as audio:
+            stream = (
+                CueWave(CueSegment.decode(segment), open_pcm(storage, file_path))
+                if segment else storage.open(file_path)
+            )
+            with stream as audio:
                 vec = self._clap.get_audio_embedding(audio)
             # Keep the idle timer measuring from the last real embed, not
             # just from load, so an active backlog never idles out mid-run.
@@ -322,12 +327,13 @@ class EmbeddingWorker:
         deferred = 0
         for job in batch:
             track_id = job["entity_id"]
-            file_path = await self.db.get_file_path_for_track(track_id)
-            if file_path is None:
+            source = await self.db.get_audio_source(track_id)
+            if source is None:
                 await self.db.fail_job(
                     job["id"], "track not found", cfg.max_job_attempts
                 )
                 continue
+            file_path, segment = source
             refusal = analysis_refusal(file_path)
             if refusal is not None:
                 # Terminal for audio analysis; metadata/text jobs are separate.
@@ -342,7 +348,7 @@ class EmbeddingWorker:
 
             try:
                 blob = await loop.run_in_executor(
-                    None, self._compute_clap_audio, file_path
+                    None, self._compute_clap_audio, file_path, segment
                 )
             except OSError as e:
                 root = await self._unreachable_root(file_path)
@@ -361,10 +367,10 @@ class EmbeddingWorker:
                 continue
 
             try:
-                await self.db.complete_clap_job(
+                if await self.db.complete_clap_job(
                     job["id"], track_id, blob, job["model_version"]
-                )
-                completed_track_ids.append(track_id)
+                ):
+                    completed_track_ids.append(track_id)
             except Exception as e:
                 await self.db.fail_job(job["id"], str(e), cfg.max_job_attempts)
 
@@ -513,10 +519,10 @@ class EmbeddingWorker:
                 continue
 
             try:
-                await self.db.complete_clap_text_job(
+                if await self.db.complete_clap_text_job(
                     job["id"], track_id, blob, job["model_version"]
-                )
-                completed_track_ids.append(track_id)
+                ):
+                    completed_track_ids.append(track_id)
             except Exception as e:
                 await self.db.fail_job(job["id"], str(e), cfg.max_job_attempts)
 

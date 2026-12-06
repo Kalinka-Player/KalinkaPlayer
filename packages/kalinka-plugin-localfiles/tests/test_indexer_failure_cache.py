@@ -246,6 +246,7 @@ def test_mp3_without_id3_header_is_supported(monkeypatch):
     the frames while opening the file — which is why nothing re-reads them.
     """
     fi = FileIndexer.__new__(FileIndexer)  # no DB needed for this unit
+    fi.music_folders = ["/music"]
 
     class FakeInfo:
         length = 200.0
@@ -270,6 +271,7 @@ def test_an_mp3_is_read_once(monkeypatch):
     them meant a second pass over the file, which on a share is a second
     network read of a buffer that was just discarded."""
     fi = FileIndexer.__new__(FileIndexer)
+    fi.music_folders = ["/music"]
     reads = {"n": 0}
 
     class FakeInfo:

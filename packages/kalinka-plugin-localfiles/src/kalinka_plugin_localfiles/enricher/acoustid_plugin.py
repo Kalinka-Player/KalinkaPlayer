@@ -681,7 +681,7 @@ class AcoustIdPlugin(EnricherPlugin):
 
     async def needs_rescue(self, track: Dict) -> bool:
         """A text match must not close the chain over a filename guess."""
-        if is_dsd(track.get("file_path") or "", track.get("format") or ""):
+        if track.get("cue_segment") or is_dsd(track.get("file_path") or "", track.get("format") or ""):
             return False
         if not track.get("mbid"):
             return True
@@ -712,8 +712,8 @@ class AcoustIdPlugin(EnricherPlugin):
             # Skip if track is already enriched or no file path
             if track.get("enriched") or not track.get("file_path"):
                 return None
-            # Chromaprint takes PCM; do not stage, decode or resample DSD.
-            if is_dsd(track["file_path"], track.get("format") or ""):
+            # fpcalc reads a whole file. A disc fingerprint cannot identify a cue track.
+            if track.get("cue_segment") or is_dsd(track["file_path"], track.get("format") or ""):
                 return None
 
             # Rescue mode (§6.3): the audio is consulted when no external

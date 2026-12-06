@@ -9,6 +9,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
+from .cue_audio import CueSegment
 from .config_model import LocalFilesConfig
 from .db_schema import (
     FAVORITE_ALBUM_MEMBERS_DDL,
@@ -29,6 +30,11 @@ logger = logging.getLogger(__name__.split(".")[-1])
 
 
 _NON_WORD_RE = re.compile(r"[^\w\s]", re.UNICODE)
+
+
+def _rebuilt_track_id(path: str, segment: Optional[str]) -> str:
+    file_id = generate_track_id(path)
+    return CueSegment.decode(segment).track_id(file_id) if segment else file_id
 
 
 def fold_for_match(value: Optional[str]) -> str:
@@ -525,11 +531,15 @@ class LocalFilesInputModuleDb:
                     return _KeptFavourites()
                 # A rebuild armed before an upgrade runs ahead of init_db.
                 conn.execute(FAVORITE_ALBUM_MEMBERS_DDL)
+                has_segments = any(
+                    col[1] == "cue_segment" for col in conn.execute("PRAGMA table_info(tracks)")
+                )
+                segment_column = "t.cue_segment" if has_segments else "NULL"
                 # A renamed file keeps the id its first path gave it.
                 marks = [
-                    ("track", generate_track_id(path) if path else item_id, at_ms)
-                    for item_id, path, at_ms in conn.execute(
-                        "SELECT fav.item_id, t.file_path, fav.marked_at_ms"
+                    ("track", _rebuilt_track_id(path, segment) if path else item_id, at_ms)
+                    for item_id, path, segment, at_ms in conn.execute(
+                        f"SELECT fav.item_id, t.file_path, {segment_column}, fav.marked_at_ms"
                         f" FROM ({_marked('track')}) fav"
                         " LEFT JOIN tracks t ON t.id = fav.item_id"
                     )
@@ -545,7 +555,7 @@ class LocalFilesInputModuleDb:
                         member
                         for kind, album_id, _ in marks
                         if kind == "album"
-                        for member in self._kept_album_members(conn, album_id)
+                        for member in self._kept_album_members(conn, album_id, segment_column)
                     ],
                 )
             finally:
@@ -556,15 +566,15 @@ class LocalFilesInputModuleDb:
 
     @staticmethod
     def _kept_album_members(
-        conn: sqlite3.Connection, album_id: str
+        conn: sqlite3.Connection, album_id: str, segment_column: str
     ) -> List[Tuple[str, str]]:
         """The tracks an album holds, under the ids the rescan gives their
         files; for one the library no longer holds, those a rebuild kept."""
         paths = conn.execute(
-            "SELECT file_path FROM tracks WHERE album_id = ?", (album_id,)
+            f"SELECT file_path, {segment_column} FROM tracks t WHERE album_id = ?", (album_id,)
         ).fetchall()
         if paths:
-            return [(album_id, generate_track_id(path)) for (path,) in paths]
+            return [(album_id, _rebuilt_track_id(path, segment)) for path, segment in paths]
         return [
             (album_id, track_id)
             for (track_id,) in conn.execute(
@@ -615,6 +625,8 @@ class LocalFilesInputModuleDb:
             try:
                 self._drop_vec_tables(conn)
                 ensure_embedding_snapshot(conn)
+                if "cue_segment" not in {r[1] for r in conn.execute("PRAGMA table_info(tracks)")}:
+                    conn.execute("ALTER TABLE tracks ADD COLUMN cue_segment TEXT")
                 conn.execute(STASH_AUDIO_EMBEDDINGS)
                 tables = conn.execute(
                     """
@@ -826,6 +838,7 @@ class LocalFilesInputModuleDb:
             cursor.execute(
                 f"""
                 SELECT {TRACK_COLUMNS},
+                       json_extract(e.stream_info, '$.bits_per_sample') AS source_bits,
                        json_extract(e.stream_info, '$.codec') AS audio_codec
                 FROM tracks t
                 LEFT JOIN albums a ON t.album_id = a.id
@@ -1452,7 +1465,7 @@ class LocalFilesInputModuleDb:
                 f"SELECT ? AS kind, {query.id_expr} AS id, arrivals.added "
                 f"FROM {query.source} JOIN ("
                 f"SELECT {entity_id} AS id, MAX(lf.first_indexed) AS added "
-                "FROM tracks t JOIN library_file lf ON lf.file_id=t.id "
+                "FROM tracks t JOIN library_file lf ON lf.file_id=COALESCE(t.cue_file_id, t.id) "
                 f"WHERE {entity_id} != ? GROUP BY {entity_id}"
                 f") arrivals ON arrivals.id={query.id_expr} WHERE {where}"
             )
@@ -1568,7 +1581,7 @@ class LocalFilesInputModuleDb:
         count = conn.execute(f"SELECT COUNT(*) {below}", span.params()).fetchone()[0]
         if count <= _ORDERED_IN_ONE:
             rows = conn.execute(
-                f"SELECT t.id AS id, substr(t.file_path, :tail_start) AS rest {below}",
+                f"SELECT t.id AS id, substr(t.file_path, :tail_start) AS rest {below} ORDER BY t.track_number",
                 span.params(),
             ).fetchall()
             ordered = sorted(rows, key=lambda row: _listing_order(row["rest"]))
@@ -1591,7 +1604,7 @@ class LocalFilesInputModuleDb:
         if len(ids) < limit:
             own = conn.execute(
                 f"SELECT t.id AS id, substr(t.file_path, :tail_start) AS rest {below}"
-                " AND instr(substr(t.file_path, :tail_start), '/') = 0",
+                " AND instr(substr(t.file_path, :tail_start), '/') = 0 ORDER BY t.track_number",
                 span.params(),
             ).fetchall()
             ordered = sorted(own, key=lambda row: _name_order(row["rest"]))
@@ -1629,7 +1642,7 @@ class LocalFilesInputModuleDb:
                 f"""
                 SELECT {query.columns} FROM {query.source}
                 WHERE {where}
-                ORDER BY fold(substr(t.file_path, :tail_start)), t.file_path
+                ORDER BY fold(substr(t.file_path, :tail_start)), t.file_path, t.track_number
                 LIMIT :limit OFFSET :offset
                 """,
                 params,
