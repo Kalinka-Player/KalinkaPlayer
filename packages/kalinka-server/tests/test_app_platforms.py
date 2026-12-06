@@ -18,18 +18,21 @@ REPO = Path(__file__).resolve().parents[3]
 DOCS = ("*.md", "docs/*.md", "packages/*/*.md")
 PLATFORMS = ("Android", "iOS", "Windows", "macOS", "Linux")
 APP_README = os.environ.get("KALINKA_APP_README")
+APP = re.compile(r"\bKalinka (?:Music )?app\b", re.I)
 
 
-def _platform_lists():
+def _platform_lists(names=PLATFORMS, root=REPO):
     for pattern in DOCS:
-        for path in sorted(REPO.glob(pattern)):
+        for path in sorted(root.glob(pattern)):
             lines = path.read_text().splitlines()
             for number, line in enumerate(lines, 1):
-                if "Kalinka app" not in line:
+                if not APP.search(line):
                     continue
-                named = tuple(p for p in PLATFORMS if re.search(rf"\b{p}\b", line))
+                named = tuple(
+                    p for p in names if re.search(rf"\b{re.escape(p)}\b", line)
+                )
                 if len(named) > 1:
-                    yield f"{path.relative_to(REPO)}:{number}", named
+                    yield f"{path.relative_to(root)}:{number}", named
 
 
 def _install_sections(readme):
@@ -61,8 +64,24 @@ def test_every_doc_lists_the_same_app_platforms():
 @pytest.mark.skipif(not APP_README, reason="KALINKA_APP_README is not set")
 def test_the_docs_list_every_platform_the_app_installs_on():
     platforms = _install_sections(Path(APP_README).read_text())
-    lacking = "; ".join(_lists_other_than(platforms, _platform_lists()))
+    names = tuple(dict.fromkeys((*PLATFORMS, *platforms)))
+    lacking = "; ".join(_lists_other_than(platforms, _platform_lists(names)))
     assert not lacking, f"the app installs on {', '.join(platforms)}: {lacking}"
+
+
+def test_a_list_names_the_app_any_way_and_any_platform_the_readme_has(tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "about.md").write_text(
+        "- **Kalinka Music App** — a client for Android and Linux desktop.\n"
+        "Get the Kalinka app for Android, Linux or ChromeOS.\n"
+    )
+
+    found = list(_platform_lists((*PLATFORMS, "ChromeOS"), tmp_path))
+
+    assert found == [
+        ("docs/about.md:1", ("Android", "Linux")),
+        ("docs/about.md:2", ("Android", "Linux", "ChromeOS")),
+    ]
 
 
 def test_a_platform_added_to_the_app_shows_every_list_that_lacks_it():
