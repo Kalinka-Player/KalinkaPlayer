@@ -365,6 +365,18 @@ report_missing_debs() {
   [ "$missing" = 0 ] || echo "   The server runs without what is missing; apt's output above says why." >&2
 }
 
+report_installed() {
+  local deb package state
+  # The renderer comes from its own installer, not from this download.
+  for deb in "$TMPDIR_DL"/*.deb kalinka-renderer; do
+    package="$(deb_package "$deb")"
+    state="$(dpkg_state "$package")"
+    if [ "${state%% *}" = installed ]; then
+      echo "   $package ${state#* }"
+    fi
+  done
+}
+
 if [ "${NO_APT_UPDATE:-0}" != "1" ]; then
   echo ">> apt-get update"
   $SUDO apt-get "${APT_OPTS[@]}" update
@@ -426,12 +438,7 @@ fi
 # --- report -------------------------------------------------------------------
 echo
 echo ">> Installed:"
-for pkg in kalinka-server kalinka-plugin-sdk kalinka-plugin-localfiles \
-           kalinka-plugin-musiccast kalinka-plugin-jamendo kalinka-plugin-upnp \
-           kalinka-plugin-dummydevice kalinka-web kalinka-kiosk \
-           kalinka-renderer; do
-  dpkg-query -W -f='   ${Package} ${Version}\n' "$pkg" 2>/dev/null || true
-done
+report_installed
 report_missing_extras
 report_missing_debs
 

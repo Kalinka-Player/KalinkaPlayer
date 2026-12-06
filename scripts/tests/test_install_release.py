@@ -234,6 +234,11 @@ else:
         self.assertEqual(downloaded, set(names))
         self.assertEqual(installed, set(names))
 
+    @staticmethod
+    def installed_report(result):
+        lines = result.stdout.split(">> Installed:\n", 1)[1].splitlines()
+        return lines[: lines.index("")]
+
     def test_ubuntu_2404_excludes_bluetooth_before_download_and_install(self):
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -256,6 +261,40 @@ else:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assert_packages(self.base_names + [self.bluetooth, self.web])
                 self.assertNotIn("skipping the Bluetooth plugin", result.stderr)
+
+    def test_the_report_lists_each_package_of_the_bundle_with_its_version(self):
+        self.platform("debian", "13")
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual(
+            self.installed_report(result),
+            [
+                "   kalinka-server 5.17.0",
+                "   kalinka-plugin-sdk 3.21.0",
+                "   kalinka-plugin-localfiles 5.17.0",
+                "   kalinka-plugin-bluetooth 5.17.0",
+                "   kalinka-web 0.25.0",
+            ],
+        )
+
+    def test_the_report_on_ubuntu_2404_leaves_out_the_skipped_bluetooth_plugin(self):
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual(
+            self.installed_report(result),
+            [
+                "   kalinka-server 5.17.0",
+                "   kalinka-plugin-sdk 3.21.0",
+                "   kalinka-plugin-localfiles 5.17.0",
+                "   kalinka-web 0.25.0",
+            ],
+        )
+
+    def test_the_report_lists_the_renderer_its_own_installer_put_in(self):
+        self.installed = {"kalinka-renderer": "installed 0.13.0"}
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("   kalinka-renderer 0.13.0", self.installed_report(result))
 
     def test_old_bundles_work_with_latest_and_each_supported_version_spelling(self):
         self.release = self.asset_release("kalinka-v5.17.0", self.base_names)
@@ -359,6 +398,15 @@ else:
             ],
         )
         self.assertIn("The server runs without what is missing", result.stderr)
+        self.assertCountEqual(
+            self.installed_report(result),
+            [
+                "   kalinka-server 5.17.0",
+                "   kalinka-plugin-sdk 3.21.0",
+                "   kalinka-plugin-localfiles 5.17.0",
+                "   kalinka-web 0.25.0",
+            ],
+        )
 
     def test_a_package_left_at_its_older_version_is_named(self):
         self.installed = {
