@@ -51,19 +51,23 @@ def _on_this_machine(host) -> bool:
         address = ipaddress.ip_address(host.split("%")[0])
     except ValueError:
         return False
+    # Before 3.13, ::ffff:127.0.0.1 is not is_loopback.
+    address = getattr(address, "ipv4_mapped", None) or address
     return address.is_loopback or address.is_unspecified
 
 
 @pytest.fixture(autouse=True)
 def _no_outside_network(monkeypatch):
-    """Refuses a name lookup or connection beyond loopback as an offline
-    machine would, and fails the test at teardown naming each one: a call to
-    Wikidata, Deezer or any other service a test left unstubbed must not
-    reach it, even where the plugin swallows the refusal."""
+    """Refuses a name lookup, connection or datagram beyond loopback as an
+    offline machine would, and fails the test at teardown naming each one: a
+    call to Wikidata, Deezer or any other service a test left unstubbed must
+    not reach it, even where the plugin swallows the refusal."""
     attempts = []
     getaddrinfo = socket.getaddrinfo
     connect = socket.socket.connect
     connect_ex = socket.socket.connect_ex
+    sendto = socket.socket.sendto
+    sendmsg = socket.socket.sendmsg
 
     def outside(sock, address):
         inet = sock.family in (socket.AF_INET, socket.AF_INET6)
@@ -89,9 +93,26 @@ def _no_outside_network(monkeypatch):
             return errno.ENETUNREACH
         return connect_ex(sock, address)
 
+    def refuse_datagram(sock, address):
+        if outside(sock, address):
+            attempts.append(f"datagram to {address}")
+            raise OSError(errno.ENETUNREACH, "no network in tests")
+
+    def refuse_sendto(sock, data, *rest):
+        refuse_datagram(sock, rest[-1])
+        return sendto(sock, data, *rest)
+
+    # sendmsg(buffers, ancdata, flags, address): a connected socket has no address.
+    def refuse_sendmsg(sock, buffers, *rest):
+        if len(rest) > 2:
+            refuse_datagram(sock, rest[2])
+        return sendmsg(sock, buffers, *rest)
+
     monkeypatch.setattr(socket, "getaddrinfo", refuse_lookup)
     monkeypatch.setattr(socket.socket, "connect", refuse_connect)
     monkeypatch.setattr(socket.socket, "connect_ex", refuse_connect_ex)
+    monkeypatch.setattr(socket.socket, "sendto", refuse_sendto)
+    monkeypatch.setattr(socket.socket, "sendmsg", refuse_sendmsg)
     yield
     if attempts:
         pytest.fail(f"network beyond loopback refused: {attempts}")
