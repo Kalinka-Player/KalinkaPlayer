@@ -1,6 +1,6 @@
 ## KalinkaPlayer Development Makefile
 
-.PHONY: supervisor-build supervisor-test supervisor-deb clean test test-playqueue test-plugin-template system-test system-test-large install-test bench-sdd lint help venv-env require-venv kalinka-server-deb kalinka-server-rpm kalinka-plugins-deb build-all-deb copy-debs build-env dev-setup dev-run renderer-build renderer-clean renderer-deb renderer-rpm proto image-rpi234 image-rpi5 image-rpi234-display image-rpi5-display image-rpi1-renderer image-amd64 image-test
+.PHONY: supervisor-build supervisor-test supervisor-deb clean test test-playqueue test-plugin-template test-app-platforms system-test system-test-large install-test bench-sdd lint help venv-env require-venv kalinka-server-deb kalinka-server-rpm kalinka-plugins-deb build-all-deb copy-debs build-env dev-setup dev-run renderer-build renderer-clean renderer-deb renderer-rpm proto image-rpi234 image-rpi5 image-rpi234-display image-rpi5-display image-rpi1-renderer image-amd64 image-test
 
 ## --- Local-from-source dev environment (no root, no systemd) ------------------
 ## Everything lands in a per-user fakeroot under $(KALINKA_PREFIX) instead of the
@@ -179,6 +179,17 @@ test-playqueue: require-venv
 ## Slow and needs the network, so not part of make test.
 test-plugin-template:
 	@bash scripts/test-plugin-template.sh
+
+## Check the docs' lists of the app's platforms against the app's README on
+## GitHub (tests/test_app_platforms.py), so a platform the app gains does not
+## go missing here. Needs the network, so not part of make test.
+APP_README_URL ?= https://raw.githubusercontent.com/Kalinka-Player/KalinkaAI/main/README.md
+
+test-app-platforms: require-venv
+	@readme="$$(mktemp)"; trap 'rm -f "$$readme"' EXIT; \
+	curl -fsSL --retry 3 "$(APP_README_URL)" -o "$$readme" && \
+	cd packages/kalinka-server && \
+	KALINKA_APP_README="$$readme" $(PY) -m pytest tests/test_app_platforms.py -v $(ARGS)
 
 ## Retrieval-quality benchmark (benchmarks/sdd): indexes the Song Describer
 ## Dataset through the shipped pipeline and scores the search endpoint against
@@ -366,6 +377,7 @@ help:
 	@echo "  test              Run the SDK, server, plugin, benchmark and plugin template tests (not the play queue)"
 	@echo "  test-playqueue    Run the server's slow play queue tests"
 	@echo "  test-plugin-template  Render the plugin template and run what it generates"
+	@echo "  test-app-platforms    Check the docs list every platform the app's README installs on (needs the network)"
 	@echo "  lint              Check for undefined names (F821/F822) and credentials in logs"
 	@echo "  clean             Remove Python bytecode caches and egg-info directories"
 	@echo "  help              Show this help message"
