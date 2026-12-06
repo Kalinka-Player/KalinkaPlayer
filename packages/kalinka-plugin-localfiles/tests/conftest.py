@@ -1,4 +1,4 @@
-"""Shared test setup.
+"""Shared test setup: no MusicBrainz pacing, and no real MusicBrainz requests.
 
 The MusicBrainz client paces real request starts a second apart; tests call
 it with stubs, so the pacing would only add dead wall-clock (seconds per
@@ -26,12 +26,19 @@ def _no_musicbrainz_pacing(monkeypatch):
 def _no_musicbrainz_requests(monkeypatch):
     """Fails a test whose MusicBrainz call was left unstubbed instead of
     letting it ask musicbrainz.org. ``pytest.fail`` raises a BaseException,
-    which the plugins' ``except Exception`` around each call cannot swallow."""
+    which the plugins' ``except Exception`` around each call cannot swallow;
+    a call made in a background task, whose exception nobody awaits, fails
+    the test at teardown instead."""
+    refused = []
 
     def refuse(path, *args, **kwargs):
-        pytest.fail(f"unpatched MusicBrainz request: {path} {kwargs.get('args')}")
+        refused.append(f"{path} {kwargs.get('args')}")
+        pytest.fail(f"unpatched MusicBrainz request: {refused[-1]}")
 
     monkeypatch.setattr(musicbrainzngs.musicbrainz, "_mb_request", refuse)
+    yield
+    if refused:
+        pytest.fail(f"unpatched MusicBrainz requests: {refused}")
 
 
 @pytest.fixture
