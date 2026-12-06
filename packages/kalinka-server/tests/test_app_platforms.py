@@ -3,7 +3,8 @@
 docs/installation.md once offered the app for Android, Windows and Linux while
 the README and the app's own page offered macOS too, so a Mac owner reading
 the guide found no app. The app's platforms are the `###` sections under
-`## Install` in KalinkaAI's README, less Browser, which the docs name apart.
+`## Install` in KalinkaAI's README, less Browser, which the docs name apart,
+and less any bracketed qualifier such as "(beta)".
 `make test-app-platforms` fetches that README and sets KALINKA_APP_README to
 it, so the docs are checked against it too.
 """
@@ -36,9 +37,10 @@ def _platform_lists(names=PLATFORMS, root=REPO):
 
 
 def _install_sections(readme):
-    install = re.search(r"^## Install\n(.*?)(?=^## |\Z)", readme, re.M | re.S)
+    readme = re.sub(r"^(`{3,}|~{3,}).*?^\1", "", readme, flags=re.M | re.S)
+    install =re.search(r"^## Install\n(.*?)(?=^## |\Z)", readme, re.M | re.S)
     assert install, "the app's README has no `## Install` section"
-    sections = re.findall(r"^### (.+?)\s*$", install.group(1), re.M)
+    sections = re.findall(r"^### (.+?)(?:\s*\(.*\))?\s*$", install.group(1), re.M)
     return [section for section in sections if section != "Browser"]
 
 
@@ -99,3 +101,13 @@ def test_a_platform_added_to_the_app_shows_every_list_that_lacks_it():
     assert _lists_other_than(platforms, lists) == [
         "guide.md:7 lists Android, Windows, macOS, Linux"
     ]
+
+
+def test_a_platform_is_its_heading_less_qualifiers_and_code_blocks():
+    readme = (
+        "## Install\n\n### Android\n\n```sh\n### adb install\n## not a heading\n"
+        "```\n\n### macOS (beta)\n\n~~~\n### Windows\n~~~\n\n### Linux\n\n"
+        "## Getting started\n"
+    )
+
+    assert _install_sections(readme) == ["Android", "macOS", "Linux"]
