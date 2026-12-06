@@ -11,7 +11,7 @@ Kalinka is an open-source music system for people who run their own audio hardwa
 It's two cooperating pieces of software:
 
 - **KalinkaPlayer** — a lightweight backend service for Linux (arm64/amd64). It owns the music library, the play queue and the configuration, and exposes a REST + WebSocket API. The audio itself is played by a **renderer**: a small C++ program that talks to ALSA directly, installed alongside the server by default and equally able to run on a different streamer on the same network.
-- **Kalinka Music App** — a Flutter client for Android, Linux desktop and Web that discovers the server on your network automatically and acts as the remote control: browsing, search, queue, favourites, playlists and live server settings. An optional browser-based player can be installed on the server as well.
+- **Kalinka Music App** — a Flutter client for Android, Windows, macOS, Linux desktop and Web that discovers the server on your network automatically and acts as the remote control: browsing, search, queue, favourites, playlists and live server settings. An optional browser-based player can be installed on the server as well.
 
 Everything beyond the core ships as **plugins**: the local-files library (the most developed part by far), streaming sources ([Jamendo](https://www.jamendo.com)'s Creative-Commons catalog, and an experimental [Qobuz](https://www.qobuz.com) integration for subscribers), and device integrations such as Yamaha MusicCast volume/power control.
 
@@ -52,7 +52,7 @@ Kalinka is a hub-and-spokes design. The **core server** owns the API, play queue
 ```mermaid
 flowchart TD
     subgraph CLIENTS["Clients"]
-        APP["Kalinka Music App<br/>(Flutter — Android, Linux desktop)"]
+        APP["Kalinka Music App<br/>(Flutter — Android, Windows, macOS, Linux desktop)"]
         WEB["Browser player<br/>(optional kalinka-web bundle)"]
     end
 
