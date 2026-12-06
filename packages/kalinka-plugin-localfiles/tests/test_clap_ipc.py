@@ -327,6 +327,7 @@ def _set_up(ai_search_enabled: bool, tmp_path):
     with patch.object(module_setup, "LocalFilesInputModule", fake_module), \
             patch.object(module_setup, "init_db", _async_noop), \
             patch.object(module_setup.multiprocessing, "Process", process), \
+            patch.object(module_setup, "SmbHostDiscovery", Mock), \
             patch.object(
                 module_setup.KalinkaPluginLocalFiles,
                 "_evaluate_subfeatures",
