@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
-DOCS = ("README.md", "docs/*.md", "packages/*/README.md")
+DOCS = ("*.md", "docs/*.md", "packages/*/*.md")
 PLATFORMS = ("Android", "iOS", "Windows", "macOS", "Linux")
 APP_README = os.environ.get("KALINKA_APP_README")
 
@@ -27,7 +27,7 @@ def _platform_lists():
                 if "Kalinka app" not in line:
                     continue
                 named = tuple(p for p in PLATFORMS if re.search(rf"\b{p}\b", line))
-                if named:
+                if len(named) > 1:
                     yield f"{path.relative_to(REPO)}:{number}", named
 
 
@@ -38,10 +38,10 @@ def _install_sections(readme):
     return [section for section in sections if section != "Browser"]
 
 
-def _lists_other_than(platforms):
+def _lists_other_than(platforms, lists):
     return [
         f"{place} lists {', '.join(named)}"
-        for place, named in _platform_lists()
+        for place, named in lists
         if set(named) != set(platforms)
     ]
 
@@ -60,7 +60,7 @@ def test_every_doc_lists_the_same_app_platforms():
 @pytest.mark.skipif(not APP_README, reason="KALINKA_APP_README is not set")
 def test_the_docs_list_every_platform_the_app_installs_on():
     platforms = _install_sections(Path(APP_README).read_text())
-    lacking = "; ".join(_lists_other_than(platforms))
+    lacking = "; ".join(_lists_other_than(platforms, _platform_lists()))
     assert not lacking, f"the app installs on {', '.join(platforms)}: {lacking}"
 
 
@@ -69,9 +69,13 @@ def test_a_platform_added_to_the_app_shows_every_list_that_lacks_it():
         "## Install\n\n### Android\n\n### iOS\n\n### Windows\n\n### Linux\n\n"
         "### macOS\n\n### Browser\n\n## Getting started\n\n### Next steps\n"
     )
+    lists = [
+        ("guide.md:7", ("Android", "Windows", "macOS", "Linux")),
+        ("README.md:44", ("Android", "iOS", "Windows", "macOS", "Linux")),
+    ]
     platforms = _install_sections(readme)
-    every_list = list(_platform_lists())
 
     assert platforms == ["Android", "iOS", "Windows", "Linux", "macOS"]
-    assert every_list
-    assert len(_lists_other_than(platforms)) == len(every_list)
+    assert _lists_other_than(platforms, lists) == [
+        "guide.md:7 lists Android, Windows, macOS, Linux"
+    ]
