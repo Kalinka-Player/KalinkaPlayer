@@ -1367,8 +1367,7 @@ class TestMusicBrainzInReleaseTrackLookup:
             "kalinka_plugin_localfiles.enricher.musicbrainz_plugin.musicbrainzngs.get_release_by_id",
             fake_get,
         )
-        # "A1 In the flesh" is ambiguous in the release and falls back to the
-        # global search, which would otherwise ask musicbrainz.org.
+        # "A1 In the flesh" is ambiguous in the release, so it falls back to search.
         monkeypatch.setattr(
             "kalinka_plugin_localfiles.enricher.musicbrainz_plugin.musicbrainzngs.search_recordings",
             lambda *a, **kw: {"recording-list": []},
