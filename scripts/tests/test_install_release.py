@@ -328,6 +328,9 @@ else:
         self.assertIn(
             "   Its installed 5.16.0 stays, not upgraded to 5.17.0.\n", result.stderr
         )
+        self.assertIn(
+            "   kalinka-plugin-bluetooth 5.16.0", self.installed_report(result)
+        )
 
     def test_ubuntu_2404_leaves_bluetooth_out_by_the_same_rule(self):
         result = self.run_installer()
