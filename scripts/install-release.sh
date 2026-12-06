@@ -370,6 +370,8 @@ apt_refusal() {  # apt_refusal <package> < apt's report -> its lines about <pack
   [ "$said" = 1 ] || [ -z "$error" ] || echo "   $error"
 }
 
+LEFT_OUT=()
+
 # One plugin apt cannot install fails the whole bundle's install, as BlueZ did on Debian 12.
 leave_out_unmet_plugins() {
   local deb package report state rest=() plugins=()
@@ -391,6 +393,7 @@ leave_out_unmet_plugins() {
     state="$(dpkg_state "$package")"
     [ "${state%% *}" != installed ] \
       || echo "   Its installed ${state#installed } stays, not upgraded to $(deb_version "$deb")." >&2
+    LEFT_OUT+=("$package")
     rm -f "$deb"
   done
 }
@@ -412,7 +415,7 @@ report_missing_debs() {
 report_installed() {
   local deb package state
   # The renderer and the supervisor come from their own installers, not from this download.
-  for deb in "$TMPDIR_DL"/*.deb kalinka-renderer kalinka-supervisor; do
+  for deb in "$TMPDIR_DL"/*.deb "${LEFT_OUT[@]}" kalinka-renderer kalinka-supervisor; do
     package="$(deb_package "$deb")"
     state="$(dpkg_state "$package")"
     if [ "${state%% *}" = installed ]; then
