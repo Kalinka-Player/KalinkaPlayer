@@ -352,6 +352,16 @@ apt_simulation() {  # apt_simulation <deb>... -> apt's report; fails where apt w
   LC_ALL=C apt-get -s install --no-install-recommends "$@" 2>&1
 }
 
+apt_removes() {  # apt_removes <package> < apt's report -> whether apt would remove <package>
+  local line
+  while IFS= read -r line; do
+    case "$line" in
+      "Remv $1 "* | "Remv $1:"*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
 apt_refusal() {  # apt_refusal <package> < apt's report -> its lines about <package>, else its first error
   local line mine=0 said=0 error=""
   while IFS= read -r line; do
@@ -374,7 +384,7 @@ LEFT_OUT=()
 
 # One plugin apt cannot install fails the whole bundle's install, as BlueZ did on Debian 12.
 leave_out_unmet_plugins() {
-  local deb package report state rest=() plugins=()
+  local deb package report rest_report state rest=() plugins=()
   for deb in "$TMPDIR_DL"/*.deb; do
     case "$(deb_package "$deb")" in
       kalinka-plugin-sdk) rest+=("$deb") ;;
@@ -384,15 +394,20 @@ leave_out_unmet_plugins() {
   done
   apt_simulation "${rest[@]}" "${plugins[@]}" >/dev/null && return 0
   # Leaving plugins out cannot help a bundle apt refuses without them, and the install below says why.
-  apt_simulation "${rest[@]}" >/dev/null || return 0
+  rest_report="$(apt_simulation "${rest[@]}")" || return 0
   for deb in "${plugins[@]}"; do
     report="$(apt_simulation "${rest[@]}" "$deb")" && continue
     package="$(deb_package "$deb")"
     echo ">> note: skipping $package, which apt cannot install here:" >&2
     apt_refusal "$package" <<< "$report" >&2
     state="$(dpkg_state "$package")"
-    [ "${state%% *}" != installed ] \
-      || echo "   Its installed ${state#installed } stays, not upgraded to $(deb_version "$deb")." >&2
+    if [ "${state%% *}" = installed ]; then
+      if apt_removes "$package" <<< "$rest_report"; then
+        echo "   Its installed ${state#installed } is removed: apt cannot keep it beside the rest of the bundle." >&2
+      else
+        echo "   Its installed ${state#installed } stays, not upgraded to $(deb_version "$deb")." >&2
+      fi
+    fi
     LEFT_OUT+=("$package")
     rm -f "$deb"
   done
