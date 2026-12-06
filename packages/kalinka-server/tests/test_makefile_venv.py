@@ -110,6 +110,12 @@ def test_make_test_playqueue_and_lint_run_in_the_venv(fake_venv):
     assert Call("venv-python", REPO, "scripts/check_credential_logging.py") in calls
 
 
+needs_curl = pytest.mark.skipif(
+    shutil.which("curl", path="/usr/bin:/bin") is None, reason="needs curl"
+)
+
+
+@needs_curl
 def test_make_test_app_platforms_checks_the_docs_against_the_fetched_readme(fake_venv):
     readme = fake_venv.home / "README.md"
     readme.write_text("## Install\n\n### Android\n")
@@ -129,6 +135,7 @@ def test_make_test_app_platforms_checks_the_docs_against_the_fetched_readme(fake
     assert not Path(seen.read_text().strip()).exists()
 
 
+@needs_curl
 def test_make_test_app_platforms_fails_when_the_readme_cannot_be_fetched(fake_venv):
     missing = fake_venv.home / "missing.md"
 
