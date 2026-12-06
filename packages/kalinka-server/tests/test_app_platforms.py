@@ -4,7 +4,8 @@ docs/installation.md once offered the app for Android, Windows and Linux while
 the README and the app's own page offered macOS too, so a Mac owner reading
 the guide found no app. The app's platforms are the `###` sections under
 `## Install` in KalinkaAI's README, less Browser, which the docs name apart.
-Point KALINKA_APP_README at a copy of that README to check the docs against it.
+`make test-app-platforms` fetches that README and sets KALINKA_APP_README to
+it, so the docs are checked against it too.
 """
 
 import os

@@ -110,6 +110,36 @@ def test_make_test_playqueue_and_lint_run_in_the_venv(fake_venv):
     assert Call("venv-python", REPO, "scripts/check_credential_logging.py") in calls
 
 
+def test_make_test_app_platforms_checks_the_docs_against_the_fetched_readme(fake_venv):
+    readme = fake_venv.home / "README.md"
+    readme.write_text("## Install\n\n### Android\n")
+    seen = fake_venv.home / "seen"
+    _stub(
+        fake_venv.path / "bin" / "python",
+        "venv-python",
+        f'cp "$KALINKA_APP_README" {seen}.md\necho "$KALINKA_APP_README" > {seen}',
+    )
+
+    calls = fake_venv.make("test-app-platforms", f"APP_README_URL=file://{readme}")
+
+    assert calls == [
+        Call("venv-python", SERVER, "-m pytest tests/test_app_platforms.py -v")
+    ]
+    assert Path(f"{seen}.md").read_text() == readme.read_text()
+    assert not Path(seen.read_text().strip()).exists()
+
+
+def test_make_test_app_platforms_fails_when_the_readme_cannot_be_fetched(fake_venv):
+    missing = fake_venv.home / "missing.md"
+
+    result, calls = fake_venv.run(
+        "test-app-platforms", f"APP_README_URL=file://{missing}"
+    )
+
+    assert result.returncode != 0
+    assert calls == []
+
+
 @pytest.mark.parametrize("target", ["test", "test-playqueue", "lint"])
 def test_a_missing_venv_says_how_to_get_one(fake_venv, target):
     missing = fake_venv._replace(path=fake_venv.home / "no-venv")
