@@ -4,7 +4,7 @@ Kalinka has three parts. They can all run on one machine or be spread across sev
 
 - **The server** keeps your music library and the play queue. You need one, running all the time.
 - **An output** (the *renderer*) plays the sound. It runs on the machine your DAC, amplifier or speakers are plugged into. The server's machine gets one, and you can add more.
-- **A remote** is what you control it from: the Kalinka app (Android, Windows, Linux) or any web browser.
+- **A remote** is what you control it from: the Kalinka app (Android, Windows, macOS, Linux) or any web browser.
 
 The steps:
 
@@ -278,7 +278,7 @@ Both ways need Wi-Fi in the streamer, and Bluetooth needs Bluetooth in it too. E
 
 ## Open Kalinka
 
-**With the Kalinka app.** Install it on a phone or computer on the same network; the [app's page](https://github.com/Kalinka-Player/KalinkaAI#-install) says which file to download for Android, Windows or Linux. The app finds the server by itself. A new server is called **My Kalinka Service**.
+**With the Kalinka app.** Install it on a phone or computer on the same network; the [app's page](https://github.com/Kalinka-Player/KalinkaAI#-install) says which file to download for Android, Windows, macOS or Linux. The app finds the server by itself. A new server is called **My Kalinka Service**.
 
 **With a web browser.** Open `http://kalinka.local:8000` for a streamer started from an image, or the host name you gave Raspberry Pi Imager in place of `kalinka`, as in `http://livingroom.local:8000`. A second one called `kalinka` on the same network becomes `kalinka-2.local`. Otherwise open `http://<address>:8000`, for example `http://192.168.1.50:8000`. Type the `http://` and the `:8000`. To find the address:
 
