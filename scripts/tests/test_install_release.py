@@ -49,6 +49,7 @@ class ReleaseInstallerTests(unittest.TestCase):
             DPKG_LOCKED="0",
             REPAIR_REMOVES="",
             REPAIR_FAILS="0",
+            APT_REMOVES="",
         )
         self.installed = {}
         self.refused = {BLUETOOTH: UBUNTU_2404_REFUSAL}
@@ -106,6 +107,11 @@ assert all(p.is_file() for p in packages), packages
 names = [p.name.split("_")[0] for p in packages]
 refused = json.loads((root / "refused.json").read_text())
 broken = [name for name in names if name in refused]
+states = json.loads((root / "status.json").read_text())
+# What apt removes when the bundle comes without it.
+removes = [
+    p for p in os.environ["APT_REMOVES"].split() if p in states and p not in names
+]
 if "-s" in args:
     if not packages:
         sys.exit(1)  # Optional OS packages are outside this fixture.
@@ -113,6 +119,8 @@ if "-s" in args:
     with (root / "simulations.jsonl").open("a") as log:
         log.write(json.dumps(names) + "\\n")
     if not broken:
+        for package in removes:
+            print(f"Remv {package} [{states[package].split()[1]}]")
         sys.exit(0)
     # apt words its report in the system's language, here German, unless asked in C.
     say = print if os.environ.get("LC_ALL") == "C" else (
@@ -135,7 +143,9 @@ if packages and (broken or os.environ["FAIL_BUNDLE"] == "1"):
 if "-f" in args and os.environ["REPAIR_FAILS"] == "1":
     sys.exit(100)
 status = root / "status.json"
-states = json.loads(status.read_text())
+if packages:
+    for package in removes:
+        del states[package]
 for package, version, _ in (p.name.split("_") for p in packages):
     states[package] = f"installed {version}"
 if "-f" in args:
@@ -331,6 +341,21 @@ else:
         self.assertIn(
             "   kalinka-plugin-bluetooth 5.16.0", self.installed_report(result)
         )
+
+    def test_a_left_out_plugin_the_rest_of_the_bundle_removes_is_said_to_go(self):
+        """An installed plugin the new SDK no longer satisfies does not stay."""
+        self.installed = {BLUETOOTH: "installed 5.16.0"}
+        self.env["APT_REMOVES"] = BLUETOOTH
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_packages(self.base_names + [self.web], left_out=[self.bluetooth])
+        self.assert_one_apt_install(result)
+        self.assertIn(
+            "   Its installed 5.16.0 is removed: apt cannot keep it beside the rest "
+            "of the bundle.\n",
+            result.stderr,
+        )
+        self.assertNotIn("stays, not upgraded", result.stderr)
 
     def test_ubuntu_2404_leaves_bluetooth_out_by_the_same_rule(self):
         result = self.run_installer()
