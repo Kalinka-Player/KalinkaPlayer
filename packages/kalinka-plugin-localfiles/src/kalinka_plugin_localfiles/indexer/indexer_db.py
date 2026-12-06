@@ -67,12 +67,51 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
             cursor = await conn.cursor()
             await cursor.execute(
                 """
-                SELECT * FROM tracks WHERE file_path = ?
+                SELECT * FROM tracks WHERE file_path = ? LIMIT 1
             """,
                 (file_path,),
             )
             row = await cursor.fetchone()
             return dict(row) if row else None
+
+    async def file_id_at_path(self, path: str) -> Optional[str]:
+        async with self._open() as conn:
+            async with conn.execute(
+                "SELECT file_id FROM library_file WHERE current_path = ?", (path,)
+            ) as cursor:
+                row = await cursor.fetchone()
+                return row[0] if row else None
+
+    async def track_ids_at_path(self, path: str) -> set[str]:
+        async with self._open() as conn:
+            async with conn.execute("SELECT id FROM tracks WHERE file_path = ?", (path,)) as cursor:
+                return {row[0] for row in await cursor.fetchall()}
+
+    async def cue_tracks_at_path(self, path: str) -> dict[str, dict]:
+        async with self._open() as conn:
+            conn.row_factory = aiosqlite.Row
+            async with conn.execute(
+                "SELECT id, cue_segment, title, artist_id, album_id FROM tracks WHERE file_path = ?", (path,)
+            ) as cursor:
+                return {r["id"]: dict(r) for r in await cursor.fetchall()}
+
+    async def invalidate_cue_embeddings(self, track_id: str, *, audio: bool, text: bool) -> None:
+        async with self._open() as conn:
+            if audio:
+                await conn.execute("DELETE FROM embedding_snapshot WHERE track_id = ?", (track_id,))
+                await conn.execute(
+                    "UPDATE tracks SET embedding_clap_audio = NULL, embedded_at = NULL, "
+                    "embedding_version = 0, mood_valence = NULL, mood_arousal = NULL WHERE id = ?",
+                    (track_id,),
+                )
+            if text:
+                await conn.execute("UPDATE tracks SET embedding_clap_text = NULL WHERE id = ?", (track_id,))
+            await conn.execute(
+                "DELETE FROM embedding_jobs WHERE entity_type = 'track' AND entity_id = ? "
+                "AND ((? AND stage = 'clap_audio') OR (? AND stage = 'clap_text'))",
+                (track_id, audio, text),
+            )
+            await conn.commit()
 
     async def get_indexed_keys(self) -> IndexedKeys:
         async with self._open() as conn:
@@ -293,7 +332,8 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
         """
         async with self._open() as conn:
             await conn.execute(
-                "UPDATE tracks SET file_path = ? WHERE id = ?",
+                "UPDATE tracks SET file_path = ? WHERE file_path = "
+                "(SELECT current_path FROM library_file WHERE file_id = ?)",
                 (new_path, track_id),
             )
             await conn.execute(
@@ -305,9 +345,7 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
     async def upsert_track_evidence(
         self, track_id: str, evidence: Dict[str, Any]
     ) -> None:
-        """Upsert the current-snapshot evidence row. cue_sheet/cue_tracks/
-        import_batch are COALESCE-kept when a refresh omits them, so a
-        transient miss doesn't erase already-captured evidence. The art
+        """Upsert the current-snapshot evidence row. The art
         columns are written as read: a read failure raises before this, so a
         missing picture is a removed one. A picture's dHash is kept while
         its digest is unchanged; a new one waits for
@@ -343,10 +381,8 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
                         THEN track_evidence.art_phash END,
                     art_digest   = excluded.art_digest,
                     art_type     = excluded.art_type,
-                    cue_sheet    = COALESCE(excluded.cue_sheet,
-                                            track_evidence.cue_sheet),
-                    cue_tracks   = COALESCE(excluded.cue_tracks,
-                                            track_evidence.cue_tracks),
+                    cue_sheet    = excluded.cue_sheet,
+                    cue_tracks   = excluded.cue_tracks,
                     import_batch = COALESCE(excluded.import_batch,
                                             track_evidence.import_batch),
                     updated_at   = excluded.updated_at

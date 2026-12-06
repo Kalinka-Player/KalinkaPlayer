@@ -520,7 +520,7 @@ async def test_aac_audio_analysis_is_terminal_and_never_opens_the_file(path, rea
     worker.storage = Mock()
     worker.db = SimpleNamespace(
         claim_batch=AsyncMock(return_value=[{"entity_id": "t", "id": 1}]),
-        get_file_path_for_track=AsyncMock(return_value=path),
+        get_audio_source=AsyncMock(return_value=(path, None)),
         fail_job=AsyncMock(),
     )
 

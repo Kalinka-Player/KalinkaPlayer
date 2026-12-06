@@ -49,7 +49,8 @@ EMBEDDING_SNAPSHOT_DDL = """
         embedded_at          TIMESTAMP,
         file_size            BIGINT,
         modified_time        INTEGER,
-        removed_at           INTEGER NOT NULL
+        removed_at           INTEGER NOT NULL,
+        cue_segment          TEXT
     )
 """
 
@@ -59,9 +60,9 @@ _SNAPSHOT_COLUMNS = (
 )
 
 STASH_AUDIO_EMBEDDINGS = f"""
-    INSERT OR REPLACE INTO embedding_snapshot ({_SNAPSHOT_COLUMNS}, removed_at)
+    INSERT OR REPLACE INTO embedding_snapshot ({_SNAPSHOT_COLUMNS}, removed_at, cue_segment)
     SELECT id, embedding_clap_audio, embedding_version, embedded_at,
-           file_size, modified_time, CAST(strftime('%s', 'now') AS INTEGER)
+           file_size, modified_time, CAST(strftime('%s', 'now') AS INTEGER), cue_segment
     FROM tracks
     WHERE embedding_clap_audio IS NOT NULL
 """
@@ -185,7 +186,8 @@ async def init_db(db_path: str) -> None:
         )
 
         # Stable per-file identity. current_path is a mutable attribute, so a
-        # rename keeps the id. file_id == tracks.id; first_indexed is never
+        # rename keeps the id. Cue tracks share their image's file_id through
+        # tracks.cue_file_id. For whole files it is tracks.id. first_indexed is never
         # rewritten. device/inode corroborate move detection later.
         await cursor.execute(
             """
@@ -629,6 +631,21 @@ async def init_db(db_path: str) -> None:
         # ---------------------------------------------------------------
         await cursor.execute("PRAGMA table_info(tracks)")
         track_cols = {row[1] for row in await cursor.fetchall()}
+        for col in ("cue_segment", "cue_signature", "cue_file_id"):
+            if col not in track_cols:
+                await cursor.execute(f"ALTER TABLE tracks ADD COLUMN {col} TEXT")
+        if {"cue_segment", "track_number", "mbid", "match_score", "match_similarity", "enriched"} <= track_cols:
+            # Earlier enrichment could replace a cue position and attach that slot's recording.
+            await cursor.execute(
+                """
+                UPDATE tracks
+                SET track_number = json_extract(cue_segment, '$.number'),
+                    mbid = NULL, match_score = NULL, match_similarity = NULL, enriched = 0
+                WHERE cue_segment IS NOT NULL AND json_valid(cue_segment)
+                  AND json_type(cue_segment, '$.number') = 'integer'
+                  AND track_number IS NOT json_extract(cue_segment, '$.number')
+                """
+            )
         album_gain_columns = ("replaygain_album_gain", "replaygain_album_peak")
         for col in album_gain_columns:
             if col not in track_cols:
@@ -765,7 +782,7 @@ async def init_db(db_path: str) -> None:
             INSERT OR IGNORE INTO library_file
                 (file_id, current_path, size_bytes, modified_at, first_indexed)
             SELECT id, file_path, {size_expr}, {mtime_expr}, {first_expr}
-            FROM tracks
+            FROM tracks WHERE cue_segment IS NULL
             """,
             (current_time,),
         )
@@ -816,6 +833,8 @@ def ensure_embedding_snapshot(conn: sqlite3.Connection) -> None:
     if current and "removed_at" not in current:
         conn.execute("ALTER TABLE embedding_snapshot RENAME TO embedding_snapshot_legacy")
     conn.execute(EMBEDDING_SNAPSHOT_DDL)
+    if "cue_segment" not in _columns(conn, "embedding_snapshot"):
+        conn.execute("ALTER TABLE embedding_snapshot ADD COLUMN cue_segment TEXT")
     legacy = _columns(conn, "embedding_snapshot_legacy")
     if not legacy:
         return

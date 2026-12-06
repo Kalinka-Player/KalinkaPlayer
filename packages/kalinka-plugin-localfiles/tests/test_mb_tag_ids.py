@@ -350,3 +350,24 @@ class TestWhatTheTagsAgreeOn:
         _tracks(db, (None, None))
         (track,) = await AsyncEnricherDb(db).get_non_enriched_tracks()
         assert track["tag_recording_id"] == "rec-0"
+
+
+@pytest.mark.asyncio
+async def test_cue_recording_uses_its_own_release_slot_even_if_another_part_scores_higher():
+    plugin = make_mb_plugin()
+    plugin.db_manager.get_album_by_id = async_returning({"title": "Equinoxe", "mbid": RELEASE_ID})
+    plugin.db_manager.get_accepted_release_candidate = async_returning({
+        "coverage": 1.0, "track_map": {"part4": [1, 7, "rec7"]},
+    })
+    def slot(number, title, length):
+        return {"position": str(number), "length": str(length),
+                "recording": {"id": f"rec{number}", "title": title}}
+    plugin._release_cache[RELEASE_ID] = {"medium-list": [{"position": "1", "track-list": [
+        slot(4, "Équinoxe, Part 4", 305000),
+        slot(7, "Equinoxe, Pt. 7", 420000),
+    ]}]}
+    track = {"id": "part4", "album_id": "album", "artist_name": "Jean Michel Jarre",
+             "title": "Equinoxe, Pt. 4", "duration": 420, "track_number": 4,
+             "disc_number": 1, "cue_segment": '{"number":4}'}
+    assert (await plugin.enrich_track(track))["mbid"] == "rec4"
+    assert await plugin.enrich_track(dict(track, disc_number=2)) is None

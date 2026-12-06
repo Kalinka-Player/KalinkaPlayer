@@ -332,7 +332,10 @@ def plan_folder(
             )
             continue
 
-        if not container and is_va_folder(len(real_artists), len(ids)):
+        # A cue sheet identifies a release even when each track credits a
+        # different performer and the containing folder is a generic name.
+        cue_release = all(cue_titles) and len(set(cue_titles)) == 1
+        if not container and not cue_release and is_va_folder(len(real_artists), len(ids)):
             comp = compilation_title(folder)
             if comp is None:
                 # A generic dump — leave tracks loose (unknown_album), no album.

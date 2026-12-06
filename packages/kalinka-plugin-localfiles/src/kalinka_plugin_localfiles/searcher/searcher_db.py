@@ -266,7 +266,7 @@ class AsyncSearcherDb(LibraryDb):
         try:
             async with self._open() as conn:
                 cursor = await conn.execute(
-                    "SELECT t.album_id FROM tracks t JOIN library_file lf ON lf.file_id = t.id"
+                    "SELECT t.album_id FROM tracks t JOIN library_file lf ON lf.file_id = COALESCE(t.cue_file_id, t.id)"
                     " WHERE t.album_id != 'unknown_album'"
                     " GROUP BY t.album_id ORDER BY MAX(lf.first_indexed) DESC LIMIT ?",
                     (limit,),

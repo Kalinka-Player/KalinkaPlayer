@@ -39,7 +39,7 @@ async def _seed(
     removed_at = int(time.time()) if removed_at is None else removed_at
     async with aiosqlite.connect(db_path) as conn:
         await conn.executemany(
-            "INSERT INTO embedding_snapshot VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO embedding_snapshot VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
             [tuple(row) + tuple(identity) + (removed_at,) for row in snapshot_rows],
         )
         await conn.commit()
@@ -156,7 +156,7 @@ async def test_a_file_that_stays_away_is_forgotten_after_the_keep_period(tmp_pat
     async with aiosqlite.connect(db_path) as conn:
         await conn.execute(
             "INSERT INTO embedding_snapshot VALUES "
-            "('recent', X'0304', ?, NULL, ?, ?, ?)",
+            "('recent', X'0304', ?, NULL, ?, ?, ?, NULL)",
             (CURRENT, SIZE, MTIME, int(time.time())),
         )
         await conn.commit()

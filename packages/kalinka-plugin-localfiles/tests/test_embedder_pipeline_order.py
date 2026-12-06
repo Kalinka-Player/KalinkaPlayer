@@ -97,11 +97,12 @@ async def test_audio_completion_pools_aggregates_only_for_settled_tracks():
             batch, self._batch = self._batch, []
             return batch
 
-        async def get_file_path_for_track(self, track_id):
-            return f"/m/{track_id}.flac"
+        async def get_audio_source(self, track_id):
+            return f"/m/{track_id}.flac", None
 
         async def complete_clap_job(self, job_id, track_id, blob, version):
             self.completed.append(track_id)
+            return True
 
         async def fail_job(self, job_id, reason, max_attempts):
             raise AssertionError(f"unexpected failure: {reason}")
@@ -119,7 +120,7 @@ async def test_audio_completion_pools_aggregates_only_for_settled_tracks():
     worker.config = LocalFilesConfig(db_path="unused")
     worker._unreachable = {}
     worker._audio_available = True
-    worker._compute_clap_audio = lambda path: b"\x01"
+    worker._compute_clap_audio = lambda path, segment: b"\x01"
     worker._update_aggregate_embeddings = record
 
     assert await worker._process_clap_batch() is True

@@ -1,17 +1,19 @@
 """Minimal CUE-sheet parser for single-file CD rips.
 
 Reads the disc header (PERFORMER/TITLE/REM GENRE/REM DATE) and per-track
-TITLE/PERFORMER/INDEX. Playback splitting is out of scope; metadata only.
+TITLE/PERFORMER/INDEX and the type of each referenced file and track.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-from ..storage import FileStorage
+from ..cue_audio import CueSegment, image_geometry
+from ..storage import DirEntry, FileStorage
 
 # cp1251 before latin-1 keeps Cyrillic titles readable; see _decode.
 _ENCODINGS = ("utf-8-sig", "utf-16", "cp1251", "latin-1")
@@ -25,13 +27,63 @@ class CueTrack:
     number: Optional[int]
     title: Optional[str]
     performer: Optional[str]
-    start_seconds: Optional[float]
+    mode: str
+    index01: Optional[int] = None
+    index00: Optional[int] = None
+
+    @property
+    def start_seconds(self) -> Optional[float]:
+        return self.index01 / 75 if self.index01 is not None else None
 
 
 @dataclass
 class CueFile:
     name: str
     tracks: List[CueTrack] = field(default_factory=list)
+    kind: str = ""
+
+    def matches(self, basename: str) -> bool:
+        return os.path.basename(self.name.replace("\\", "/")).casefold() == basename.casefold()
+
+    def segments(self, storage: FileStorage, path: str) -> list[tuple[CueTrack, CueSegment]]:
+        """Windows in this FILE's own timebase. A data track and its pregap
+        are excluded. Mixed-mode BIN offsets are meaningful only when every
+        sector in the image has the same physical size."""
+        raw = path.lower().endswith(".bin")
+        if raw and (self.kind != "BINARY" or not self.matches(os.path.basename(path))):
+            return []
+        if not any(t.mode == "AUDIO" for t in self.tracks):
+            return []
+        if not raw and len(self.tracks) == 1 and self.tracks[0].index01 == 0:
+            return []  # An ordinary one-file-per-track rip.
+        frames, rate, channels, dtype = image_geometry(storage, path)
+        numbers = [t.number for t in self.tracks]
+        if None in numbers or len(set(numbers)) != len(numbers):
+            raise ValueError("Missing or duplicate track number")
+        starts = []
+        for track in self.tracks:
+            sector = track.index01
+            if track.mode != "AUDIO":
+                if not raw or track.mode not in {"MODE1/2352", "MODE2/2352"}:
+                    raise ValueError(f"Unsupported track mode {track.mode}")
+                if track.index00 is not None:
+                    if sector is None or sector < track.index00 or sector * rate >= frames * 75:
+                        raise ValueError("Invalid data track index")
+                    sector = track.index00
+            if sector is None:
+                raise ValueError("Missing track index")
+            starts.append((sector * rate + 37) // 75)
+        windows = []
+        for track, start, end in zip(self.tracks, starts, starts[1:] + [frames]):
+            if start >= end:
+                raise ValueError("Track indexes outside playable audio")
+            if track.mode == "AUDIO":
+                segment = CueSegment(start, end, rate, channels, dtype, track.number)
+                max_overhead = 60 if dtype == "int32" else 36
+                if segment.data_size > 0xffffffff - max_overhead:
+                    raise ValueError("Track too large for a RIFF WAV stream")
+                windows.append((track, segment))
+        return windows
 
 
 @dataclass
@@ -40,17 +92,23 @@ class CueSheet:
     title: Optional[str] = None
     genre: Optional[str] = None
     date: Optional[str] = None
+    disc_number: Optional[int] = None
+    digest: str = ""
     files: List[CueFile] = field(default_factory=list)
 
+    def signature(self, path: str) -> str:
+        return path + "|" + self.digest
+
+    def file_for(self, basename: str) -> Optional[CueFile]:
+        for file in self.files:
+            if file.matches(basename):
+                return file
+        # A same-stem cue often names the image before it was transcoded.
+        return self.files[0] if len(self.files) == 1 else None
+
     def tracks_for(self, audio_basename: str) -> List[CueTrack]:
-        """Tracks whose FILE is the given audio file (basename compare)."""
-        for f in self.files:
-            if os.path.basename(f.name).lower() == audio_basename.lower():
-                return f.tracks
-        # Single-FILE cue: the lone file is implicitly this one.
-        if len(self.files) == 1:
-            return self.files[0].tracks
-        return []
+        file = self.file_for(audio_basename)
+        return file.tracks if file else []
 
 
 def _decode(raw: bytes) -> str:
@@ -80,14 +138,15 @@ def _quoted(line: str, keyword: str) -> Optional[str]:
 
 
 def parse_cue(storage: FileStorage, path: str) -> Optional[CueSheet]:
-    """Parse a .cue file. Returns None if it can't be read or has no tracks."""
+    """Parse a cue. A missing or empty sheet has no tracks. Storage errors propagate."""
     try:
         with storage.open(path) as fh:
-            text = _decode(fh.read())
-    except OSError:
+            raw = fh.read()
+            text = _decode(raw)
+    except FileNotFoundError:
         return None
 
-    sheet = CueSheet()
+    sheet = CueSheet(digest=hashlib.sha256(raw).hexdigest())
     current: Optional[CueFile] = None
     track: Optional[CueTrack] = None
 
@@ -96,26 +155,31 @@ def parse_cue(storage: FileStorage, path: str) -> Optional[CueSheet]:
         if not s:
             continue
         upper = s.upper()
+        keyword = upper.split(maxsplit=1)[0]
 
-        if upper.startswith("REM GENRE"):
+        if upper.startswith("REM DISCNUMBER"):
+            number = _quoted(s[3:].strip(), "DISCNUMBER")
+            if number and number.isdigit():
+                sheet.disc_number = int(number)
+        elif upper.startswith("REM GENRE"):
             sheet.genre = _quoted(s[3:].strip(), "GENRE")
         elif upper.startswith("REM DATE"):
             sheet.date = _quoted(s[3:].strip(), "DATE")
         elif upper.startswith("REM "):
             continue
-        elif upper.startswith("FILE "):
+        elif keyword == "FILE":
             name = _quoted(s, "FILE")
             # Strip the trailing type token (WAVE / MP3 / ...) if it leaked in.
             if name and not _QUOTED_RE.search(s):
-                name = name.rsplit(" ", 1)[0]
-            current = CueFile(name=name or "")
+                name = name.rsplit(maxsplit=1)[0]
+            current = CueFile(name=name or "", kind=s.split()[-1].upper())
             sheet.files.append(current)
             track = None
-        elif upper.startswith("TRACK "):
+        elif keyword == "TRACK":
             parts = s.split()
             num = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
             track = CueTrack(number=num, title=None, performer=None,
-                             start_seconds=None)
+                             mode=parts[-1].upper())
             if current is None:
                 current = CueFile(name="")
                 sheet.files.append(current)
@@ -133,11 +197,16 @@ def parse_cue(storage: FileStorage, path: str) -> Optional[CueSheet]:
             else:
                 sheet.performer = value
         elif upper.startswith("INDEX"):
-            m = _INDEX_RE.match(s)
-            # INDEX 01 is the track start; INDEX 00 is pre-gap, ignore it.
-            if m and track is not None and int(m.group(1)) == 1:
+            m = _INDEX_RE.fullmatch(upper)
+            if m and track is not None:
                 mm, ss, ff = int(m.group(2)), int(m.group(3)), int(m.group(4))
-                track.start_seconds = mm * 60 + ss + ff / 75.0
+                if ss >= 60 or ff >= 75:
+                    continue
+                sector = (mm * 60 + ss) * 75 + ff
+                if int(m.group(1)) == 1:
+                    track.index01 = sector
+                elif int(m.group(1)) == 0:
+                    track.index00 = sector
 
     if not any(f.tracks for f in sheet.files):
         return None
@@ -153,9 +222,21 @@ class CueSheets:
         made for one scan; one thread uses it at a time.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, roots=None) -> None:
+        self._roots = roots
         self._listed: Dict[str, List] = {}
         self._parsed: Dict[str, Optional[CueSheet]] = {}
+
+    def has_no_candidates(self, path: str) -> bool:
+        return self._listed.get(os.path.dirname(path)) == []
+
+    def listed(self, directory: str, entries: List[DirEntry]) -> None:
+        self._listed[directory] = [e for e in entries if e.name.lower().endswith(".cue")]
+
+    def signature(self, storage: FileStorage, path: str) -> Optional[str]:
+        cue = self.find_for(storage, path)
+        sheet = self.parse(storage, cue) if cue else None
+        return sheet.signature(cue) if sheet else None
 
     def find_for(self, storage: FileStorage, audio_path: str) -> Optional[str]:
         """Locate a sibling .cue describing this audio file.
@@ -173,7 +254,7 @@ class CueSheets:
         if candidates is None:
             try:
                 entries = storage.listdir(directory)
-            except OSError:
+            except FileNotFoundError:
                 return None
             candidates = [e for e in entries if e.name.lower().endswith(".cue")]
             self._listed[directory] = candidates
@@ -188,14 +269,15 @@ class CueSheets:
         for entry in sorted(candidates, key=lambda e: e.name):
             sheet = self.parse(storage, entry.path)
             if sheet and any(
-                os.path.basename(f.name).lower() == base.lower() for f in sheet.files
+                f.matches(base) for f in sheet.files
             ):
                 return entry.path
         return None
 
     def parse(self, storage: FileStorage, cue_path: str) -> Optional[CueSheet]:
         if cue_path not in self._parsed:
-            self._parsed[cue_path] = parse_cue(storage, cue_path)
+            allowed = self._roots is None or storage.contains(cue_path, self._roots)
+            self._parsed[cue_path] = parse_cue(storage, cue_path) if allowed else None
         return self._parsed[cue_path]
 
 

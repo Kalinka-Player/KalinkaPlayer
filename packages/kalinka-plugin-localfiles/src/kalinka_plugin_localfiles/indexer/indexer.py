@@ -53,6 +53,7 @@ from kalinka_plugin_sdk.media.mp4 import Mp4Audio
 from kalinka_plugin_sdk.media.musepack import ape_comments
 from kalinka_plugin_sdk.media.tags import TAG_READERS, EmbeddedCover, TagReader
 from kalinka_plugin_sdk.media.unplayable import READERS_VERSION, UnplayableFile
+from ..cue_audio import CueSegment
 from ..config_model import LocalFilesConfig
 from ..db_connection import in_one_transaction, shared_connection
 from ..scan_control import IndexerBusy, ScanControl
@@ -105,7 +106,7 @@ from .artwork_resolver import ArtworkResolver, Listings
 from .indexer_db import AsyncIndexerDb, IndexedKeys
 from .source_retries import SourceRetries
 from .startup_walk import StartupWalk
-from .tag_ids import TAG_IDS_VERSION, tag_ids_from_raw
+from .tag_ids import TAG_IDS_VERSION, disc_tags, tag_ids_from_raw
 from .write_pacer import WritePacer
 
 
@@ -393,12 +394,26 @@ def _read_ahead(paths: List[str]) -> List:
     return results
 
 
-def _indexed_as(track: Optional[Dict[str, Any]], size: int, mtime: int) -> bool:
+FileChanges = Dict[str, str | Set[str] | None]
+
+
+def _collect_changes(items: Dict[str, Set[str]], changes: FileChanges) -> None:
+    for key, ids in changes.items():
+        if isinstance(ids, set):
+            items[key].update(ids)
+        elif ids:
+            items[key].add(ids)
+
+
+def _indexed_as(
+    track: Optional[Dict[str, Any]], size: int, mtime: int, cue_signature: Optional[str],
+) -> bool:
     """Whether the library's row for a file records this size and mtime."""
     return (
         track is not None
         and track["file_size"] == size
         and track["modified_time"] == mtime
+        and track.get("cue_signature") == cue_signature
     )
 
 
@@ -720,7 +735,7 @@ class FileIndexer:
         self._vanished.clear()
         for folder in available_folders:
             logger.debug(f"Scanning folder: {folder}")
-            await self._index_files(files_by_folder[folder], changed_items)
+            await self._index_files(files_by_folder[folder], changed_items, listings)
         if _startup_walk is not None:
             _startup_walk.indexed(available_folders)
 
@@ -831,6 +846,28 @@ class FileIndexer:
                 art_dirs.add(os.path.dirname(file_path))
                 continue
 
+            if file_path.lower().endswith(".cue") and change_type not in (
+                ChangeKind.DIR_ADDED, ChangeKind.DIR_REMOVED
+            ):
+                directory = os.path.dirname(file_path)
+                if self.storage.within_roots(directory, self.music_folders):
+                    storage = self.storage.for_path(directory)
+                    try:
+                        entries = await asyncio.to_thread(storage.listdir, directory)
+                    except FileNotFoundError:
+                        continue  # The containing folder was removed in the same batch.
+                    except OSError:
+                        status = await self._root_status_of(directory)
+                        if status is not None and not status.available:
+                            self._suspend_source(status)
+                        logger.warning("Could not list %s after a cue change", directory)
+                        continue
+                    await self._index_files(
+                        [e for e in entries if not e.is_dir and self._is_supported_audio_file(e.name)],
+                        changed_items, {directory: entries},
+                    )
+                continue
+
             if change_type == "dir_added":
                 if any(is_within(file_path, directory) for directory in processed_dirs):
                     continue
@@ -881,9 +918,7 @@ class FileIndexer:
                     )
                     processed_files.add(file_path)
                     if result_changes:
-                        for key, value in result_changes.items():
-                            if value:
-                                changed_items[key].add(value)
+                        _collect_changes(changed_items, result_changes)
                 except OSError as e:
                     status = await self._root_status_of(file_path)
                     if status is not None and not status.available:
@@ -1040,7 +1075,8 @@ class FileIndexer:
         )
 
     async def _index_files(
-        self, files: List[DirEntry], changed_items: Dict[str, Set[str]]
+        self, files: List[DirEntry], changed_items: Dict[str, Set[str]],
+        listings: Optional[Dict[str, List[DirEntry]]] = None,
     ):
         """Index files a walk has already listed, reporting progress as they
         go.
@@ -1056,7 +1092,11 @@ class FileIndexer:
         for the next scan too, rather than each paying for a connection that
         will not come.
         """
-        self._cue_sheets = CueSheets()
+        self._cue_sheets = CueSheets(self.music_folders)
+        if listings:
+            for directory in {os.path.dirname(entry.path) for entry in files}:
+                if directory in listings:
+                    self._cue_sheets.listed(directory, listings[directory])
         try:
             await self._index_listed(files, changed_items)
         finally:
@@ -1199,9 +1239,7 @@ class FileIndexer:
         for changes in outcomes:
             if changes:
                 self._scan_changed += 1
-                for key, value in changes.items():
-                    if value:
-                        changed_items[key].add(value)
+                _collect_changes(changed_items, changes)
 
     async def _wrote_together(self, together: _WrittenTogether) -> None:
         """Finish what the files written together left until all were."""
@@ -1313,7 +1351,7 @@ class FileIndexer:
 
     def _is_supported_audio_file(self, filename: str) -> bool:
         """Check if the file is a supported audio format."""
-        return is_supported_audio_file(filename)
+        return filename.lower().endswith(".bin") or is_supported_audio_file(filename)
 
     async def _path_gone(self, path: str) -> bool:
         """Whether one path is certainly gone, asked off the event loop."""
@@ -1344,25 +1382,18 @@ class FileIndexer:
             missing |= await asyncio.to_thread(absent, storage, batch)
         return missing
 
-    async def _listed_as_indexed(
-        self, file_path: str, listed: Optional[DirEntry]
-    ) -> bool:
-        """Whether a listing already shows the size and mtime the library
-        holds for ``file_path``. False when it left either unreported."""
-        if listed is None or listed.size is None or listed.mtime is None:
-            return False
-        return _indexed_as(
-            await self.db_manager.get_track_by_path(file_path),
-            listed.size,
-            listed.mtime,
-        )
+    async def _cue_signature(self, storage, path):
+        sheets = self._cue_sheets or CueSheets(self.music_folders)
+        if sheets.has_no_candidates(path):
+            return None
+        return await asyncio.to_thread(sheets.signature, storage, path)
 
     async def process_file(
         self,
         file_path: str,
         force: bool = False,
         listed: Optional[DirEntry] = None,
-    ) -> Optional[Dict[str, Optional[str]]]:
+    ) -> Optional[FileChanges]:
         """Process a music file and update the database. Returns changed items IDs.
 
         Everything the file's rows need is read first (:meth:`_read_file`).
@@ -1385,7 +1416,7 @@ class FileIndexer:
         listed: Optional[DirEntry] = None,
         indexed: Optional[IndexedKeys] = None,
         ahead: Optional[ReadAhead] = None,
-    ) -> Optional[Callable[..., Awaitable[Dict[str, Optional[str]]]]]:
+    ) -> Optional[Callable[..., Awaitable[FileChanges]]]:
         """Read everything a music file's rows need, and give back what
         writes them, inside a transaction the caller begins; None when there
         is nothing to write. Its picture is named, not decoded.
@@ -1415,12 +1446,19 @@ class FileIndexer:
         # event. Only the retry scheduler claims and removes that deadline.
         if file_path in self._deferred_files:
             return None
-        known_path = indexed is None or file_path in indexed.track_paths
-        if not force and known_path and await self._listed_as_indexed(file_path, listed):
-            logger.debug(f"File unchanged, skipping: {file_path}")
-            return None
-
         storage = self.storage.for_path(file_path)
+        known_path = indexed is None or file_path in indexed.track_paths
+        existing_track = (
+            await self.db_manager.get_track_by_path(file_path) if known_path else None
+        )
+        signature_checked = False
+        cue_signature = None
+        if not force and existing_track and listed and listed.size is not None and listed.mtime is not None:
+            cue_signature = await self._cue_signature(storage, file_path)
+            signature_checked = True
+            if _indexed_as(existing_track, listed.size, listed.mtime, cue_signature):
+                return None
+
         quiescence_seconds = self.config.quiescence_seconds
         # One trip off the loop measures and reads a file the library cannot have yet.
         unseen = (
@@ -1491,9 +1529,6 @@ class FileIndexer:
         # tracks table stays on second-resolution modified_time.
         mtime_ns = stat.mtime_ns
 
-        existing_track = (
-            await self.db_manager.get_track_by_path(file_path) if known_path else None
-        )
         # Storage that will not identify a file cannot have a move detected
         # on it; such a rename reads as a new file plus a stale row.
         if (
@@ -1524,7 +1559,9 @@ class FileIndexer:
                 existing_track = await self.db_manager.get_track_by_path(
                     file_path
                 )
-        if not force and _indexed_as(existing_track, file_size, modified_time):
+        if existing_track and not force and not signature_checked:
+            cue_signature = await self._cue_signature(storage, file_path)
+        if not force and _indexed_as(existing_track, file_size, modified_time, cue_signature):
             # Unchanged content (incl. a pure rename — the paths were just
             # re-pointed above; regrouping for a folder move happens in the
             # clustering pass at the end of this scan).
@@ -1568,6 +1605,16 @@ class FileIndexer:
                 time.monotonic() + max(1.0, quiescence_seconds)
             )
             return None
+        if file_path.lower().endswith(".bin") and metadata is not None and not metadata.get("segments"):
+            if existing_track:
+                async def remove_unplayable(together=None):
+                    ids = await self.db_manager.track_ids_at_path(file_path)
+                    for tid in ids:
+                        await self.db_manager.delete_track(tid)
+                    await self.db_manager.update_album_stats(existing_track["album_id"])
+                    return {"tracks": ids}
+                return remove_unplayable
+            return None
         if not metadata:
             attempts = await self.db_manager.record_failure(
                 file_path, file_size, mtime_ns, "metadata extraction failed"
@@ -1583,6 +1630,57 @@ class FileIndexer:
         metadata["modified_time"] = modified_time
         metadata["last_updated"] = int(time.time())
 
+        file_id = (
+            (existing_track["cue_file_id"] or existing_track["id"])
+            if existing_track else generate_track_id(file_path)
+        )
+        if existing_track is None and metadata.get("segments"):
+            # A renamed image can reappear after its sheet was temporarily removed.
+            file_id = await self.db_manager.file_id_at_path(file_path) or file_id
+        old_ids = {existing_track["id"]} if existing_track else set()
+        prior_segments = {}
+        image_changed = False
+        if existing_track and existing_track.get("cue_segment"):
+            prior_segments = await self.db_manager.cue_tracks_at_path(file_path)
+            old_ids = set(prior_segments)
+            image_changed = (force or existing_track["file_size"] != file_size
+                             or existing_track["modified_time"] != modified_time)
+        writers = {}
+        for segment, tags in metadata.pop("segments", []) or [(None, {})]:
+            track_id = file_id
+            if segment:
+                track_id = segment.track_id(file_id)
+            writers[track_id] = self._prepare_track(
+                {**metadata, **tags}, file_path, track_id, track_id in old_ids,
+                file_id, segment, prior_segments.get(track_id), image_changed,
+            )
+
+        async def write_file(together=None):
+            alone = together is None
+            together = together or _WrittenTogether()
+            for stale_id in old_ids - writers.keys():
+                await self.db_manager.delete_track(stale_id)
+            if existing_track:
+                together.stale_albums.add(existing_track["album_id"])
+            changes = [await writer(together) for writer in writers.values()]
+            await self.db_manager.upsert_library_file(
+                file_id, file_path, file_size, modified_time, device_id, inode
+            )
+            if indexed is None or file_path in indexed.failed_paths:
+                await self.db_manager.clear_failure(file_path)
+            if alone:
+                await self._wrote_together(together)
+            if len(changes) == 1:
+                return changes[0]
+            return {key: {row[key] for row in changes if row[key]} for key in changes[0]}
+
+        return write_file
+
+    def _prepare_track(
+        self, metadata: Dict, file_path: str, track_id: str, exists: bool,
+        file_id: str, segment: Optional[CueSegment], prior_segment: Optional[dict], image_changed: bool,
+    ):
+        """Prepare one logical track outside the file's write transaction."""
         # A scan parses paths once every file is read; a lone file's is parsed here.
         gaps = _tag_gaps(metadata, file_path)
         said = (
@@ -1606,9 +1704,6 @@ class FileIndexer:
             else self._path_fields(None, file_path)["title"]
         )
 
-        # A rename keeps the original id. A subsequent write notification
-        # must update that row rather than derive a second id from its new path.
-        track_id = existing_track["id"] if existing_track else generate_track_id(file_path)
         track_data: Dict[str, Any] = {
             "id": track_id,
             "title": title,
@@ -1619,8 +1714,11 @@ class FileIndexer:
             "disc_number": disc_number,
             "file_path": file_path,
             "format": metadata.get("format", "unknown"),
-            "file_size": file_size,
-            "modified_time": modified_time,
+            "file_size": metadata["file_size"],
+            "modified_time": metadata["modified_time"],
+            "cue_signature": metadata.get("cue_signature"),
+            "cue_file_id": file_id if segment else None,
+            "cue_segment": segment.encode() if segment else None,
             "replaygain_peak": metadata.get("replaygain_peak"),
             "replaygain_gain": metadata.get("replaygain_gain"),
             "replaygain_album_gain": metadata.get("replaygain_album_gain"),
@@ -1641,14 +1739,15 @@ class FileIndexer:
         }
 
         # Database calls only: every other writer waits for the transaction.
-        async def write_rows(
-            together: Optional[_WrittenTogether] = None,
-        ) -> Dict[str, Optional[str]]:
-            alone = together is None
-            together = together or _WrittenTogether()
+        async def write_rows(together: _WrittenTogether) -> Dict[str, Optional[str]]:
             artist_created = await self._write_artist(artist, metadata, together)
             album_created = await self._write_album(album, metadata, together)
-            if existing_track is None:
+            if prior_segment:
+                audio_changed = image_changed or prior_segment["cue_segment"] != track_data["cue_segment"]
+                text_changed = any(prior_segment[k] != track_data[k] for k in ("title", "artist_id", "album_id"))
+                if audio_changed or text_changed:
+                    await self.db_manager.invalidate_cue_embeddings(track_id, audio=audio_changed, text=text_changed)
+            if not exists:
                 await self.db_manager.insert_track(track_data)
             else:
                 # Surgical update, not INSERT OR REPLACE: track_data carries only
@@ -1663,9 +1762,6 @@ class FileIndexer:
                 "track", track_id, "artist_id",
                 from_tag=bool(metadata.get("artist")), path_source=FILENAME,
             )
-            await self.db_manager.upsert_library_file(
-                track_id, file_path, file_size, modified_time, device_id, inode
-            )
             await self.db_manager.upsert_track_evidence(track_id, evidence)
             if said is not None:
                 await self._write_path_fills(
@@ -1674,12 +1770,6 @@ class FileIndexer:
                     filled,
                 )
             together.stale_albums.add(album.id)
-            # Successfully indexed — drop any stale failure record (e.g. an
-            # earlier partial upload that has since completed).
-            if indexed is None or file_path in indexed.failed_paths:
-                await self.db_manager.clear_failure(file_path)
-            if alone:
-                await self._wrote_together(together)
             created = next(iter(filled.artists), None)
             return {
                 "artists": artist.id if artist_created else created,
@@ -1835,9 +1925,7 @@ class FileIndexer:
                 logger.exception(f"Error re-reading {path}: {e}")
                 continue
             reread += 1
-            for key, value in (result or {}).items():
-                if value:
-                    changed_items[key].add(value)
+            _collect_changes(changed_items, result or {})
         refilled = await self._fill_from_paths(available_folders, stale=True)
         changed_items["tracks"] |= refilled.tracks
         changed_items["artists"] |= refilled.artists
@@ -2084,6 +2172,10 @@ class FileIndexer:
             track until the file itself changes.
         """
         try:
+            if file_path.lower().endswith(".bin"):
+                metadata = {"format": "audio/wav"}
+                self._augment_with_cue(storage, file_path, metadata)
+                return metadata
             mime_type, tag_format = self._tag_format_of(file_path)
             if tag_format is None:
                 logger.warning(
@@ -2120,7 +2212,7 @@ class FileIndexer:
         """Fill blank fields from a sibling .cue (embedded tags still win) and
         stash the tracklist as evidence. Untagged single-file rips carry their
         real metadata in the .cue, not the folder name."""
-        sheets = self._cue_sheets or CueSheets()
+        sheets = self._cue_sheets or CueSheets(self.music_folders)
         cue_path = sheets.find_for(storage, file_path)
         if not cue_path:
             return
@@ -2128,7 +2220,11 @@ class FileIndexer:
         if sheet is None:
             return
 
-        my_tracks = sheet.tracks_for(os.path.basename(file_path))
+        cue_file = sheet.file_for(os.path.basename(file_path))
+        if cue_file is None:
+            return
+        my_tracks = cue_file.tracks
+        metadata["cue_signature"] = sheet.signature(cue_path)
         metadata["cue_sheet"] = cue_path
         # Disc header stored too, so clustering can prefer the cue album title.
         metadata["cue_tracks"] = {
@@ -2145,12 +2241,12 @@ class FileIndexer:
             ],
         }
 
-        # One cue track for this file -> per-track rip (use its title/number);
-        # many tracks in one file -> whole-disc blob (use the disc title).
+        # One-file-per-track rips can take missing tags directly from the sheet.
         one = my_tracks[0] if len(my_tracks) == 1 else None
 
-        if not metadata.get("artist") and sheet.performer:
-            metadata["artist"] = sheet.performer
+        performer = (one.performer if one else None) or sheet.performer
+        if not metadata.get("artist") and performer:
+            metadata["artist"] = performer
         if not metadata.get("album") and sheet.title:
             metadata["album"] = sheet.title
         if not metadata.get("title"):
@@ -2164,6 +2260,38 @@ class FileIndexer:
             metadata["genre"] = sheet.genre
         if not metadata.get("year") and (year := year_from_date(sheet.date)):
             metadata["year"] = year
+
+        if sheet.disc_number and not metadata.get("disc_number"):
+            metadata["disc_number"] = sheet.disc_number
+        try:
+            windows = cue_file.segments(storage, file_path)
+        except (RuntimeError, ValueError) as error:
+            logger.warning("Cannot split cue image %s: %s", file_path, error)
+            return
+        if not windows:
+            return
+        if not metadata.get("album"):
+            metadata["album"] = Path(cue_path).stem
+            metadata["cue_tracks"]["album"] = metadata["album"]
+        if metadata.get("raw_tags"):
+            metadata["raw_tags"] = disc_tags(metadata["raw_tags"])
+        metadata.pop("replaygain_gain", None)
+        metadata.pop("replaygain_peak", None)
+        segments = []
+        for ordinal, (track, segment) in enumerate(windows, 1):
+            number = track.number or ordinal
+            tags = {
+                "title": track.title or f"Track {number:02d}",
+                "artist": track.performer or sheet.performer or metadata.get("artist"),
+                "track_number": number,
+                "duration": (segment.end - segment.start) // segment.rate,
+            }
+            segments.append((segment, tags))
+        if file_path.lower().endswith(".bin"):
+            metadata["stream_info"] = {
+                "codec": "pcm", "sample_rate": 44100, "channels": 2, "bits_per_sample": 16,
+            }
+        metadata["segments"] = segments
 
     def _extract_mp3_metadata(self, mp3: MP3, audio: BinaryIO, metadata: Dict) -> Dict:
         return self._extract_id3_metadata(mp3, metadata, "mp3")
@@ -2725,6 +2853,8 @@ class FileIndexer:
         folder_tracks: Dict[str, List[Dict]] = {}
         artist_folders: Dict[str, Set[str]] = {}
         for t in tracks:
+            if t.get("cue_segment") and t.get("album_id") != "unknown_album":
+                continue  # The cue already identifies this compilation's release.
             folder = album_folder_for_path(t.get("file_path") or "")
             if not folder:
                 continue
@@ -3251,7 +3381,7 @@ def _worth_indexing(kind: ChangeKind, path: str) -> bool:
         ChangeKind.DIR_ADDED, ChangeKind.DIR_REMOVED, ChangeKind.PATH_REMOVED
     ):
         return True
-    if is_supported_audio_file(path):
+    if path.lower().endswith((".bin", ".cue")) or is_supported_audio_file(path):
         return True
     # A NAS's thumbnail cache writes an image for every image it sees.
     directories = path.replace("\\", "/").split("/")[:-1]

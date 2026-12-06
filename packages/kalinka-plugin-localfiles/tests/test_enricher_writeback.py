@@ -188,3 +188,25 @@ async def test_an_album_reopened_meanwhile_is_not_closed_again(tmp_path):
 
     album = await _row(cfg, "albums", "al1")
     assert (album["mbid"], album["enriched"]) == ("release-1", 0)
+
+
+@pytest.mark.asyncio
+async def test_upgrade_and_enrichment_keep_cue_track_order(tmp_path):
+    cfg, db, enricher = await _library(tmp_path)
+    await _execute(cfg, """UPDATE tracks SET cue_segment = '{"number":4}', track_number = 7,
+                          disc_number = 2, mbid = 'wrong-recording', enriched = 1,
+                          embedding_clap_audio = X'42' WHERE id = 't1'""")
+    await init_db(cfg.db_path)
+    repaired = await db.get_track_by_id("t1")
+    assert (repaired["track_number"], repaired["mbid"], repaired["enriched"]) == (4, None, 0)
+
+    class ExternalPosition(_FillsMbid):
+        async def enrich_track(self, track):
+            return {"updates": {"disc_number": 1, "track_number": 7, "mbid": "verified-recording"}}
+
+    enricher.plugins = [ExternalPosition()]
+    await enricher._enrich_track(repaired)
+    await init_db(cfg.db_path)
+    row = await db.get_track_by_id("t1")
+    assert (row["disc_number"], row["track_number"]) == (2, 4)
+    assert (row["mbid"], row["enriched"], row["embedding_clap_audio"]) == ("verified-recording", 1, b"B")
