@@ -1,4 +1,4 @@
-"""Shared test setup: no MusicBrainz pacing, and no real MusicBrainz requests.
+"""Shared test setup: no MusicBrainz pacing, and no network beyond loopback.
 
 The MusicBrainz client paces real request starts a second apart; tests call
 it with stubs, so the pacing would only add dead wall-clock (seconds per
@@ -7,6 +7,9 @@ pacing logic itself is covered explicitly in ``test_mb_pacing.py``.
 """
 
 import contextlib
+import errno
+import ipaddress
+import socket
 import sqlite3
 
 import aiosqlite
@@ -39,6 +42,59 @@ def _no_musicbrainz_requests(monkeypatch):
     yield
     if refused:
         pytest.fail(f"unpatched MusicBrainz requests: {refused}")
+
+
+def _on_this_machine(host) -> bool:
+    if host in (None, "", "localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host.split("%")[0])
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+@pytest.fixture(autouse=True)
+def _no_outside_network(monkeypatch):
+    """Refuses a name lookup or connection beyond loopback as an offline
+    machine would, and fails the test at teardown naming each one: a call to
+    Wikidata, Deezer or any other service a test left unstubbed must not
+    reach it, even where the plugin swallows the refusal."""
+    attempts = []
+    getaddrinfo = socket.getaddrinfo
+    connect = socket.socket.connect
+    connect_ex = socket.socket.connect_ex
+
+    def outside(sock, address):
+        inet = sock.family in (socket.AF_INET, socket.AF_INET6)
+        return inet and not _on_this_machine(address[0])
+
+    def refuse_lookup(host, *args, **kwargs):
+        if isinstance(host, bytes):
+            host = host.decode()
+        if not _on_this_machine(host):
+            attempts.append(f"lookup of {host}")
+            raise socket.gaierror(socket.EAI_NONAME, "no network in tests")
+        return getaddrinfo(host, *args, **kwargs)
+
+    def refuse_connect(sock, address):
+        if outside(sock, address):
+            attempts.append(f"connection to {address}")
+            raise OSError(errno.ENETUNREACH, "no network in tests")
+        return connect(sock, address)
+
+    def refuse_connect_ex(sock, address):
+        if outside(sock, address):
+            attempts.append(f"connection to {address}")
+            return errno.ENETUNREACH
+        return connect_ex(sock, address)
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse_lookup)
+    monkeypatch.setattr(socket.socket, "connect", refuse_connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse_connect_ex)
+    yield
+    if attempts:
+        pytest.fail(f"network beyond loopback refused: {attempts}")
 
 
 @pytest.fixture
