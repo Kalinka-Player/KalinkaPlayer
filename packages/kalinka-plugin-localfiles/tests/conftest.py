@@ -10,6 +10,7 @@ import contextlib
 import sqlite3
 
 import aiosqlite
+import musicbrainzngs.musicbrainz
 import pytest
 
 from kalinka_plugin_localfiles.db_connection import SharedSqlite
@@ -19,6 +20,18 @@ from kalinka_plugin_localfiles.enricher import mb_client
 @pytest.fixture(autouse=True)
 def _no_musicbrainz_pacing(monkeypatch):
     monkeypatch.setattr(mb_client._pacer, "_min_interval", 0.0)
+
+
+@pytest.fixture(autouse=True)
+def _no_musicbrainz_requests(monkeypatch):
+    """Fails a test whose MusicBrainz call was left unstubbed instead of
+    letting it ask musicbrainz.org. ``pytest.fail`` raises a BaseException,
+    which the plugins' ``except Exception`` around each call cannot swallow."""
+
+    def refuse(path, *args, **kwargs):
+        pytest.fail(f"unpatched MusicBrainz request: {path} {kwargs.get('args')}")
+
+    monkeypatch.setattr(musicbrainzngs.musicbrainz, "_mb_request", refuse)
 
 
 @pytest.fixture
