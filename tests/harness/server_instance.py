@@ -1,8 +1,10 @@
 """A Kalinka server of its own, in a throwaway fakeroot.
 
-Set up with the same ``make dev-setup`` and run through the same
-``scripts/dev_run.sh`` a developer uses, so the test exercises the launcher
-too — including the in-app restart it implements by relaunching the server.
+Run through the same ``scripts/dev_run.sh`` a developer uses, so the test
+exercises the launcher too — including the in-app restart it implements by
+relaunching the server. :meth:`KalinkaInstance.install` sets the fakeroot up
+with ``make dev-setup`` as well; a caller whose venv is already set up only
+configures it.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ import json
 import logging
 import os
 import signal
+import socket
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -20,11 +23,17 @@ import httpx
 
 from waiting import wait_until
 
-logger = logging.getLogger("system-test")
+logger = logging.getLogger(__name__)
 
 _START_TIMEOUT_S = 240.0
 _STOP_TIMEOUT_S = 60.0
 _HTTP_TIMEOUT_S = 60.0
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 class KalinkaInstance:
@@ -85,7 +94,7 @@ class KalinkaInstance:
         config = {
             "base_config.server.interface": "lo",
             "base_config.server.port": self.port,
-            "base_config.server.service_name": "Kalinka system test",
+            "base_config.server.service_name": "Kalinka test server",
             "base_config.server.oobe_complete": True,
             **overrides,
         }

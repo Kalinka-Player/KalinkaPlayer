@@ -1,17 +1,16 @@
 """The server under test: the shipped one, in a fakeroot of its own.
 
-Launch, configuration and the indexing-completion signal are the system
-test's (``tests/system``), reused rather than reimplemented — the point of
-the benchmark is that nothing about the pipeline is special-cased for it.
-What is added here is the benchmark's own configuration and the environment
-that arms the timing wrappers.
+Launch, configuration and the indexing-completion signal are the ones the
+system and end-to-end tests share (``tests/harness``), reused rather than
+reimplemented — the point of the benchmark is that nothing about the pipeline
+is special-cased for it. What is added here is the benchmark's own
+configuration and the environment that arms the timing wrappers.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import socket
 import sys
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -19,9 +18,9 @@ from typing import Any, Mapping, Optional
 from .clock import Clock
 from .paths import REPO_ROOT, Layout
 
-sys.path.insert(0, str(REPO_ROOT / "tests" / "system"))
+sys.path.insert(0, str(REPO_ROOT / "tests" / "harness"))
 
-from server_instance import KalinkaInstance  # noqa: E402
+from server_instance import KalinkaInstance, free_port  # noqa: E402
 from waiting import scan_finished, wait_until  # noqa: E402
 
 TIMING_DIR = Path(__file__).resolve().parent / "timing"
@@ -34,12 +33,6 @@ _OTHER_MODULES = {
     "devices.musiccast.enabled": False,
     "devices.dummydevice.enabled": False,
 }
-
-
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def bench_env() -> None:

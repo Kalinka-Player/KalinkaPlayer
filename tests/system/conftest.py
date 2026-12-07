@@ -12,8 +12,6 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-import signal
-import socket
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,7 +20,7 @@ import pytest
 
 from recordings import ART_OF_FUGUE, GOLDBERG, PlantedTrack, plant
 from samba import SambaShare
-from server_instance import KalinkaInstance
+from server_instance import KalinkaInstance, free_port
 from waiting import describe_stage, scan_finished, stage_settled, wait_until
 
 logger = logging.getLogger("system-test")
@@ -33,8 +31,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 INDEX_TIMEOUT_S = 600.0
 ENRICH_TIMEOUT_S = 900.0
 EMBED_TIMEOUT_S = 2400.0
-
-_INSTANCE = pytest.StashKey[KalinkaInstance]()
 
 
 def _opted_in() -> bool:
@@ -54,32 +50,10 @@ def _not_collected() -> list[str]:
 collect_ignore_glob = _not_collected()
 
 
-def pytest_configure(config: pytest.Config) -> None:
-    if _opted_in():
-        # A bare SIGTERM has no default cleanup; make it unwind fixtures the
-        # same way Ctrl-C does, so instance.stop()/share.stop() still run.
-        signal.signal(signal.SIGTERM, signal.default_int_handler)
-
-
 def pytest_report_collectionfinish(config) -> list[str]:
     if _opted_in():
         return []
     return ["system tests not collected; set KALINKA_SYSTEM_TEST=1 to run them"]
-
-
-@pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_makereport(item, call):
-    outcome = yield
-    report = outcome.get_result()
-    instance = item.config.stash.get(_INSTANCE, None)
-    if report.failed and instance is not None:
-        report.sections.append(("kalinka server log (tail)", instance.log_tail()))
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 @pytest.fixture(scope="session")
@@ -100,7 +74,7 @@ def workspace(tmp_path_factory) -> Path:
 def samba(workspace: Path) -> SambaShare:
     if shutil.which("podman") is None:
         pytest.fail("the system test needs podman to run its Samba server")
-    share = SambaShare(workspace / "share", _free_port())
+    share = SambaShare(workspace / "share", free_port())
     share.start()
     yield share
     share.stop()
@@ -126,17 +100,17 @@ class PlantedLibrary:
 
 
 @pytest.fixture(scope="session")
-def new_instance(workspace: Path, cache_dir: Path, request):
+def new_instance(workspace: Path, cache_dir: Path, report_server_log):
     """Makes a server of its own in the fakeroot ``name``, for the caller to
     install, start and stop. A failing test's report carries the log of the
     one made last."""
 
     def make(name: str) -> KalinkaInstance:
         instance = KalinkaInstance(
-            REPO_ROOT, workspace / name, _free_port(), Path(sys.prefix),
+            REPO_ROOT, workspace / name, free_port(), Path(sys.prefix),
             cache_dir / f"{name}.pid",
         )
-        request.config.stash[_INSTANCE] = instance
+        report_server_log(instance)
         return instance
 
     return make
