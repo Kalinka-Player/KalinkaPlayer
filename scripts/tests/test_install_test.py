@@ -379,6 +379,29 @@ class ReleaseTests(unittest.TestCase):
             },
         )
 
+    def test_installed_report_is_the_list_under_its_heading(self):
+        output = (
+            "   downloading kalinka-server_5.18.0_all.deb\n"
+            "\n"
+            ">> Installed:\n"
+            "   kalinka-server 5.18.0\n"
+            "   kalinka-plugin-bluetooth 5.18.0\n"
+            "   kalinka-renderer 0.30.0\n"
+            ">> note: nfs-common could not be installed, so NFS shares cannot be …\n"
+            "   The rest of Kalinka works as it is. Add what is missing later with\n"
+            "\n"
+            ">> Done. kalinka-v5.18.0 installed.\n"
+        )
+        self.assertEqual(
+            cases.installed_report(output),
+            {
+                "kalinka-server": "5.18.0",
+                "kalinka-plugin-bluetooth": "5.18.0",
+                "kalinka-renderer": "0.30.0",
+            },
+        )
+        self.assertEqual(cases.installed_report(">> Done.\n"), {})
+
 
 class ServiceTests(unittest.TestCase):
     def test_starts_the_server_as_its_shipped_unit_says(self):
