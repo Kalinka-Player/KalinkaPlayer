@@ -45,8 +45,11 @@
 #                    draws through; 0 to leave an installed one un-upgraded
 #   KALINKA_RENDERER set to 0 to skip installing the local renderer
 #   KALINKA_RENDERER_INSTALLER  URL of the renderer installer to use instead of
-#                    the published one at kalinkaplayer.com/install-renderer.sh
-#                    (only needed to test an unmerged change)
+#                    the one beside this script or the published one at
+#                    kalinkaplayer.com/install-renderer.sh (only needed to test
+#                    an unmerged change)
+#   KALINKA_SUPERVISOR_INSTALLER  URL of the supervisor installer to use, the
+#                    same way, when an installed supervisor is upgraded
 #   GITHUB_TOKEN     optional, only to avoid the 60-req/hr anonymous API limit
 #   NO_APT_UPDATE    set to 1 to skip `apt-get update` before installing
 #   KALINKA_REINSTALL set to 1 to repair rather than upgrade: packages already
