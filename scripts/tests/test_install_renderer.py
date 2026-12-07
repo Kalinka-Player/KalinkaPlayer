@@ -228,13 +228,80 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
         )
         self.assertNotIn("Flatpak", result.stdout + result.stderr)
 
+    @NEEDS_DPKG
+    def test_debian_before_13_is_refused_before_any_download_or_apt(self):
+        self.publish(
+            "kalinka-renderer-0.15.0.debian-13.amd64.deb",
+            "kalinka-renderer-0.15.0.debian-13.arm64.deb",
+            "kalinka-renderer-0.15.0.raspbian-13.armhf.deb",
+            "kalinka-renderer-aarch64.flatpak",
+        )
+        for distro in ["debian", "raspbian"]:
+            for arch in ["arm64", "armhf", "amd64"]:
+                with self.subTest(distro=distro, arch=arch):
+                    self.platform(distro, "12")
+                    self.env["DPKG_ARCH"] = arch
+                    result = self.run_installer()
+                    self.assertEqual(result.returncode, 69, result.stderr)
+                    self.assertEqual(self.calls("apt"), [])
+                    self.assertFalse(
+                        any(url.endswith(".deb") for url in self.calls("requests"))
+                    )
+                    self.assertIn(
+                        f">> {RELEASE} has no compatible native renderer for "
+                        f"{distro}-12 ({arch}).",
+                        result.stderr,
+                    )
+                    self.assertNotIn("no deb built for", result.stderr)
+                    if arch == "arm64":
+                        self.assertIn(
+                            "Download the renderer Flatpak: "
+                            "https://example.test/kalinka-renderer-aarch64.flatpak",
+                            result.stderr,
+                        )
+                        self.assertIn(FLATPAK_README, result.stderr)
+                    else:
+                        bundle_arch = {"amd64": "x86_64"}.get(arch, arch)
+                        self.assertIn(
+                            f"This release has no Flatpak for {bundle_arch}, "
+                            "only for aarch64. Use the browser player",
+                            result.stderr,
+                        )
+
+    @NEEDS_DPKG
+    def test_debian_13_and_testing_install_their_native_package(self):
+        self.publish(
+            "kalinka-renderer-0.15.0.debian-13.amd64.deb",
+            "kalinka-renderer-0.15.0.raspbian-13.armhf.deb",
+            "kalinka-renderer-aarch64.flatpak",
+        )
+        for distro, version, arch, deb in [
+            ("debian", "13", "amd64", "debian-13.amd64"),
+            ("debian", "", "amd64", "debian-13.amd64"),
+            ("raspbian", "13", "armhf", "raspbian-13.armhf"),
+        ]:
+            with self.subTest(distro=distro, version=version):
+                self.platform(distro, version)
+                self.env["DPKG_ARCH"] = arch
+                result = self.run_installer()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                installed = [
+                    Path(a).name
+                    for call in self.calls("apt")
+                    for a in call
+                    if a.endswith(".deb")
+                ]
+                self.assertEqual(installed, [f"kalinka-renderer-0.15.0.{deb}.deb"])
+                self.assertIn(f">> Done. {RELEASE} installed.", result.stdout)
+
     def test_incompatible_deb_offers_an_existing_bundle(self):
-        self.platform("debian", "12")
+        self.platform("linuxmint", "22")
         self.env["APT_FAILS"] = "1"
         self.publish("renderer.debian-13.amd64.deb", "kalinka-renderer-x86_64.flatpak")
         result = self.run_installer()
         self.assertEqual(result.returncode, 69, result.stderr)
-        self.assertIn("this release has no deb built for debian-12", result.stderr)
+        self.assertNotEqual(self.calls("apt"), [])
+        self.assertIn("this release has no deb built for linuxmint-22", result.stderr)
         self.assertIn(
             "https://example.test/kalinka-renderer-x86_64.flatpak", result.stderr
         )

@@ -8,8 +8,8 @@
 # package matching THIS machine — the .deb on Debian/Ubuntu, the .rpm on
 # Fedora — for its architecture, and the package's systemd unit starts the
 # renderer immediately and on every boot. Where no native package fits, as on
-# Ubuntu before 26.04 or a system with neither dpkg nor rpm, it names the
-# release's Flatpak bundle for the machine, if any, and exits 69.
+# Debian before 13, Ubuntu before 26.04 or a system with neither dpkg nor rpm,
+# it names the release's Flatpak bundle for the machine, if any, and exits 69.
 #
 # Usage:
 #   ./install-renderer.sh                          # latest renderer release
@@ -72,8 +72,15 @@ fi
 
 have python3 || die "python3 is required to parse the release metadata"
 
-# After the supervisor check, so older Ubuntu asking for one hears of the Flatpak.
-if [ "$FORMAT" = deb ] && [ "$ID" = ubuntu ] && dpkg --compare-versions "${VERSION_ID:-0}" lt 26.04; then
+# The debs need Debian 13's or Ubuntu 26.04's libraries; Debian testing names no VERSION_ID.
+case "$ID" in
+  debian|raspbian) NATIVE_SINCE=13 ;;
+  ubuntu) NATIVE_SINCE=26.04 ;;
+  *) NATIVE_SINCE="" ;;
+esac
+# After the supervisor check, so an older system asking for one hears of the Flatpak.
+if [ "$FORMAT" = deb ] && [ -n "$NATIVE_SINCE" ] && [ -n "$VERSION_ID" ] \
+   && dpkg --compare-versions "$VERSION_ID" lt "$NATIVE_SINCE"; then
   FORMAT=flatpak
 fi
 
