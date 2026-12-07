@@ -122,7 +122,7 @@ Its id is `smb-` followed by the first 12 hex digits of the SHA-1 of `host.lower
 A credential never reaches a log or a client, on any step:
 
 - **In the server.** `GET /server/config` leaves the password out and names it in `secrets_set`, logs show `<secret>`, and the device list says only `password_set`, as for every `password` widget.
-- **On the way to the helper.** The request carries `credentials: {username, password, domain}`, each at most 256 bytes and without a newline. `MountRequests` creates the request file at 0600, in a directory only root and kalusr can enter. Today a request stays in that directory until it has run, behind every request before it, and the helper runs them one at a time. So the helper takes a request that carries credentials out of the directory as soon as it has read it, before it mounts anything.
+- **On the way to the helper.** The request carries `credentials: {username, password, domain}`, each at most 256 bytes and without a newline. `MountRequests` creates the request file at 0600, in a directory only root and kalusr can enter. Today a request stays in that directory until it has run, behind every request before it, and the helper runs them one at a time. So the helper takes a request that carries credentials out of the directory as soon as it has read it, before it mounts anything. `MountRequests.queued`, which `ShareRetries` asks before trying again and which today takes a request's file being gone as the request having run, then counts a request as queued until it is answered, not until its file goes.
 - **To mount.cifs.** The helper writes `username=`, `password=` and `domain=` lines to `/run/kalinka-mounts/credentials/<id>`. Only root can enter that directory: 0700, from a new line in `kalinka.tmpfiles.conf`. The file is opened with `O_CREAT|O_EXCL|O_NOFOLLOW` at 0600. systemd-mount gets only `credentials=<path>`, which is all the mount unit and the journal record, and the file is unlinked in `finally`, mounted or not. The kernel keeps the secret for reconnects, so nothing needs the file afterwards.
 - **Never echoed.** Any exception while the file is written becomes a fixed "could not write the credentials", so the helper's catch-all, which reports `<type>: <exception>`, never sees a value. Options are checked by name, and an option naming a credential (`user`, `username`, `pass`, `password`, `credentials`, `domain`, …) is refused by its name alone. Today an option that is not allowed is quoted whole in the refusal.
 - **A guest** signs in as the Python client does, as `guest` with an empty password, and the request adds the `guest` flag so that mount.cifs never asks for a password. Some servers want an anonymous session (`sec=none`) instead; see §9.
@@ -154,7 +154,7 @@ A change of `host`, `port`, `share`, `username`, `password`, `domain`, `encrypt`
 
 The storage manager already counts a cifs mount under the media root as a network volume (`is_network_fs`). What changes:
 
-- `describe._kind_name` says "SMB share" for `cifs` and `smb3`, and a row's summary is `SMB · <server name or host>`.
+- `describe._kind_name` and `devices.share_summary` take the protocol from the SDK's `mounts.share_protocol`, which already names `cifs`, `smb3` and `smbfs` "SMB": a row says "SMB share", and its summary is `SMB · <server name or host>`.
 - `StorageDevice` gains `smb: {host, port, share, username, encrypt, version, password_set}` beside `nfs`.
 - `_record_name` gives `//host/share`, and `_unmounted` gives `fs_type: "cifs"`.
 - A row's states are the NFS ones: Mounting…, Mounted, Unmounting…, and Failed with its note.
@@ -174,7 +174,7 @@ The words come from the mount's own line, in a `smb_failure()` beside `nfs_failu
 
 The left column is what cifs-utils and the kernel are expected to print. Some codes differ between kernel versions, so the privileged system test (§10, step 10) pins them against the Samba container.
 
-"Host is down" is ambiguous: mount.cifs says it both for a host that is off and for one that speaks only SMB1. Before wording it, the server tries a TCP connection to the share's port. A host that accepts is up, gets the SMB1 words, and is not retried. `ShareRetries` asks the same function, and "Host is down" and "could not resolve address" join `share_retries.NO_ANSWER`.
+"Host is down" is ambiguous: mount.cifs says it both for a host that is off and for one that speaks only SMB1. Before wording it, the server tries a TCP connection to the share's port. A host that accepts is up, gets the SMB1 words, and is not retried. `ShareRetries` asks the same function for an `SmbMount`, rather than matching `share_retries.NO_ANSWER`: "Host is down" in that list would retry an SMB1 host. "could not resolve address" joins `share_retries._NOT_RESOLVED`.
 
 ### 2.7 Finding SMB hosts
 
@@ -192,13 +192,13 @@ localfiles imports the finder from the SDK for as long as it offers the Network 
 - **REST 0.29**, additive (0.28 is released in 5.24.0).
   - `GET /server/storage/devices`: a device gains `smb` beside `nfs`; the list gains `found_hosts`.
   - `PUT /server/storage/devices/{id}`: `username`; `password`, where absent keeps the saved one and an empty string clears it, making the share a guest's; `encrypt`; `smb_version`. 422 on a device that is not an SMB share.
-  - `POST /server/storage/shares`: `protocol`, `nfs` or `smb`, `nfs` by default; `share`, `port`, `username`, `password`, `encrypt`, `smb_version`.
+  - `POST /server/storage/shares`: `protocol`, `nfs` or `smb`, `nfs` by default; `share`, `port`, `username`, `password`, `encrypt`, `smb_version`. `export`, required today, becomes required only for `nfs`, and `share` only for `smb`; 422 otherwise.
   - `GET /server/version` gains `storage.smb: true`.
   - An older app sees SMB shares as network rows with Mount, Unmount and Forget from the flags, and no SMB fields in their dialog; it adds a share only through My Library's Network share, which the handover converts. A new app on an older server sees no `storage.smb` and offers NFS alone.
 - **WebSocket**: no change. `volumes_changed` carries SMB volumes as it carries NFS ones.
 - **Renderer protocol**: no change.
 - **Plugin SDK 3.28**, additive, older plugins unaffected: `ShareToMount` and the optional `ShareHandover` protocol, `StorageLocation.moved_from`, `SourcesChange.replace`, and the module `kalinka_plugin_sdk.smb_discovery`. localfiles pins `>=3.28`.
-- **Mount helper requests**: `fstype: "cifs"`, `source: "//host/share"`, allowlisted `options`, and a `credentials` object; results unchanged. An older helper refuses `cifs` as a filesystem it does not allow, and the row shows that; the package upgrades both together. A new tmpfiles line creates `/run/kalinka-mounts/credentials`, 0700 root.
+- **Mount helper requests**: `fstype: "cifs"`, `source: "//host/share"`, allowlisted `options`, and a `credentials` object; results unchanged. An older helper refuses the request, by its first SMB option (`echo_interval=15` is not allowed) before it gets to `cifs`, and the row shows that; the package upgrades both together. A new tmpfiles line creates `/run/kalinka-mounts/credentials`, 0700 root.
 - **Configuration**: `base_config.storage.mounts` accepts `kind: smb`. A server older than this rejects such a record in its mounts list, so a downgrade is not supported once an SMB share is saved.
 - **Packaging**: `cifs-utils` as `Suggests` and in the installer's extras (§2.4).
 
@@ -219,7 +219,7 @@ Three facts fix how a saved Network share is handed over:
 
 **The server**, in a new `storage/handover.py`, runs the handover after `StorageManager.start` and after every plugin config change, and only while `can_mount()`:
 
-1. For each enabled plugin that is a `ShareHandover`, each share it lists that has no record is saved as an `SmbMount` with `at_start` on, since the source was saved, and asked for.
+1. For each enabled plugin that is a `ShareHandover`, each share it lists that has no record is saved as an `SmbMount` with `at_start` on, since the source was saved, and asked for. The server remembers the source ids it has made a record for, in `base_config.storage`, and never makes one again for the same source: a share forgotten in Drives & shares while its Network share source is still listed stays forgotten, and that source stays read by the Python client.
 2. A share whose record already exists with another login keeps the record's login. The server logs the source's id, nothing else (D7).
 3. Once `after_change` lists the volume as mounted, the server calls `adopt_location` with `StorageLocation(volume_id, subpath, path=<mount point>/<subpath>, label, moved_from=<location>)`, bounded at 30 s. It commits the returned `SourcesChange(add=<LocalSource>, replace=<source id>)` through `apply_changes`; `_commit` in `storage/routes.py` honours `replace` too.
 4. A mount that fails leaves the source as it is, still read by the Python client, and the handover tries again at the next start. A restart between steps 1 and 3 resumes at step 3.
@@ -228,7 +228,7 @@ Three facts fix how a saved Network share is handed over:
 
 **The librarian**, before its first scan, applies each pending move whose new root is configured and whose old one is not, in one transaction:
 
-- `tracks.file_path`, `library_file.current_path`, `indexer_failures.file_path` and `album_cluster.primary_folder` are rewritten where they begin with the old root and a `/`. The comparison is `substr`, never `LIKE`, as paths hold `%` and `_`.
+- `tracks.file_path`, `library_file.current_path`, `indexer_failures.file_path` and `album_cluster.primary_folder` are rewritten where they equal the old root or begin with it and a `/`; an album whose files sit in the root itself has the root as its `primary_folder`. The comparison is `substr`, never `LIKE`, as paths hold `%` and `_`.
 - `root_signature:<old root>` is deleted. The first scan that finds music records the new root's, which for a mount is `cifs //host/share`.
 - The pending key is cleared. A pending move whose config change never committed is dropped unapplied.
 
@@ -292,12 +292,13 @@ A server run from a source checkout (`make dev-run`), or any install without the
 
 - **Not measured on a Pi yet.** The design rests on the kernel client costing a Pi less than the Python one. If M1 or M2 says otherwise for a given NAS, the options or the decision are revisited before building. §1.1 also shows that the local path's own cost per range may be what limits a Pi, whichever way the bytes arrive.
 - **A hung mount holds threads.** A stat or read on a silent cifs mount blocks its thread until the kernel gives up, a few echo intervals. The content route's 3 s stat bound and the module's `_bounded` free the event loop, not the thread. asyncio's default executor has `min(32, cores + 4)` threads, eight on a 4-core Pi, and every retried range of a hung share can leave one more blocked. M3 measures it. The remedy, if needed, is a lane of threads per volume, as Drives has in `drives/fsio.py`. NFS shares carry the same risk today.
+- **A read in flight on a mount has no bound.** Past the content route's 3 s check, Starlette's `FileResponse` stats the file again and reads it on anyio's worker threads (40 by default), with no time limit on either. A range whose first read hangs never becomes the 503 the streamed path gives after 20 s: its 206 headers are out, and the body stalls until the kernel fails the read, and is then cut short. Step 3 of §10 therefore has `_RangeFileResponse` do what the streamed path does: stat the file and make a range's first read before any header, and answer 503 if either does not return within `_OPEN_TIMEOUT_S`. A later read is unbounded on both paths, as the body can then only break off. M3's "seconds to the first 503" then means the same on both paths.
 - **Credentials in transit.** They sit in the request file, readable by root and kalusr, until the helper reads it (§2.3). The user name is in `/proc/self/mountinfo`.
 - **The order of the migration.** If the old root left the settings before the paths were rewritten, the cleanup would delete the rows, and a later scan would mint new ids. The pending move, applied by the librarian before its first scan and dropped when the config never changed, guards it, and has a test of its own.
 - **A handover half done.** While a share is mounted but not yet adopted, the mount and the Python client may both read the NAS. The window closes within one storage change and costs traffic, not correctness.
 - **Two SMB paths in the tree** through Phase 1, which is why Phase 2 is proposed for the following release rather than never.
 - **Guests on some servers** need `sec=none` rather than an empty login. They would show the guest refusal; retrying with `sec=none` is a possible follow-up.
-- **IPv6 literal hosts.** The Python client takes `[fe80::1]`. mount.cifs takes an IPv6 address in the UNC only in some forms, and otherwise through `ip=`; the first version may refuse one, saying so.
+- **IPv6 literal hosts.** The Python client takes `[fe80::1]`. mount.cifs takes an IPv6 address in the UNC only in some forms, and otherwise through `ip=`. `_NFS_HOST`, which §2.4 checks the host with, accepts a bracketed address, so the cifs branch refuses one by itself, saying so, until the system test shows a form that mounts.
 - **Album ids** are expected to survive through `assign_stable_ids`. A library whose folder-first clustering regroups after the rewrite would alias old album ids rather than lose them; the migration test checks artwork keyed on an aliased id.
 - **No downgrade** once an SMB share is saved (§3).
 
@@ -308,13 +309,13 @@ Each step ships with its tests in the same commit.
 1. **Measure** M1 to M5 on a Pi 4 (§1.2), fill in the table, and settle `echo_interval`, `actimeo` and `rsize`. No code.
 2. **The helper.** The `cifs` branch, its option list, the credentials file, the words for a missing cifs-utils, and the tmpfiles line.
    - `test_media_mount.py`: a cifs request runs systemd-mount with `//host/share`, `credentials=<path>` and the options the helper sets; the file is 0600 in a 0700 directory and gone after the mount, whether it succeeded or not; options naming a credential are refused by name; a share name of 81 characters or with a slash is refused; the password is in no result, no stderr line and no recorded command; a request carrying credentials leaves the directory before the mount; a missing mount.cifs gets Kalinka's words.
-3. **Records and the manager.** `SmbMount`, `MountRequests.mount(…, credentials=)` writing 0600, `_ask_mount`, `_record_name`, `_unmounted`, the words for cifs, `ShareRetries`.
-   - `test_storage_requests.py`, `test_storage_manager.py`, `test_share_retries.py`, and `test_config_secrets.py` with `test_credential_logging_check.py`: the password never in `GET /server/config` or a log, kept across a PUT that leaves it out; a password change remounts and a label change does not.
+3. **Records and the manager.** `SmbMount`, `MountRequests.mount(…, credentials=)` writing 0600, `MountRequests.queued` for a request the helper took out before running it, `_ask_mount`, `_record_name`, `_unmounted`, the words for cifs, `ShareRetries`, and the bounded stat and first read of `_RangeFileResponse` (§9).
+   - `test_storage_requests.py`, `test_storage_manager.py`, `test_share_retries.py`, and `test_config_secrets.py` with `test_credential_logging_check.py`: the password never in `GET /server/config` or a log, kept across a PUT that leaves it out; a password change remounts and a label change does not; an SMB1 host's "Host is down" is not retried. A content route test: a local file whose first read does not return gets a 503 within the bound, and no header before it.
 4. **The device list and API 0.29.** The `smb` target, `found_hosts`, the fields of `DeviceChanges` and `NewShare`, `smb_failure()`, `storage.smb`; the finder moved into the SDK and run by the server.
    - `test_storage_devices.py` and route tests: each mount line to its words; the port probe; the password absent, kept and cleared; 503 and nothing saved without the helper.
 5. **Packaging and docs.** cifs-utils in `control.in` and `EXTRAS`; installation.md's shares section; architecture.md's storage paragraph and its Network share bullet; drives-and-shares §9.
 6. **SDK 3.28.** `ShareToMount`, `ShareHandover`, `moved_from`, `replace` with its validator; `_commit` honouring `replace`.
-7. **The handover in the server.** With a fake plugin and the fake helper: a share gets its record and a request; once mounted, `adopt_location` gets `moved_from` and the change is committed; a failed mount leaves the source and tries again at the next start; a restart between the steps resumes; nothing happens without the helper; a record with another login is kept and only the source id logged.
+7. **The handover in the server.** With a fake plugin and the fake helper: a share gets its record and a request; once mounted, `adopt_location` gets `moved_from` and the change is committed; a failed mount leaves the source and tries again at the next start; a restart between the steps resumes; nothing happens without the helper; a record with another login is kept and only the source id logged; a share forgotten in Drives & shares is not saved again at the next start or config change.
 8. **localfiles.** `shares_to_mount`, `adopt_location` with `moved_from`, the librarian's pending moves, and the finder from the SDK.
    - Ids stay the same; the next scan reads no file whose size and mtime match; a move whose config never committed is dropped; the cleanup never deletes a moved root's rows; no log line carries the password.
 9. **The app** (KalinkaAI). SMB in Add network share, with the share's name and Guest or Account; the password field showing Password saved in a device's dialog; the SMB summary; a found host opening the dialog filled in; all behind `storage.smb`. Widget tests in `drives_and_shares_screen_test.dart`.
