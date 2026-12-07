@@ -23,6 +23,8 @@
 #   NO_APT_UPDATE  set to 1 never to run `apt-get update`, not even to retry a failed install
 #   KALINKA_SUPERVISOR set to 1 to install the supervisor too, so the app can set
 #                      up this box's sound card (64-bit Debian-based systems only)
+#   KALINKA_SUPERVISOR_INSTALLER  URL of the supervisor installer to use instead of
+#                      the one beside this script or on main
 #
 # The download runs as your user; only the install step uses sudo. Running the
 # whole script under sudo is fine too.
@@ -244,7 +246,8 @@ fi
 if [ "${KALINKA_SUPERVISOR:-0}" = 1 ]; then
   echo ">> Installing the supervisor ..."
   supervisor_script="$(dirname "${BASH_SOURCE[0]:-.}")/install-supervisor.sh"
-  if [ ! -f "${BASH_SOURCE[0]:-}" ] || [ ! -r "$supervisor_script" ]; then
+  if [ -n "${KALINKA_SUPERVISOR_INSTALLER:-}" ] || [ ! -f "${BASH_SOURCE[0]:-}" ] \
+     || [ ! -r "$supervisor_script" ]; then
     supervisor_script="$TMPDIR_DL/install-supervisor.sh"
     fetch "${KALINKA_SUPERVISOR_INSTALLER:-https://raw.githubusercontent.com/$REPO/main/scripts/install-supervisor.sh}" > "$supervisor_script"
   fi
