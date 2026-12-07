@@ -121,11 +121,23 @@ def broken_guide_links(guide: str, files: Mapping[str, str]) -> Iterator[Problem
                     yield Problem(path, number, message)
 
 
+class DocLink(NamedTuple):
+    path: str
+    line: int
+    doc: str
+    anchor: str
+
+
+def installer_doc_links(files: Mapping[str, str]) -> Iterator[DocLink]:
+    for path in INSTALLERS:
+        for number, line in enumerate(files[path].splitlines(), 1):
+            for doc, anchor in _MAIN_DOC_LINK_RE.findall(line):
+                yield DocLink(path, number, doc, anchor)
+
+
 def installer_docs(files: Mapping[str, str]) -> Dict[str, str]:
     """The installers' linked Markdown at main that ``files`` lacks and REPO has."""
-    linked = {
-        doc for path in INSTALLERS for doc, _ in _MAIN_DOC_LINK_RE.findall(files[path])
-    }
+    linked = {link.doc for link in installer_doc_links(files)}
     return {
         doc: (REPO / doc).read_text(encoding="utf-8")
         for doc in sorted(linked)
@@ -134,17 +146,15 @@ def installer_docs(files: Mapping[str, str]) -> Dict[str, str]:
 
 
 def broken_installer_doc_links(files: Mapping[str, str]) -> Iterator[Problem]:
-    for path in INSTALLERS:
-        for number, line in enumerate(files[path].splitlines(), 1):
-            for doc, anchor in _MAIN_DOC_LINK_RE.findall(line):
-                # broken_guide_links checks the guide's.
-                if doc == GUIDE:
-                    continue
-                if doc not in files:
-                    yield Problem(path, number, f"{doc} is not in the repository")
-                elif anchor and anchor not in heading_anchors(files[doc]):
-                    message = f"`#{anchor}` names no heading in {doc}"
-                    yield Problem(path, number, message)
+    for path, number, doc, anchor in installer_doc_links(files):
+        # broken_guide_links checks the guide's.
+        if doc == GUIDE:
+            continue
+        if doc not in files:
+            yield Problem(path, number, f"{doc} is not in the repository")
+        elif anchor and anchor not in heading_anchors(files[doc]):
+            message = f"`#{anchor}` names no heading in {doc}"
+            yield Problem(path, number, message)
 
 
 def debian_settings_file_problems(guide: str) -> Iterator[Problem]:
