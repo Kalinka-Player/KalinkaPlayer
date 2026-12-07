@@ -114,11 +114,7 @@ else
   json="$(fetch "$API?per_page=30")" || die "could not query releases for $REPO"
 fi
 
-# Prints the tag, native package URL, matching Flatpak URL, this machine's
-# Flatpak arch and the arches the release has bundles for on separate lines. Debs are
-# platform-specific (built against one distro's sonames): prefer the exact
-# distro match, then another release of the same distro, then any deb of the
-# right arch — apt's dependency check will refuse it if the sonames don't fit.
+# Each deb carries one distro's sonames; apt refuses a fallback deb whose sonames don't fit.
 PARSER="$(mktemp --suffix=.py)"
 TMPDIR_DL=""
 cleanup() { rm -rf "$PARSER" ${TMPDIR_DL:+"$TMPDIR_DL"}; }
