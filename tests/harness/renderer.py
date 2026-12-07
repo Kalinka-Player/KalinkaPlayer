@@ -92,7 +92,9 @@ class FakeRenderer:
     def drop_link(self) -> None:
         """The network goes: the socket dies without a goodbye, and the
         renderer plays on, keeping its session for the link's return."""
-        self._ws.socket.shutdown(socket.SHUT_RDWR)
+        # The server may have closed it first.
+        with contextlib.suppress(OSError):
+            self._ws.socket.shutdown(socket.SHUT_RDWR)
         self._pump.join(timeout=10)
         self._link.close()
 
@@ -125,22 +127,21 @@ class FakeRenderer:
         self._pump.start()
 
     def _run(self) -> None:
-        while True:
-            try:
+        # A link that drops while a command is answered ends the pump too.
+        with contextlib.suppress(ConnectionClosed, OSError):
+            while True:
                 env = self._receive(None)
-            except (ConnectionClosed, OSError):
-                return
-            payload = env.WhichOneof("payload")
-            if payload == "session_open":
-                self._session_id = env.session_open.session_id
-                self._accept_session()
-            elif payload == "session_close":
-                self._session_id = None
-                self._end_playback()
-            elif payload == "command":
-                self._handle(env.command)
-            elif payload == "goodbye":
-                return
+                payload = env.WhichOneof("payload")
+                if payload == "session_open":
+                    self._session_id = env.session_open.session_id
+                    self._accept_session()
+                elif payload == "session_close":
+                    self._session_id = None
+                    self._end_playback()
+                elif payload == "command":
+                    self._handle(env.command)
+                elif payload == "goodbye":
+                    return
 
     def _handle(self, command: pb.Command) -> None:
         op = command.WhichOneof("op")
@@ -201,6 +202,7 @@ class FakeRenderer:
     def _start(self, source_token: str) -> None:
         previous, self._current = self._current, source_token
         self._position_ms = self._sources[source_token].start_offset_ms
+        self._moving_since = None
         env = self._envelope()
         env.source_changed.source_token = source_token
         if previous is not None:
