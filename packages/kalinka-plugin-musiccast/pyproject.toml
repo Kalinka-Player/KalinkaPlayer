@@ -58,11 +58,12 @@ python_files = ["test_*.py", "*_test.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 asyncio_mode = "auto"
-pythonpath = ["src"]
+pythonpath = ["src", "../../tests/support"]
 addopts = [
     "-v",
     "--tb=short",
     "--strict-markers",
+    "-p", "network_guard",
 ]
 markers = [
     "smoke: smoke tests for basic functionality",

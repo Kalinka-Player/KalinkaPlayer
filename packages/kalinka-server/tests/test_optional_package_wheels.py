@@ -30,6 +30,8 @@ from kalinka_plugin_sdk import OptionalPackageSpec
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
+pytestmark = pytest.mark.network
+
 SERVER_PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
 SDK_PYPROJECT = (
     Path(__file__).resolve().parents[2] / "kalinka-plugin-sdk" / "pyproject.toml"

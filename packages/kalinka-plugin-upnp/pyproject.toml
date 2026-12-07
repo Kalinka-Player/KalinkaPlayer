@@ -49,4 +49,5 @@ search_parent_directories = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-addopts = ["--tb=short", "--strict-markers"]
+addopts = ["--tb=short", "--strict-markers", "-p", "network_guard"]
+pythonpath = ["../../tests/support"]

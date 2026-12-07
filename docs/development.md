@@ -92,6 +92,8 @@ make test
 ```
 Runs the SDK, server and plugin test suites, each from its own package directory, and the retrieval benchmark's own tests. They run in the venv `make dev-setup` made, or the one that is active, so there is no need to activate it first; `make lint` and `make test-playqueue` do the same. Another environment that has the packages, a conda env say, works with `VENV=/path/to/env`. The server's play queue suite is slow and flaky, so it runs on its own with `make test-playqueue`. The renderer has its own C++ test set under `packages/kalinka-renderer/tests` (built when GoogleTest is installed). Every pull request runs the same targets in CI.
 
+Every one of those suites loads `tests/support/network_guard.py` through its own pytest settings, so no unit test leaves the machine: a name lookup, connection or datagram beyond loopback is refused as it would be offline, and the test that made it fails naming each one, as does a test whose MusicBrainz call is left unstubbed. Stub the call instead. A test that has to reach the network on purpose, as the PyPI wheel check does, carries `pytest.mark.network`. A new package's `pyproject.toml` needs the same `-p network_guard` and `pythonpath` lines as the others; `test_network_guard.py` in the server suite fails until it has them.
+
 The renderer's MP4 parsers read DASH segments and MP4 files straight from the network, so they also have libFuzzer targets, built with Clang under AddressSanitizer and UndefinedBehaviorSanitizer:
 
 ```bash
