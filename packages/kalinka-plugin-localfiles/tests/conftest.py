@@ -60,11 +60,12 @@ def _on_this_machine(host) -> bool:
 
 
 @pytest.fixture(autouse=True)
-def _no_outside_network(monkeypatch):
+def network_refusals(request, monkeypatch):
     """Refuses a name lookup, connection or datagram beyond loopback as an
-    offline machine would, and fails the test at teardown naming each one: a
-    call to Wikidata, Deezer or any other service a test left unstubbed must
-    not reach it, even where the plugin swallows the refusal."""
+    offline machine would, and fails the test at teardown naming it and each
+    one: a call to Wikidata, Deezer or any other service a test left
+    unstubbed must not reach it, even where the plugin swallows the refusal.
+    Yields the refusals, so a test of the guard can take its own back."""
     attempts = []
     getaddrinfo = socket.getaddrinfo
     connect = socket.socket.connect
@@ -116,9 +117,11 @@ def _no_outside_network(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect_ex", refuse_connect_ex)
     monkeypatch.setattr(socket.socket, "sendto", refuse_sendto)
     monkeypatch.setattr(socket.socket, "sendmsg", refuse_sendmsg)
-    yield
+    yield attempts
     if attempts:
-        pytest.fail(f"network beyond loopback refused: {attempts}")
+        pytest.fail(
+            f"{request.node.nodeid} was refused network beyond loopback: {attempts}"
+        )
 
 
 @pytest.fixture

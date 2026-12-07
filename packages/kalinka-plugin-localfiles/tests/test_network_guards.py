@@ -1,7 +1,10 @@
-"""The suite's own guards: a MusicBrainz request fails the test that made it,
-by name. Each test here takes its own refusals back once it has checked them."""
+"""The suite's own guards: a MusicBrainz request or any network beyond
+loopback fails the test that made it, by name, while loopback servers keep
+working. Each test here takes its own refusals back once it has checked them."""
 
+import errno
 import re
+import socket
 import urllib.request
 
 import musicbrainzngs.musicbrainz
@@ -53,3 +56,37 @@ async def test_an_unstubbed_search_fails_at_its_first_request(
     assert len(musicbrainz_refusals) == 1
     assert musicbrainz_refusals[0].startswith(f"GET {RECORDINGS_URL}")
     musicbrainz_refusals.clear()
+
+
+def test_a_connection_beyond_loopback_is_refused(network_refusals):
+    with socket.socket() as sock, pytest.raises(OSError) as refused:
+        sock.connect(("192.0.2.1", 80))
+
+    assert refused.value.errno == errno.ENETUNREACH
+    assert network_refusals == ["connection to ('192.0.2.1', 80)"]
+    network_refusals.clear()
+
+
+def test_a_datagram_beyond_loopback_is_refused(network_refusals):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        with pytest.raises(OSError):
+            sock.sendto(b"", ("192.0.2.255", 137))
+
+    assert network_refusals == ["datagram to ('192.0.2.255', 137)"]
+    network_refusals.clear()
+
+
+def test_a_lookup_beyond_loopback_is_refused(network_refusals):
+    with pytest.raises(socket.gaierror):
+        socket.getaddrinfo("musicbrainz.org", 443)
+
+    assert network_refusals == ["lookup of musicbrainz.org"]
+    network_refusals.clear()
+
+
+def test_loopback_still_connects(network_refusals):
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        with socket.create_connection(server.getsockname()):
+            server.accept()[0].close()
+
+    assert network_refusals == []
