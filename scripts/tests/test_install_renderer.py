@@ -204,6 +204,7 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
         self.assertIn(
             "https://example.test/kalinka-renderer-aarch64.flatpak", result.stderr
         )
+        self.assertIn("The supervisor was not installed either", result.stderr)
         self.assertEqual(self.calls("apt"), [])
 
     @NEEDS_DPKG

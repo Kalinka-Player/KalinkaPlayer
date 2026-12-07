@@ -181,6 +181,9 @@ no_native_package() {
   else
     echo "   This release has no Flatpak for $BUNDLE_ARCH${BUNDLES_FOR:+, only for $BUNDLES_FOR}. Use the browser player or a renderer on another machine." >&2
   fi
+  if [ "${KALINKA_SUPERVISOR:-0}" = 1 ]; then
+    echo "   The supervisor was not installed either: it comes only with a native renderer." >&2
+  fi
   # EX_UNAVAILABLE lets install-release.sh continue without suggesting a retry.
   exit 69
 }
