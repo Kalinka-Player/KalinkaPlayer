@@ -26,22 +26,25 @@ def _no_musicbrainz_pacing(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_musicbrainz_requests(monkeypatch):
-    """Fails a test whose MusicBrainz call was left unstubbed instead of
-    letting it ask musicbrainz.org. ``pytest.fail`` raises a BaseException,
-    which the plugins' ``except Exception`` around each call cannot swallow;
-    a call made in a background task, whose exception nobody awaits, fails
-    the test at teardown instead."""
+def musicbrainz_refusals(request, monkeypatch):
+    """Fails a test, by name, at its first unstubbed MusicBrainz request
+    instead of letting it ask musicbrainz.org. ``_safe_read`` sends every
+    musicbrainzngs request and would retry a 5xx eight times. ``pytest.fail``
+    raises a BaseException, which the plugins' ``except Exception`` around
+    each call cannot swallow; a call made in a background task, whose
+    exception nobody awaits, fails the test at teardown instead. Yields the
+    refusals, so a test of the guard can take its own back."""
+    test = request.node.nodeid
     refused = []
 
-    def refuse(path, *args, **kwargs):
-        refused.append(f"{path} {kwargs.get('args')}")
-        pytest.fail(f"unpatched MusicBrainz request: {refused[-1]}")
+    def refuse(opener, req, *args, **kwargs):
+        refused.append(f"{req.get_method()} {req.get_full_url()}")
+        pytest.fail(f"{test} sent an unpatched MusicBrainz request: {refused[-1]}")
 
-    monkeypatch.setattr(musicbrainzngs.musicbrainz, "_mb_request", refuse)
-    yield
+    monkeypatch.setattr(musicbrainzngs.musicbrainz, "_safe_read", refuse)
+    yield refused
     if refused:
-        pytest.fail(f"unpatched MusicBrainz requests: {refused}")
+        pytest.fail(f"{test} sent unpatched MusicBrainz requests: {refused}")
 
 
 def _on_this_machine(host) -> bool:
