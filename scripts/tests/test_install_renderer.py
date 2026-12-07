@@ -360,6 +360,27 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
                 )
                 self.assertNotIn("no deb built for", result.stderr)
 
+    def test_a_derivative_s_own_deb_that_apt_fails_is_not_blamed_on_the_distro(self):
+        self.platform(
+            "linuxmint",
+            "23",
+            ID_LIKE="ubuntu debian",
+            UBUNTU_CODENAME="resolute",
+        )
+        self.env["APT_FAILS"] = "1"
+        self.publish(
+            "kalinka-renderer-0.15.0.ubuntu-26.04.amd64.deb",
+            "kalinka-renderer-x86_64.flatpak",
+        )
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(
+            "apt could not install kalinka-renderer-0.15.0.ubuntu-26.04.amd64.deb",
+            result.stderr,
+        )
+        self.assertNotIn("built for another distro", result.stderr)
+        self.assertNotIn("no compatible native renderer", result.stderr)
+
     def test_incompatible_deb_offers_an_existing_bundle(self):
         """A derivative naming no older release it is built on still gets apt's say."""
         self.platform("kali", "2026.1", ID_LIKE="debian")

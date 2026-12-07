@@ -145,6 +145,7 @@ def _renderer_install_block(tmp_path, binv, env=None):
         'SUDO=""\nAPT_OPTS=()\nTMPDIR_DL="/tmp"\n'
         'NAME="kalinka-renderer-0.4.0.debian-13.arm64.deb"\n'
         'PLATFORM="debian-13"\nARCH="arm64"\nTAG="kalinka-renderer-v0.4.0"\n'
+        'EXACT="exact"\n'
         + block
     )
     return subprocess.run(
@@ -862,6 +863,7 @@ def test_a_reinstall_installs_the_renderer_again(tmp_path):
         'die() { echo "error: $*" >&2; exit 1; }\n'
         'SUDO=""\nTMPDIR_DL="/tmp"\nNAME="kalinka-renderer-0.4.0.debian-13.arm64.deb"\n'
         'PLATFORM="debian-13"\nARCH="arm64"\nTAG="kalinka-renderer-v0.4.0"\n'
+        'EXACT="exact"\n'
         + text[start:end]
     )
 

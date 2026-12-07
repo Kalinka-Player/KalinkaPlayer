@@ -162,6 +162,7 @@ distro, release = deb_distro()
 floors = [numeric(r) for d, r in built if d == distro and numeric(r)]
 too_old = bool(floors) and numeric(release) is not None and numeric(release) < min(floors)
 choice = None
+exact = []
 if fmt == "deb" and not too_old:
     debs = sorted(n for n in names if n.endswith(f".{arch}.deb"))
     exact = [n for n in debs if built_for(n) == (distro, release)]
@@ -184,6 +185,7 @@ print(choice or "")
 print(names.get(f"kalinka-renderer-{bundle_arch}.flatpak", ""))
 print(bundle_arch)
 print(" and ".join(covered))
+print("exact" if exact else "")
 PY
 parsed="$(printf '%s' "$json" | python3 "$PARSER" "$FORMAT" "$ARCH" "$PLATFORM" \
   "$ID" "$VERSION_ID" "$ID_LIKE" "$UBUNTU_CODENAME" "$DEBIAN_CODENAME")" \
@@ -191,7 +193,7 @@ parsed="$(printf '%s' "$json" | python3 "$PARSER" "$FORMAT" "$ARCH" "$PLATFORM" 
 
 mapfile -t fields <<< "$parsed"
 TAG="${fields[0]}" URL="${fields[1]:-}" BUNDLE_URL="${fields[2]:-}"
-BUNDLE_ARCH="${fields[3]:-}" BUNDLES_FOR="${fields[4]:-}"
+BUNDLE_ARCH="${fields[3]:-}" BUNDLES_FOR="${fields[4]:-}" EXACT="${fields[5]:-}"
 
 no_native_package() {
   echo ">> $TAG has no compatible native renderer for $PLATFORM ($ARCH)." >&2
@@ -246,9 +248,7 @@ if [ "$FORMAT" = deb ]; then
     want="$(dpkg-deb -f "$TMPDIR_DL/$NAME" Version 2>/dev/null || true)"
     have="$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null || true)"
     if [ -z "$want" ] || [ "$want" != "$have" ]; then
-      case "$NAME" in
-        *".$PLATFORM.$ARCH.deb") die "apt could not install $NAME" ;;
-      esac
+      [ "$EXACT" != exact ] || die "apt could not install $NAME"
       cat >&2 <<EOF
 
 error: $NAME is built for another distro, and $TAG ships no deb for $PLATFORM,
