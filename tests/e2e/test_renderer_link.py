@@ -19,10 +19,11 @@ def test_a_renderer_back_from_a_lost_link_plays_on_in_its_session(
     events.await_playback("BUFFERING", index=0)
     renderer.reconnect()
     events.await_playback("PLAYING", index=0, from_ms=SEEK_MS)
-    assert renderer.sources.empty(), "the renderer was handed the track again"
 
     events.send("pause", paused=True)
     events.await_playback("PAUSED", index=0)
+    # Checked after a round trip, so a source sent on reconnect has landed.
+    assert renderer.sources.empty(), "the renderer was handed the track again"
 
 
 def test_a_renderer_that_restarts_mid_track_picks_it_up_where_it_was(
