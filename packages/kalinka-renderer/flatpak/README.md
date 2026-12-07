@@ -4,7 +4,7 @@ Use the Flatpak on x86_64 or aarch64 Linux when the renderer release has no nati
 
 ## Install a release
 
-Find your renderer version in the [renderer releases](https://github.com/Kalinka-Player/KalinkaPlayer/releases?q=kalinka-renderer-v&expanded=true). Download the bundle matching `uname -m` from **Assets**. Older releases can be missing one or both bundles.
+Find your renderer version in the [renderer releases](https://github.com/Kalinka-Player/KalinkaPlayer/releases?q=kalinka-renderer-v&expanded=true). Download the bundle matching `uname -m` from **Assets**. A release carries a bundle only for the architectures whose build passed, and no release has an x86_64 bundle yet; `install-renderer.sh` names the bundle for your machine when the release has one.
 
 On Ubuntu, install the Flatpak tooling with `sudo apt install flatpak`. Run the following as the user who will run the renderer, from the download directory. Flatpak fetches the Freedesktop runtime from Flathub.
 
