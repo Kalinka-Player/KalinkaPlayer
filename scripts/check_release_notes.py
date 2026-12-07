@@ -122,14 +122,14 @@ def broken_guide_links(guide: str, files: Mapping[str, str]) -> Iterator[Problem
 
 
 def installer_docs(files: Mapping[str, str]) -> Dict[str, str]:
-    """The Markdown the installers link at main that is in the repository."""
+    """The installers' linked Markdown at main that ``files`` lacks and REPO has."""
     linked = {
         doc for path in INSTALLERS for doc, _ in _MAIN_DOC_LINK_RE.findall(files[path])
     }
     return {
         doc: (REPO / doc).read_text(encoding="utf-8")
         for doc in sorted(linked)
-        if (REPO / doc).is_file()
+        if doc not in files and (REPO / doc).is_file()
     }
 
 
