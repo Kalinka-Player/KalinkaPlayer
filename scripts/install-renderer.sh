@@ -115,10 +115,13 @@ fmt, arch, platform = sys.argv[1:4]
 os_id, version_id, id_like, ubuntu_codename, debian_codename = sys.argv[4:9]
 # Past releases, which derivatives name by codename; one missing here counts as new.
 CODENAMES = {
-    "ubuntu": {"bionic": "18.04", "focal": "20.04", "jammy": "22.04", "kinetic": "22.10",
-               "lunar": "23.04", "mantic": "23.10", "noble": "24.04", "oracular": "24.10",
-               "plucky": "25.04", "questing": "25.10", "resolute": "26.04"},
-    "debian": {"buster": "10", "bullseye": "11", "bookworm": "12", "trixie": "13"},
+    "ubuntu": {"xenial": "16.04", "bionic": "18.04", "cosmic": "18.10", "disco": "19.04",
+               "eoan": "19.10", "focal": "20.04", "groovy": "20.10", "hirsute": "21.04",
+               "impish": "21.10", "jammy": "22.04", "kinetic": "22.10", "lunar": "23.04",
+               "mantic": "23.10", "noble": "24.04", "oracular": "24.10", "plucky": "25.04",
+               "questing": "25.10", "resolute": "26.04"},
+    "debian": {"jessie": "8", "stretch": "9", "buster": "10", "bullseye": "11",
+               "bookworm": "12", "trixie": "13"},
 }
 data = json.load(sys.stdin)
 rel = None

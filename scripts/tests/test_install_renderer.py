@@ -312,6 +312,7 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
         for distro, version, fields in [
             ("linuxmint", "22", noble),
             ("pop", "24.04", noble),
+            ("pop", "21.10", {"ID_LIKE": "ubuntu debian", "UBUNTU_CODENAME": "impish"}),
             ("linuxmint", "6", {"ID_LIKE": "debian", "DEBIAN_CODENAME": "bookworm"}),
         ]:
             with self.subTest(distro=distro, version=version):
