@@ -153,8 +153,45 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
                     )
                     self.assertIn(FLATPAK_README, result.stderr)
                 else:
+                    bundle_arch = {"amd64": "x86_64"}.get(arch, arch)
+                    self.assertIn(
+                        f"This release has no Flatpak for {bundle_arch}, "
+                        "only for aarch64.",
+                        result.stderr,
+                    )
                     self.assertIn("browser player", result.stderr)
                     self.assertNotIn(FLATPAK_README, result.stderr)
+
+    @NEEDS_DPKG
+    def test_older_ubuntu_on_amd64_is_offered_the_x86_64_bundle(self):
+        self.platform("ubuntu", "24.04")
+        self.publish(
+            "kalinka-renderer-0.15.0.ubuntu-26.04.amd64.deb",
+            "kalinka-renderer-x86_64.flatpak",
+            "kalinka-renderer-aarch64.flatpak",
+        )
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 69, result.stderr)
+        self.assertIn(
+            "Download the renderer Flatpak: "
+            "https://example.test/kalinka-renderer-x86_64.flatpak",
+            result.stderr,
+        )
+        self.assertIn(FLATPAK_README, result.stderr)
+        self.assertNotIn("aarch64", result.stderr)
+        self.assertEqual(self.calls("apt"), [])
+
+    @NEEDS_DPKG
+    def test_a_release_without_bundles_says_it_has_none(self):
+        self.platform("ubuntu", "24.04")
+        self.publish("kalinka-renderer-0.15.0.ubuntu-26.04.amd64.deb")
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 69, result.stderr)
+        self.assertIn(
+            "This release has no Flatpak for x86_64. Use the browser player",
+            result.stderr,
+        )
+        self.assertNotIn(FLATPAK_README, result.stderr)
 
     @NEEDS_DPKG
     def test_ubuntu_2604_installs_only_its_native_package(self):

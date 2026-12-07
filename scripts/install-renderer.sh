@@ -103,7 +103,8 @@ else
   json="$(fetch "$API?per_page=30")" || die "could not query releases for $REPO"
 fi
 
-# Prints the tag, native package URL and matching Flatpak URL on separate lines. Debs are
+# Prints the tag, native package URL, matching Flatpak URL, this machine's
+# Flatpak arch and the arches the release has bundles for on separate lines. Debs are
 # platform-specific (built against one distro's sonames): prefer the exact
 # distro match, then another release of the same distro, then any deb of the
 # right arch — apt's dependency check will refuse it if the sonames don't fit.
@@ -146,9 +147,13 @@ elif fmt == "rpm":
                    if n.endswith(f".{arch}.rpm") and "debuginfo" not in n
                    and "debugsource" not in n), None)
 bundle_arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
+covered = sorted(n[len("kalinka-renderer-"):-len(".flatpak")] for n in names
+                 if n.startswith("kalinka-renderer-") and n.endswith(".flatpak"))
 print(rel["tag_name"])
 print(choice or "")
 print(names.get(f"kalinka-renderer-{bundle_arch}.flatpak", ""))
+print(bundle_arch)
+print(" and ".join(covered))
 PY
 parsed="$(printf '%s' "$json" | python3 "$PARSER" "$FORMAT" "$ARCH" "$PLATFORM")" \
   || die "failed to pick a package from the release"
@@ -156,6 +161,8 @@ parsed="$(printf '%s' "$json" | python3 "$PARSER" "$FORMAT" "$ARCH" "$PLATFORM")
 TAG="$(printf '%s\n' "$parsed" | sed -n '1p')"
 URL="$(printf '%s\n' "$parsed" | sed -n '2p')"
 BUNDLE_URL="$(printf '%s\n' "$parsed" | sed -n '3p')"
+BUNDLE_ARCH="$(printf '%s\n' "$parsed" | sed -n '4p')"
+BUNDLES_FOR="$(printf '%s\n' "$parsed" | sed -n '5p')"
 
 no_native_package() {
   echo ">> $TAG has no compatible native renderer for $PLATFORM ($ARCH)." >&2
@@ -163,7 +170,7 @@ no_native_package() {
     echo "   Download the renderer Flatpak: $BUNDLE_URL" >&2
     echo "   Installation instructions: $FLATPAK_README" >&2
   else
-    echo "   This release has no Flatpak for $ARCH. Use the browser player or a renderer on another machine." >&2
+    echo "   This release has no Flatpak for $BUNDLE_ARCH${BUNDLES_FOR:+, only for $BUNDLES_FOR}. Use the browser player or a renderer on another machine." >&2
   fi
   # EX_UNAVAILABLE lets install-release.sh continue without suggesting a retry.
   exit 69
