@@ -1367,10 +1367,15 @@ class TestMusicBrainzInReleaseTrackLookup:
             "kalinka_plugin_localfiles.enricher.musicbrainz_plugin.musicbrainzngs.get_release_by_id",
             fake_get,
         )
-        # "A1 In the flesh" is ambiguous in the release, so it falls back to search.
+        searched = []
+
+        def fake_search(query, **kw):
+            searched.append(query)
+            return {"recording-list": []}
+
         monkeypatch.setattr(
             "kalinka_plugin_localfiles.enricher.musicbrainz_plugin.musicbrainzngs.search_recordings",
-            lambda *a, **kw: {"recording-list": []},
+            fake_search,
         )
         for title in ("A1 In the flesh", "A2 The thin ice", "B2 Empty spaces"):
             await plugin.enrich_track(
@@ -1383,6 +1388,8 @@ class TestMusicBrainzInReleaseTrackLookup:
                 }
             )
         assert fetch_count["n"] == 1
+        # "A1 In the flesh" is ambiguous in the release, so it falls back to search.
+        assert searched == ["A1 In the flesh"]
 
     @pytest.mark.asyncio
     async def test_seeds_cache_on_album_enrichment(self, monkeypatch):
