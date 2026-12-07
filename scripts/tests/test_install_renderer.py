@@ -194,6 +194,19 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
         self.assertNotIn(FLATPAK_README, result.stderr)
 
     @NEEDS_DPKG
+    def test_older_ubuntu_with_a_supervisor_asked_for_hears_of_the_bundle(self):
+        self.platform("ubuntu", "24.04")
+        self.env["KALINKA_SUPERVISOR"] = "1"
+        self.env["DPKG_ARCH"] = "arm64"
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 69, result.stderr)
+        self.assertNotIn("Debian-based systems only", result.stderr)
+        self.assertIn(
+            "https://example.test/kalinka-renderer-aarch64.flatpak", result.stderr
+        )
+        self.assertEqual(self.calls("apt"), [])
+
+    @NEEDS_DPKG
     def test_ubuntu_2604_installs_only_its_native_package(self):
         self.platform("ubuntu", "26.04")
         self.publish(
