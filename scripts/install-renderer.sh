@@ -72,10 +72,7 @@ fi
 
 have python3 || die "python3 is required to parse the release metadata"
 
-# Older Ubuntu cannot load the libraries used by the native renderer. After the
-# supervisor check, which is about the system, not the renderer's format: the
-# owner who asked for a supervisor there hears about the Flatpak, not that
-# Ubuntu is not Debian-based.
+# After the supervisor check, so older Ubuntu asking for one hears of the Flatpak.
 if [ "$FORMAT" = deb ] && [ "$ID" = ubuntu ] && dpkg --compare-versions "${VERSION_ID:-0}" lt 26.04; then
   FORMAT=flatpak
 fi
@@ -165,11 +162,9 @@ PY
 parsed="$(printf '%s' "$json" | python3 "$PARSER" "$FORMAT" "$ARCH" "$PLATFORM")" \
   || die "failed to pick a package from the release"
 
-TAG="$(printf '%s\n' "$parsed" | sed -n '1p')"
-URL="$(printf '%s\n' "$parsed" | sed -n '2p')"
-BUNDLE_URL="$(printf '%s\n' "$parsed" | sed -n '3p')"
-BUNDLE_ARCH="$(printf '%s\n' "$parsed" | sed -n '4p')"
-BUNDLES_FOR="$(printf '%s\n' "$parsed" | sed -n '5p')"
+mapfile -t fields <<< "$parsed"
+TAG="${fields[0]}" URL="${fields[1]:-}" BUNDLE_URL="${fields[2]:-}"
+BUNDLE_ARCH="${fields[3]:-}" BUNDLES_FOR="${fields[4]:-}"
 
 no_native_package() {
   echo ">> $TAG has no compatible native renderer for $PLATFORM ($ARCH)." >&2
