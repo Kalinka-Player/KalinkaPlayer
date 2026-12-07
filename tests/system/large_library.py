@@ -9,17 +9,16 @@ of MusicBrainz requests.
 
 from __future__ import annotations
 
-import os
 import shutil
 import sqlite3
-import time
 from pathlib import Path
 
 import numpy as np
 import soundfile
 import sqlite_vec
 from kalinka_plugin_localfiles.embedding_utils import CLAP_MODEL_VERSION, encode_embedding
-from mutagen.flac import FLAC
+
+from library_files import tag_as_settled
 
 TRACKS_PER_ALBUM = 12
 ALBUMS_PER_ARTIST = 3
@@ -42,12 +41,8 @@ def _template(directory: Path) -> Path:
 def plant_synthetic_library(root: Path, tracks: int, scratch: Path) -> None:
     """Fill ``root`` with ``tracks`` tagged files, twelve to an album and
     three albums to an artist.
-
-    Their mtime is set two hours back: the indexer holds a file written
-    moments ago until it has stopped changing.
     """
     template = _template(scratch)
-    written_at = time.time() - 7200
     planted = 0
     album = 0
     while planted < tracks:
@@ -59,14 +54,7 @@ def plant_synthetic_library(root: Path, tracks: int, scratch: Path) -> None:
             title = f"Song {album:04d}-{number:02d}"
             path = folder / f"{number:02d} {title}.flac"
             shutil.copyfile(template, path)
-            tags = FLAC(path)
-            tags["artist"] = artist_name
-            tags["albumartist"] = artist_name
-            tags["album"] = album_name
-            tags["title"] = title
-            tags["tracknumber"] = str(number)
-            tags.save()
-            os.utime(path, (written_at, written_at))
+            tag_as_settled(path, artist=artist_name, album=album_name, title=title, number=number)
             planted += 1
         album += 1
 
