@@ -33,7 +33,7 @@ async def test_an_unstubbed_search_fails_at_its_first_request(
     request, musicbrainz_refusals
 ):
     """The plugin catches Exception around the search; the guard's failure
-    still reaches the test, after one request rather than eight retries."""
+    still reaches the test, at its first request."""
     plugin = make_mb_plugin()
     plugin.db_manager.get_album_by_id = async_returning(
         {"id": "a", "title": "The Wall"}

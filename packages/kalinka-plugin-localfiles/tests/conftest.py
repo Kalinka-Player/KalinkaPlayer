@@ -41,6 +41,9 @@ def musicbrainz_refusals(request, monkeypatch):
         refused.append(f"{req.get_method()} {req.get_full_url()}")
         pytest.fail(f"{test} sent an unpatched MusicBrainz request: {refused[-1]}")
 
+    # Unset, _mb_request raises a UsageError the plugins swallow before _safe_read.
+    if not musicbrainzngs.musicbrainz._useragent:
+        monkeypatch.setattr(musicbrainzngs.musicbrainz, "_useragent", "kalinka-tests/0")
     monkeypatch.setattr(musicbrainzngs.musicbrainz, "_safe_read", refuse)
     yield refused
     if refused:
