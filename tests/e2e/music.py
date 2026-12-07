@@ -3,14 +3,13 @@ files, written by the tests themselves, so nothing is downloaded."""
 
 from __future__ import annotations
 
-import os
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import soundfile
-from mutagen.flac import FLAC
+
+from library_files import tag_as_settled
 
 SOURCE = "localfiles"
 
@@ -40,16 +39,8 @@ def track_path(music_dir: Path, number: int, title: str) -> Path:
 
 def plant_album(music_dir: Path) -> None:
     silence = np.zeros((TRACK_SECONDS * SAMPLE_RATE, 2), dtype="int16")
-    # Older than the indexer's upload window, as a library someone has is.
-    settled = time.time() - 3600
     for number, title in enumerate(TITLES, start=1):
         path = track_path(music_dir, number, title)
         path.parent.mkdir(parents=True, exist_ok=True)
         soundfile.write(str(path), silence, SAMPLE_RATE, format="FLAC")
-        tags = FLAC(str(path))
-        tags["title"] = title
-        tags["artist"] = ARTIST
-        tags["album"] = ALBUM
-        tags["tracknumber"] = str(number)
-        tags.save()
-        os.utime(path, (settled, settled))
+        tag_as_settled(path, artist=ARTIST, album=ALBUM, title=title, number=number)
