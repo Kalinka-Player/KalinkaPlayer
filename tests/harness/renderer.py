@@ -1,14 +1,24 @@
 """A renderer on the real wire: the websocket the kalinka-renderer binary uses.
 
 It registers, accepts the one playback session the server offers it, and
-records the URI of every source it is told to play — which is how the test
-learns the address the server hands out for a track, since that address is
-minted per renderer against the one it dialed in on.
+answers commands as the native player's graph does: a source enqueued onto an
+idle graph starts, from its start offset; removing the playing source hands
+over to the next one queued; pause, resume, seek and stop come back as the
+playback states the native player reports. The position runs on the wall clock
+while it plays, and a track never ends on its own. Its link can drop and come
+back, the session kept as the native renderer keeps it, or the renderer can
+come back restarted, without one.
+
+It records every source it is told to play — which is how a test learns the
+address the server hands out for a track, since that address is minted per
+renderer against the one it dialed in on.
 """
 
 from __future__ import annotations
 
+import contextlib
 import queue
+import socket
 import threading
 import time
 import uuid
@@ -24,37 +34,50 @@ _HANDSHAKE_TIMEOUT_S = 30.0
 
 
 class FakeRenderer:
-    RENDERER_ID = "kalinka-system-test-renderer"
+    RENDERER_ID = "kalinka-test-renderer"
 
     def __init__(self, base_url: str) -> None:
         self._url = base_url.replace("http://", "ws://", 1) + "/renderer/ws"
+        self._link = contextlib.ExitStack()
         self._ws = None
         self._pump: Optional[threading.Thread] = None
+        self._sending = threading.Lock()
+        self._instance_id = str(uuid.uuid4())
         self._session_id: Optional[str] = None
         self._message_id = 0
+        self._sources: dict[str, pb.Source] = {}
         self._current: Optional[str] = None
         self._queued: list[str] = []
-        self.server_id: Optional[str] = None
-        self.sources: queue.Queue[str] = queue.Queue()
+        self._position_ms = 0
+        # When the current source last started moving; None while it holds.
+        self._moving_since: Optional[float] = None
+        self.welcome: Optional[pb.Welcome] = None
+        self.sources: queue.Queue[pb.Source] = queue.Queue()
 
     def __enter__(self) -> "FakeRenderer":
-        self._ws = connect(self._url, open_timeout=_HANDSHAKE_TIMEOUT_S)
-        self._send(self._hello())
-        deadline = time.monotonic() + _HANDSHAKE_TIMEOUT_S
-        while self.server_id is None:
-            env = self._receive(deadline - time.monotonic())
-            if env.WhichOneof("payload") == "welcome":
-                self.server_id = env.welcome.server_id
-        self._pump = threading.Thread(target=self._run, daemon=True)
-        self._pump.start()
+        self._connect()
         return self
 
     def __exit__(self, *exc_info) -> None:
-        self._ws.close()
+        env = self._envelope()
+        env.goodbye.reason = pb.Goodbye.REASON_SHUTDOWN
+        try:
+            self._send(env)
+        except (ConnectionClosed, OSError):
+            pass
+        self._link.close()
         self._pump.join(timeout=10)
 
-    def next_source(self, timeout: float) -> str:
-        """The URI of the next source the server asked this renderer to play."""
+    @property
+    def server_id(self) -> str:
+        return self.welcome.server_id
+
+    @property
+    def in_session(self) -> bool:
+        return self._session_id is not None
+
+    def next_source(self, timeout: float) -> pb.Source:
+        """The next source the server asked this renderer to play."""
         return self.sources.get(timeout=timeout)
 
     def forget_sources(self) -> None:
@@ -65,6 +88,37 @@ class FakeRenderer:
                 self.sources.get_nowait()
             except queue.Empty:
                 return
+
+    def drop_link(self) -> None:
+        """The network goes: the socket dies without a goodbye, and the
+        renderer plays on, keeping its session for the link's return."""
+        self._ws.socket.shutdown(socket.SHUT_RDWR)
+        self._pump.join(timeout=10)
+        self._link.close()
+
+    def reconnect(self, *, restarted: bool = False) -> None:
+        """Dial in again after :meth:`drop_link`: still playing, with the
+        Hello naming the session kept, or ``restarted`` — a new instance with
+        nothing playing and no session."""
+        if restarted:
+            self._instance_id = str(uuid.uuid4())
+            self._session_id = None
+            self._end_playback()
+        self._connect()
+
+    def _connect(self) -> None:
+        self._ws = self._link.enter_context(
+            connect(self._url, open_timeout=_HANDSHAKE_TIMEOUT_S)
+        )
+        self._send(self._hello())
+        deadline = time.monotonic() + _HANDSHAKE_TIMEOUT_S
+        self.welcome = None
+        while self.welcome is None:
+            env = self._receive(deadline - time.monotonic())
+            if env.WhichOneof("payload") == "welcome":
+                self.welcome = env.welcome
+        self._pump = threading.Thread(target=self._run, daemon=True)
+        self._pump.start()
 
     def _run(self) -> None:
         while True:
@@ -78,8 +132,7 @@ class FakeRenderer:
                 self._accept_session()
             elif payload == "session_close":
                 self._session_id = None
-                self._queued.clear()
-                self._current = None
+                self._end_playback()
             elif payload == "command":
                 self._handle(env.command)
             elif payload == "goodbye":
@@ -89,19 +142,32 @@ class FakeRenderer:
         op = command.WhichOneof("op")
         if op in ("set_source", "enqueue_source"):
             source = getattr(command, op).source
-            self.sources.put(source.uri)
-            self._enqueue(source.source_token)
+            self.sources.put(source)
+            self._sources[source.source_token] = source
+            if op == "set_source":
+                self._queued.clear()
+                self._start(source.source_token)
+            else:
+                self._enqueue(source.source_token)
         elif op == "remove_source":
             self._remove(command.remove_source.source_token)
-        elif op in ("clear_queue", "stop"):
-            self._queued.clear()
-            self._current = None
+        elif op == "clear_queue":
+            self._finish(self._current)
+        elif op == "pause":
+            self._pause()
+        elif op == "resume":
+            self._resume()
+        elif op == "seek":
+            self._seek(command.seek.position_ms)
+        elif op == "stop":
+            had_current = self._current is not None
+            self._end_playback()
+            if had_current:
+                self._report(pb.PLAYBACK_STATE_STOPPED)
         elif op == "request_snapshot":
             self._send(self._snapshot())
 
     def _enqueue(self, source_token: str) -> None:
-        """Enqueueing onto an idle graph starts it; onto a busy one it waits,
-        which is what the native renderer does."""
         if self._current is None:
             self._start(source_token)
         else:
@@ -112,9 +178,88 @@ class FakeRenderer:
             if source_token in self._queued:
                 self._queued.remove(source_token)
             return
-        self._current = None
         if self._queued:
             self._start(self._queued.pop(0))
+        else:
+            self._finish(source_token)
+
+    def _finish(self, source_token: Optional[str]) -> None:
+        self._end_playback()
+        if source_token is not None:
+            self._report(pb.PLAYBACK_STATE_FINISHED, source_token)
+
+    def _end_playback(self) -> None:
+        self._current = None
+        self._queued.clear()
+        self._position_ms = 0
+        self._moving_since = None
+
+    def _start(self, source_token: str) -> None:
+        previous, self._current = self._current, source_token
+        self._position_ms = self._sources[source_token].start_offset_ms
+        env = self._envelope()
+        env.source_changed.source_token = source_token
+        if previous is not None:
+            env.source_changed.previous_source_token = previous
+        env.source_changed.at_unix_ms = _now_ms()
+        self._send(env)
+        self._report(pb.PLAYBACK_STATE_PREPARING)
+        self._moving_since = time.monotonic()
+        self._report(pb.PLAYBACK_STATE_PLAYING)
+
+    def _pause(self) -> None:
+        if self._current is None or self._moving_since is None:
+            return
+        self._position_ms = self._position()
+        self._moving_since = None
+        self._report(pb.PLAYBACK_STATE_PAUSED)
+
+    def _resume(self) -> None:
+        if self._current is None or self._moving_since is not None:
+            return
+        self._moving_since = time.monotonic()
+        self._report(pb.PLAYBACK_STATE_PLAYING)
+
+    def _seek(self, position_ms: int) -> None:
+        """The native pipeline re-buffers on a seek, then carries on as it was."""
+        if self._current is None:
+            return
+        moving = self._moving_since is not None
+        self._position_ms = position_ms
+        self._moving_since = None
+        self._report(pb.PLAYBACK_STATE_PREPARING)
+        if moving:
+            self._moving_since = time.monotonic()
+            self._report(pb.PLAYBACK_STATE_PLAYING)
+        else:
+            self._report(pb.PLAYBACK_STATE_PAUSED)
+
+    def _position(self) -> int:
+        if self._moving_since is None:
+            return self._position_ms
+        return self._position_ms + int((time.monotonic() - self._moving_since) * 1000)
+
+    def _state(self) -> int:
+        if self._current is None:
+            return pb.PLAYBACK_STATE_STOPPED
+        if self._moving_since is None:
+            return pb.PLAYBACK_STATE_PAUSED
+        return pb.PLAYBACK_STATE_PLAYING
+
+    def _report(self, state: int, source_token: Optional[str] = None) -> None:
+        env = self._envelope()
+        changed = env.playback_state_changed
+        changed.state = state
+        token = source_token or self._current
+        if token is not None:
+            changed.source_token = token
+        changed.position_ms = self._position()
+        changed.position_valid = state in (
+            pb.PLAYBACK_STATE_PLAYING,
+            pb.PLAYBACK_STATE_PAUSED,
+        )
+        changed.at_unix_ms = _now_ms()
+        self._send(env)
 
     def _accept_session(self) -> None:
         env = self._envelope()
@@ -123,26 +268,18 @@ class FakeRenderer:
         self._send(env)
         self._send(self._snapshot())
 
-    def _start(self, source_token: str) -> None:
-        self._current = source_token
-        env = self._envelope()
-        env.source_changed.source_token = source_token
-        env.source_changed.at_unix_ms = _now_ms()
-        self._send(env)
-        env = self._envelope()
-        state = env.playback_state_changed
-        state.state = pb.PLAYBACK_STATE_PLAYING
-        state.source_token = source_token
-        state.position_valid = True
-        state.at_unix_ms = _now_ms()
-        self._send(env)
-
     def _snapshot(self) -> pb.Envelope:
         env = self._envelope()
-        env.state_snapshot.playback_state = pb.PLAYBACK_STATE_STOPPED
-        env.state_snapshot.captured_at_unix_ms = _now_ms()
-        env.state_snapshot.volume.supported = False
-        env.state_snapshot.volume.backend = pb.VOLUME_BACKEND_NONE
+        snapshot = env.state_snapshot
+        snapshot.playback_state = self._state()
+        if self._current is not None:
+            snapshot.current_source.CopyFrom(self._sources[self._current])
+            snapshot.position_ms = self._position()
+            snapshot.position_valid = True
+        snapshot.queued_source_tokens.extend(self._queued)
+        snapshot.captured_at_unix_ms = _now_ms()
+        snapshot.volume.supported = False
+        snapshot.volume.backend = pb.VOLUME_BACKEND_NONE
         return env
 
     def _hello(self) -> pb.Envelope:
@@ -151,11 +288,14 @@ class FakeRenderer:
         hello.protocol_versions.min = PROTOCOL_VERSION
         hello.protocol_versions.max = PROTOCOL_VERSION
         hello.renderer_id = self.RENDERER_ID
-        hello.instance_id = str(uuid.uuid4())
-        hello.friendly_name = "System test renderer"
+        hello.instance_id = self._instance_id
+        hello.friendly_name = "Test renderer"
         hello.software_version = "0.0.0"
         hello.kind = pb.RENDERER_KIND_NATIVE
         hello.platform.os = "linux"
+        if self._session_id is not None:
+            hello.active_session_id = self._session_id
+            hello.session_owner_server_id = self.server_id
         return env
 
     def _envelope(self) -> pb.Envelope:
@@ -167,7 +307,8 @@ class FakeRenderer:
         return env
 
     def _send(self, env: pb.Envelope) -> None:
-        self._ws.send(env.SerializeToString())
+        with self._sending:
+            self._ws.send(env.SerializeToString())
 
     def _receive(self, timeout: Optional[float]) -> pb.Envelope:
         env = pb.Envelope()

@@ -146,7 +146,7 @@ def test_renderer_is_handed_a_track_url_on_this_server(kalinka, planted, library
             kalinka.post("/queue/add", json=[_entity(row["id"])])
             try:
                 kalinka.put("/queue/play")
-                uri = renderer.next_source(RENDERER_TIMEOUT_S)
+                uri = renderer.next_source(RENDERER_TIMEOUT_S).uri
                 assert uri == f"{kalinka.base_url}{CONTENT}/{row['id']}"
                 served = kalinka.raw("GET", uri)
                 assert served.status_code == 200
