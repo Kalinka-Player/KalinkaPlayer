@@ -10,15 +10,11 @@ from pathlib import Path
 
 INSTALLER = Path(__file__).resolve().parents[1] / "install-renderer.sh"
 BASH = shutil.which("bash")
-DPKG = shutil.which("dpkg")
 FLATPAK_README = (
     "https://github.com/Kalinka-Player/KalinkaPlayer/blob/main/"
     "packages/kalinka-renderer/flatpak/README.md"
 )
 RELEASE = "kalinka-renderer-v0.15.0"
-NEEDS_DPKG = unittest.skipUnless(
-    DPKG, "the installer compares Ubuntu versions with dpkg"
-)
 
 
 class RendererInstallerTests(unittest.TestCase):
@@ -47,12 +43,7 @@ class RendererInstallerTests(unittest.TestCase):
             )
         )
         self.command("id", "#!/bin/sh\necho 0\n")
-        self.command(
-            "dpkg",
-            '#!/bin/sh\n[ "$1" = --print-architecture ] '
-            '&& { echo "$DPKG_ARCH"; exit 0; }\n'
-            f'exec {DPKG} "$@"\n',
-        )
+        self.command("dpkg", '#!/bin/sh\necho "$DPKG_ARCH"\n')
         self.command(
             "curl",
             """#!/usr/bin/env python3
@@ -96,8 +87,11 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
         path.write_text(contents)
         path.chmod(0o755)
 
-    def platform(self, distro, version):
-        (self.root / "os-release").write_text(f'ID={distro}\nVERSION_ID="{version}"\n')
+    def platform(self, distro, version, **fields):
+        fields = {"ID": distro, "VERSION_ID": version, **fields}
+        (self.root / "os-release").write_text(
+            "".join(f'{key}="{value}"\n' for key, value in fields.items())
+        )
 
     def publish(self, *names):
         (self.root / "release.json").write_text(
@@ -125,6 +119,14 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
             else []
         )
 
+    def installed(self):
+        return [
+            Path(a).name
+            for call in self.calls("apt")
+            for a in call
+            if a.endswith(".deb")
+        ]
+
     def run_installer(self):
         for log in self.root.glob("*.jsonl"):
             log.unlink()
@@ -137,7 +139,6 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
             check=False,
         )
 
-    @NEEDS_DPKG
     def test_older_ubuntu_offers_only_a_bundle_in_the_selected_release(self):
         self.platform("ubuntu", "24.04")
         for arch in ["amd64", "arm64", "armhf"]:
@@ -162,7 +163,6 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
                     self.assertIn("browser player", result.stderr)
                     self.assertNotIn(FLATPAK_README, result.stderr)
 
-    @NEEDS_DPKG
     def test_older_ubuntu_on_amd64_is_offered_the_x86_64_bundle(self):
         self.platform("ubuntu", "24.04")
         self.publish(
@@ -181,7 +181,6 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
         self.assertNotIn("aarch64", result.stderr)
         self.assertEqual(self.calls("apt"), [])
 
-    @NEEDS_DPKG
     def test_a_release_without_bundles_says_it_has_none(self):
         self.platform("ubuntu", "24.04")
         self.publish("kalinka-renderer-0.15.0.ubuntu-26.04.amd64.deb")
@@ -193,7 +192,6 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
         )
         self.assertNotIn(FLATPAK_README, result.stderr)
 
-    @NEEDS_DPKG
     def test_older_ubuntu_with_a_supervisor_asked_for_hears_of_the_bundle(self):
         self.platform("ubuntu", "24.04")
         self.env["KALINKA_SUPERVISOR"] = "1"
@@ -207,7 +205,6 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
         self.assertIn("The supervisor was not installed either", result.stderr)
         self.assertEqual(self.calls("apt"), [])
 
-    @NEEDS_DPKG
     def test_ubuntu_2604_installs_only_its_native_package(self):
         self.platform("ubuntu", "26.04")
         self.publish(
@@ -216,20 +213,15 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
         )
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stderr)
-        installed = [
-            Path(a).name
-            for call in self.calls("apt")
-            for a in call
-            if a.endswith(".deb")
-        ]
-        self.assertEqual(installed, ["kalinka-renderer-0.15.0.ubuntu-26.04.amd64.deb"])
+        self.assertEqual(
+            self.installed(), ["kalinka-renderer-0.15.0.ubuntu-26.04.amd64.deb"]
+        )
         self.assertIn(f">> Done. {RELEASE} installed.", result.stdout)
         self.assertFalse(
             any(url.endswith(".flatpak") for url in self.calls("requests"))
         )
         self.assertNotIn("Flatpak", result.stdout + result.stderr)
 
-    @NEEDS_DPKG
     def test_debian_before_13_is_refused_before_any_download_or_apt(self):
         self.publish(
             "kalinka-renderer-0.15.0.debian-13.amd64.deb",
@@ -269,7 +261,6 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
                             result.stderr,
                         )
 
-    @NEEDS_DPKG
     def test_debian_13_and_testing_install_their_native_package(self):
         self.publish(
             "kalinka-renderer-0.15.0.debian-13.amd64.deb",
@@ -286,23 +277,98 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
                 self.env["DPKG_ARCH"] = arch
                 result = self.run_installer()
                 self.assertEqual(result.returncode, 0, result.stderr)
-                installed = [
-                    Path(a).name
-                    for call in self.calls("apt")
-                    for a in call
-                    if a.endswith(".deb")
-                ]
-                self.assertEqual(installed, [f"kalinka-renderer-0.15.0.{deb}.deb"])
+                self.assertEqual(
+                    self.installed(), [f"kalinka-renderer-0.15.0.{deb}.deb"]
+                )
                 self.assertIn(f">> Done. {RELEASE} installed.", result.stdout)
 
+    def test_the_release_s_oldest_deb_for_a_distro_sets_which_releases_get_one(self):
+        for debs, version, installs in [
+            (["debian-14"], "13", None),
+            (["debian-14"], "14", "debian-14"),
+            (["debian-12", "debian-13"], "12", "debian-12"),
+        ]:
+            with self.subTest(debs=debs, version=version):
+                self.publish(*(f"kalinka-renderer-0.15.0.{d}.amd64.deb" for d in debs))
+                self.platform("debian", version)
+                result = self.run_installer()
+                if installs:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(
+                        self.installed(),
+                        [f"kalinka-renderer-0.15.0.{installs}.amd64.deb"],
+                    )
+                else:
+                    self.assertEqual(result.returncode, 69, result.stderr)
+                    self.assertEqual(self.calls("apt"), [])
+
+    def test_a_derivative_of_an_older_release_is_refused_before_apt(self):
+        self.publish(
+            "kalinka-renderer-0.15.0.debian-13.amd64.deb",
+            "kalinka-renderer-0.15.0.ubuntu-26.04.amd64.deb",
+            "kalinka-renderer-x86_64.flatpak",
+        )
+        noble = {"ID_LIKE": "ubuntu debian", "UBUNTU_CODENAME": "noble"}
+        for distro, version, fields in [
+            ("linuxmint", "22", noble),
+            ("pop", "24.04", noble),
+            ("linuxmint", "6", {"ID_LIKE": "debian", "DEBIAN_CODENAME": "bookworm"}),
+        ]:
+            with self.subTest(distro=distro, version=version):
+                self.platform(distro, version, **fields)
+                result = self.run_installer()
+                self.assertEqual(result.returncode, 69, result.stderr)
+                self.assertEqual(self.calls("apt"), [])
+                self.assertFalse(
+                    any(url.endswith(".deb") for url in self.calls("requests"))
+                )
+                self.assertIn(
+                    f">> {RELEASE} has no compatible native renderer for "
+                    f"{distro}-{version} (amd64).",
+                    result.stderr,
+                )
+                self.assertIn(
+                    "https://example.test/kalinka-renderer-x86_64.flatpak",
+                    result.stderr,
+                )
+
+    def test_a_derivative_of_a_built_release_installs_its_deb(self):
+        self.publish(
+            "kalinka-renderer-0.15.0.debian-13.amd64.deb",
+            "kalinka-renderer-0.15.0.ubuntu-26.04.amd64.deb",
+        )
+        for distro, version, fields, deb in [
+            (
+                "linuxmint",
+                "23",
+                {"ID_LIKE": "ubuntu debian", "UBUNTU_CODENAME": "resolute"},
+                "ubuntu-26.04",
+            ),
+            (
+                "linuxmint",
+                "7",
+                {"ID_LIKE": "debian", "DEBIAN_CODENAME": "trixie"},
+                "debian-13",
+            ),
+        ]:
+            with self.subTest(distro=distro, version=version):
+                self.platform(distro, version, **fields)
+                result = self.run_installer()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    self.installed(), [f"kalinka-renderer-0.15.0.{deb}.amd64.deb"]
+                )
+                self.assertNotIn("no deb built for", result.stderr)
+
     def test_incompatible_deb_offers_an_existing_bundle(self):
-        self.platform("linuxmint", "22")
+        """A derivative naming no older release it is built on still gets apt's say."""
+        self.platform("kali", "2026.1", ID_LIKE="debian")
         self.env["APT_FAILS"] = "1"
         self.publish("renderer.debian-13.amd64.deb", "kalinka-renderer-x86_64.flatpak")
         result = self.run_installer()
         self.assertEqual(result.returncode, 69, result.stderr)
         self.assertNotEqual(self.calls("apt"), [])
-        self.assertIn("this release has no deb built for linuxmint-22", result.stderr)
+        self.assertIn("this release has no deb built for kali-2026.1", result.stderr)
         self.assertIn(
             "https://example.test/kalinka-renderer-x86_64.flatpak", result.stderr
         )

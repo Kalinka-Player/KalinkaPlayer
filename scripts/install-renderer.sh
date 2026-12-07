@@ -8,7 +8,8 @@
 # package matching THIS machine — the .deb on Debian/Ubuntu, the .rpm on
 # Fedora — for its architecture, and the package's systemd unit starts the
 # renderer immediately and on every boot. Where no native package fits, as on
-# Debian before 13, Ubuntu before 26.04 or a system with neither dpkg nor rpm,
+# a Debian or Ubuntu older than every deb the release has for it (a derivative
+# counts as the release it is built on) or a system with neither dpkg nor rpm,
 # it names the release's Flatpak bundle for the machine, if any, and exits 69.
 #
 # Usage:
@@ -40,7 +41,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 die() { echo "error: $*" >&2; exit 1; }
 
 # --- detect package format, distro and architecture ---------------------------
-ID="" VERSION_ID=""
+ID="" VERSION_ID="" ID_LIKE="" UBUNTU_CODENAME="" DEBIAN_CODENAME=""
 [ -r /etc/os-release ] && . /etc/os-release
 PLATFORM="${ID:-unknown}-${VERSION_ID:-unknown}"
 
@@ -71,18 +72,6 @@ if [ "${KALINKA_SUPERVISOR:-0}" = 1 ]; then
 fi
 
 have python3 || die "python3 is required to parse the release metadata"
-
-# The debs need Debian 13's or Ubuntu 26.04's libraries; Debian testing names no VERSION_ID.
-case "$ID" in
-  debian|raspbian) NATIVE_SINCE=13 ;;
-  ubuntu) NATIVE_SINCE=26.04 ;;
-  *) NATIVE_SINCE="" ;;
-esac
-# After the supervisor check, so an older system asking for one hears of the Flatpak.
-if [ "$FORMAT" = deb ] && [ -n "$NATIVE_SINCE" ] && [ -n "$VERSION_ID" ] \
-   && dpkg --compare-versions "$VERSION_ID" lt "$NATIVE_SINCE"; then
-  FORMAT=flatpak
-fi
 
 AUTH=()
 [ -n "${GITHUB_TOKEN:-}" ] && AUTH=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
@@ -121,8 +110,16 @@ cleanup() { rm -rf "$PARSER" ${TMPDIR_DL:+"$TMPDIR_DL"}; }
 trap cleanup EXIT
 
 cat > "$PARSER" <<'PY'
-import sys, json
+import sys, json, re
 fmt, arch, platform = sys.argv[1:4]
+os_id, version_id, id_like, ubuntu_codename, debian_codename = sys.argv[4:9]
+# Past releases, which derivatives name by codename; one missing here counts as new.
+CODENAMES = {
+    "ubuntu": {"bionic": "18.04", "focal": "20.04", "jammy": "22.04", "kinetic": "22.10",
+               "lunar": "23.04", "mantic": "23.10", "noble": "24.04", "oracular": "24.10",
+               "plucky": "25.04", "questing": "25.10", "resolute": "26.04"},
+    "debian": {"buster": "10", "bullseye": "11", "bookworm": "12", "trixie": "13"},
+}
 data = json.load(sys.stdin)
 rel = None
 if isinstance(data, list):
@@ -138,11 +135,37 @@ if not rel:
     sys.stderr.write("no kalinka-renderer-v* release found\n")
     sys.exit(1)
 names = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
+
+def built_for(name):
+    m = re.search(r"\.([a-z][a-z0-9]*)-([a-z0-9.]+?)\.[a-z0-9]+\.deb$", name)
+    return (m[1], m[2]) if m else (None, None)
+
+def numeric(release):
+    if re.fullmatch(r"[0-9]+(\.[0-9]+)*", release):
+        return tuple(map(int, release.split(".")))
+    return None
+
+built = [built_for(n) for n in names if n.endswith(".deb")]
+built_distros = {d for d, _ in built}
+
+# A derivative takes the debs of the distro in its ID_LIKE, at the release its codename names.
+def deb_distro():
+    if os_id in built_distros:
+        return os_id, version_id
+    codenames = {"ubuntu": ubuntu_codename, "debian": debian_codename}
+    for parent in id_like.split():
+        if parent in codenames and parent in built_distros:
+            return parent, CODENAMES[parent].get(codenames[parent], "")
+    return os_id, version_id
+
+distro, release = deb_distro()
+floors = [numeric(r) for d, r in built if d == distro and numeric(r)]
+too_old = bool(floors) and numeric(release) is not None and numeric(release) < min(floors)
 choice = None
-if fmt == "deb":
+if fmt == "deb" and not too_old:
     debs = sorted(n for n in names if n.endswith(f".{arch}.deb"))
-    exact = [n for n in debs if n.endswith(f".{platform}.{arch}.deb")]
-    family = [n for n in debs if f".{platform.split('-')[0]}-" in n]
+    exact = [n for n in debs if built_for(n) == (distro, release)]
+    family = [n for n in debs if built_for(n)[0] == distro]
     pick = next(iter(exact or family or debs), None)
     choice = names[pick] if pick else None
     if pick and not exact:
@@ -162,7 +185,8 @@ print(names.get(f"kalinka-renderer-{bundle_arch}.flatpak", ""))
 print(bundle_arch)
 print(" and ".join(covered))
 PY
-parsed="$(printf '%s' "$json" | python3 "$PARSER" "$FORMAT" "$ARCH" "$PLATFORM")" \
+parsed="$(printf '%s' "$json" | python3 "$PARSER" "$FORMAT" "$ARCH" "$PLATFORM" \
+  "$ID" "$VERSION_ID" "$ID_LIKE" "$UBUNTU_CODENAME" "$DEBIAN_CODENAME")" \
   || die "failed to pick a package from the release"
 
 mapfile -t fields <<< "$parsed"
