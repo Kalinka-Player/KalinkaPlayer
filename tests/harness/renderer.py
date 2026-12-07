@@ -110,13 +110,17 @@ class FakeRenderer:
         self._ws = self._link.enter_context(
             connect(self._url, open_timeout=_HANDSHAKE_TIMEOUT_S)
         )
-        self._send(self._hello())
-        deadline = time.monotonic() + _HANDSHAKE_TIMEOUT_S
-        self.welcome = None
-        while self.welcome is None:
-            env = self._receive(deadline - time.monotonic())
-            if env.WhichOneof("payload") == "welcome":
-                self.welcome = env.welcome
+        try:
+            self._send(self._hello())
+            deadline = time.monotonic() + _HANDSHAKE_TIMEOUT_S
+            self.welcome = None
+            while self.welcome is None:
+                env = self._receive(deadline - time.monotonic())
+                if env.WhichOneof("payload") == "welcome":
+                    self.welcome = env.welcome
+        except BaseException:
+            self._link.close()
+            raise
         self._pump = threading.Thread(target=self._run, daemon=True)
         self._pump.start()
 
@@ -299,15 +303,16 @@ class FakeRenderer:
         return env
 
     def _envelope(self) -> pb.Envelope:
-        self._message_id += 1
         env = pb.Envelope()
-        env.message_id = self._message_id
         if self._session_id:
             env.session_id = self._session_id
         return env
 
     def _send(self, env: pb.Envelope) -> None:
+        # The pump and the test's thread both send; ids stay unique and in order.
         with self._sending:
+            self._message_id += 1
+            env.message_id = self._message_id
             self._ws.send(env.SerializeToString())
 
     def _receive(self, timeout: Optional[float]) -> pb.Envelope:

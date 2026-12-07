@@ -8,8 +8,7 @@ from waiting import wait_until
 
 RENDERER_TIMEOUT_S = 30.0
 SEEK_MS = 30_000
-# How far the server may carry a reported position on before it says where
-# playback is.
+# Leeway for the server running the renderer's last position on with the clock.
 DRIFT_MS = 5_000
 
 

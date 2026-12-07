@@ -13,8 +13,7 @@ _REPORTED = pytest.StashKey[KalinkaInstance]()
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    # A bare SIGTERM has no default cleanup; make it unwind fixtures the same
-    # way Ctrl-C does, so every server started is stopped.
+    # Unwind fixtures on SIGTERM as on Ctrl-C, so every server started is stopped.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
 
 

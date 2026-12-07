@@ -32,7 +32,11 @@ class QueueEvents:
         self._ws = self._link.enter_context(
             connect(self._url, open_timeout=_CONNECT_TIMEOUT_S, max_queue=None)
         )
-        self.replay = self._receive(_CONNECT_TIMEOUT_S)["state"]
+        try:
+            self.replay = self._receive(_CONNECT_TIMEOUT_S)["state"]
+        except BaseException:
+            self._link.close()
+            raise
         return self
 
     def __exit__(self, *exc_info) -> None:
