@@ -4,7 +4,7 @@ import logging
 import time
 from typing import Callable, Optional
 
-logger = logging.getLogger("system-test")
+logger = logging.getLogger(__name__)
 
 _PROGRESS_EVERY_S = 15.0
 
