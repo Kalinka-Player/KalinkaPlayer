@@ -260,7 +260,8 @@ done
 if [ "${SKIP_SUPERVISOR:-0}" != 1 ] && \
    [ "$(dpkg-query -W -f='${db:Status-Status}' kalinka-supervisor 2>/dev/null || true)" = installed ]; then
   supervisor_script="$(installer_script install-supervisor.sh \
-    "${KALINKA_SUPERVISOR_INSTALLER:-https://raw.githubusercontent.com/$REPO/main/scripts/install-supervisor.sh}")"
+    "https://raw.githubusercontent.com/$REPO/main/scripts/install-supervisor.sh" \
+    "${KALINKA_SUPERVISOR_INSTALLER:-}")"
   ALLOW_MISSING_RELEASE=1 bash "$supervisor_script"
 fi
 

@@ -516,6 +516,18 @@ else:
         self.assertNotIn("Install it later", result.stderr)
         self.assert_packages(self.base_names + [self.web], left_out=[self.bluetooth])
 
+    def test_an_installed_supervisor_is_upgraded_by_an_override_installer(self):
+        self.env["SKIP_SUPERVISOR"] = "0"
+        self.env["KALINKA_SUPERVISOR_INSTALLER"] = (
+            "https://example.test/custom-installer"
+        )
+        self.installed = {"kalinka-supervisor": "installed 1.4.0"}
+        (self.root / "install-supervisor.sh").write_text("exit 1\n")
+        (self.root / "custom.sh").write_text("echo custom-supervisor-installer >&2\n")
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("custom-supervisor-installer", result.stderr)
+
     def test_other_platforms_run_the_renderer_installer(self):
         self.env["KALINKA_RENDERER"] = "1"
         (self.root / "install-renderer.sh").write_text(
