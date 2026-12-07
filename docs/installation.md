@@ -180,7 +180,7 @@ The first start takes a minute or two. The VM's window then shows a login prompt
 Use this on a computer that already runs one of these 64-bit systems:
 
 - **Debian 13** (trixie)
-- **Raspberry Pi OS (64-bit)** based on Debian 13 (trixie). The older Bookworm release gets the server but no sound output.
+- **Raspberry Pi OS (64-bit)** based on Debian 13 (trixie). On the older Bookworm release, the server installs on its own, as the renderer's packages need Trixie. For sound from the Pi, use the [renderer Flatpak](../packages/kalinka-renderer/flatpak/README.md) when the renderer release includes a bundle for it, or start again from the Trixie release.
 - **DietPi** on Debian 13
 - **Ubuntu 26.04 LTS** uses the native renderer `.deb` on amd64 and arm64. On Ubuntu 24.04, the server installs on its own. For local audio, use the [renderer Flatpak](../packages/kalinka-renderer/flatpak/README.md) when the renderer release includes a bundle for your architecture.
 
