@@ -1,0 +1,215 @@
+"""Keeps every unit suite on this machine. Each suite turns it on with
+``-p network_guard`` and this directory on its pytest ``pythonpath``.
+
+From the start of the run, a name lookup, connection or datagram beyond
+loopback is refused as on an offline machine. The test it happened in, its
+wider-scoped fixtures included, fails at teardown naming it and each refusal,
+even where the code under test swallowed the error; a refusal outside any test
+fails the run. A musicbrainzngs request fails the test at once through
+``pytest.fail``, a BaseException the plugins' ``except Exception`` cannot
+swallow. Loopback servers, Unix sockets and binds are untouched. A test that
+has to reach the network says so with ``pytest.mark.network``.
+"""
+
+import errno
+import functools
+import ipaddress
+import socket
+
+import pytest
+
+try:
+    import musicbrainzngs.musicbrainz as musicbrainz
+except ImportError:
+    musicbrainz = None
+
+
+class _Run:
+    """The test running now, and whether it may use the network."""
+
+    test = "test collection"
+    online = False
+
+
+_network_refusals: list = []
+_musicbrainz_refusals: list = []
+_refused_outside_tests: list = []
+
+
+def _on_this_machine(host) -> bool:
+    if host in (None, "", "localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host.split("%")[0])
+    except ValueError:
+        return False
+    # Before 3.13, ::ffff:127.0.0.1 is not is_loopback.
+    address = getattr(address, "ipv4_mapped", None) or address
+    return address.is_loopback or address.is_unspecified
+
+
+def _outside(sock, address) -> bool:
+    inet = sock.family in (socket.AF_INET, socket.AF_INET6)
+    return inet and not _Run.online and not _on_this_machine(address[0])
+
+
+def _refuse(what):
+    _network_refusals.append(what)
+    raise OSError(errno.ENETUNREACH, "no network in tests")
+
+
+def _lookup(original):
+    def lookup(host, *args, **kwargs):
+        name = host.decode() if isinstance(host, bytes) else host
+        if not _Run.online and not _on_this_machine(name):
+            _network_refusals.append(f"lookup of {name}")
+            raise socket.gaierror(socket.EAI_NONAME, "no network in tests")
+        return original(host, *args, **kwargs)
+
+    return lookup
+
+
+def _connect(original):
+    def connect(sock, address):
+        if _outside(sock, address):
+            _refuse(f"connection to {address}")
+        return original(sock, address)
+
+    return connect
+
+
+def _connect_ex(original):
+    def connect_ex(sock, address):
+        if _outside(sock, address):
+            _network_refusals.append(f"connection to {address}")
+            return errno.ENETUNREACH
+        return original(sock, address)
+
+    return connect_ex
+
+
+def _sendto(original):
+    def sendto(sock, data, *rest):
+        if _outside(sock, rest[-1]):
+            _refuse(f"datagram to {rest[-1]}")
+        return original(sock, data, *rest)
+
+    return sendto
+
+
+def _sendmsg(original):
+    # sendmsg(buffers, ancdata, flags, address): a connected socket has no address.
+    def sendmsg(sock, buffers, *rest):
+        if len(rest) > 2 and _outside(sock, rest[2]):
+            _refuse(f"datagram to {rest[2]}")
+        return original(sock, buffers, *rest)
+
+    return sendmsg
+
+
+def _musicbrainz_read(original):
+    def read(opener, req, *args, **kwargs):
+        if _Run.online:
+            return original(opener, req, *args, **kwargs)
+        _musicbrainz_refusals.append(f"{req.get_method()} {req.get_full_url()}")
+        pytest.fail(
+            f"{_Run.test} sent an unpatched MusicBrainz request:"
+            f" {_musicbrainz_refusals[-1]}"
+        )
+
+    return read
+
+
+def _guard(config, owner, name, guarded):
+    original = getattr(owner, name)
+    setattr(owner, name, guarded(original))
+    config.add_cleanup(functools.partial(setattr, owner, name, original))
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "network: reaches the network on purpose, past the network guard"
+    )
+    for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr"):
+        _guard(config, socket, name, _lookup)
+    _guard(config, socket.socket, "connect", _connect)
+    _guard(config, socket.socket, "connect_ex", _connect_ex)
+    _guard(config, socket.socket, "sendto", _sendto)
+    _guard(config, socket.socket, "sendmsg", _sendmsg)
+    if musicbrainz is not None:
+        # _safe_read sends every musicbrainzngs request, retrying a 5xx eight times.
+        _guard(config, musicbrainz, "_safe_read", _musicbrainz_read)
+        # Unset, _mb_request raises a UsageError the plugins swallow before _safe_read.
+        if not musicbrainz._useragent:
+            musicbrainz._useragent = "kalinka-tests/0"
+            config.add_cleanup(
+                functools.partial(setattr, musicbrainz, "_useragent", "")
+            )
+
+
+def _sweep():
+    """Moves refusals no test's teardown took, made at import or between
+    tests, into the run's own list."""
+    for refusals in (_network_refusals, _musicbrainz_refusals):
+        _refused_outside_tests.extend(f"{what} ({_Run.test})" for what in refusals)
+        refusals.clear()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item):
+    _sweep()
+    _Run.test = item.nodeid
+    _Run.online = item.get_closest_marker("network") is not None
+    try:
+        return (yield)
+    finally:
+        _Run.test = f"after {item.nodeid}"
+        _Run.online = False
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item):
+    """Runs after every fixture of the test is torn down, also when its setup
+    failed or skipped, and fails it for what it was refused."""
+    result = yield
+    failures = [
+        f"{item.nodeid} {doing}: {refused}"
+        for doing, refused in (
+            ("was refused network beyond loopback", _network_refusals[:]),
+            ("sent unpatched MusicBrainz requests", _musicbrainz_refusals[:]),
+        )
+        if refused
+    ]
+    _network_refusals.clear()
+    _musicbrainz_refusals.clear()
+    if failures:
+        pytest.fail("; ".join(failures))
+    return result
+
+
+@pytest.fixture
+def network_refusals():
+    """What the running test has been refused beyond loopback so far; a test
+    of the guard clears it once it has checked it."""
+    return _network_refusals
+
+
+@pytest.fixture
+def musicbrainz_refusals():
+    """The MusicBrainz requests the running test has sent unpatched so far,
+    including one from a background task whose failure nobody awaited; a
+    test of the guard clears it once it has checked it."""
+    return _musicbrainz_refusals
+
+
+def pytest_sessionfinish(session):
+    _sweep()
+    if _refused_outside_tests and session.exitstatus == pytest.ExitCode.OK:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def pytest_terminal_summary(terminalreporter):
+    if _refused_outside_tests:
+        terminalreporter.section("network refused outside any test")
+        for refusal in _refused_outside_tests:
+            terminalreporter.write_line(refusal)

@@ -57,7 +57,9 @@ addopts = [
     "-v",
     "--tb=short",
     "--strict-markers",
+    "-p", "network_guard",
 ]
+pythonpath = ["../../tests/support"]
 markers = [
     "smoke: smoke tests for basic functionality",
     "integration: integration tests",

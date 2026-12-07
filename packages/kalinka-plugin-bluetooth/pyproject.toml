@@ -33,3 +33,5 @@ search_parent_directories = true
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+addopts = ["-p", "network_guard"]
+pythonpath = ["../../tests/support"]
