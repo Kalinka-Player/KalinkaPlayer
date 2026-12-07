@@ -1,6 +1,6 @@
 ## KalinkaPlayer Development Makefile
 
-.PHONY: supervisor-build supervisor-test supervisor-deb clean test test-playqueue test-plugin-template test-app-platforms system-test system-test-large install-test bench-sdd lint help venv-env require-venv kalinka-server-deb kalinka-server-rpm kalinka-plugins-deb build-all-deb copy-debs build-env dev-setup dev-run renderer-build renderer-clean renderer-deb renderer-rpm proto image-rpi234 image-rpi5 image-rpi234-display image-rpi5-display image-rpi1-renderer image-amd64 image-test
+.PHONY: supervisor-build supervisor-test supervisor-deb clean test test-playqueue test-plugin-template test-app-platforms e2e-test system-test system-test-large install-test bench-sdd lint help venv-env require-venv kalinka-server-deb kalinka-server-rpm kalinka-plugins-deb build-all-deb copy-debs build-env dev-setup dev-run renderer-build renderer-clean renderer-deb renderer-rpm proto image-rpi234 image-rpi5 image-rpi234-display image-rpi5-display image-rpi1-renderer image-amd64 image-test
 
 ## --- Local-from-source dev environment (no root, no systemd) ------------------
 ## Everything lands in a per-user fakeroot under $(KALINKA_PREFIX) instead of the
@@ -198,6 +198,14 @@ test-app-platforms: require-venv
 bench-sdd: require-venv
 	@$(PY) benchmarks/sdd/run.py $(ARGS)
 
+## End-to-end tests (tests/e2e): a server from this checkout, started through
+## scripts/dev_run.sh in a throwaway fakeroot, indexes an album the tests
+## write and plays it on a simulated renderer, all through its HTTP and
+## WebSocket API. Needs neither a sound card nor the network. Extra pytest
+## args via ARGS, e.g. make e2e-test ARGS=-x
+e2e-test: require-venv
+	@$(PY) -m pytest tests/e2e $(ARGS)
+
 ## Full-stack system test (tests/system): fakeroot + Samba in podman + real
 ## indexing, enrichment and AI search over downloaded recordings. Opt-in
 ## because it is slow and needs podman and the network. Extra pytest args via
@@ -349,6 +357,7 @@ help:
 	@echo ""
 	@echo "  dev-setup         One-shot local setup: venv + editable installs + test tools + ~/kalinka fakeroot"
 	@echo "  dev-run           Run the server in the foreground against the fakeroot (Ctrl-C to stop)"
+	@echo "  e2e-test          A server from this checkout indexes a folder and plays it on a simulated renderer, over its API"
 	@echo "  system-test       Full-stack indexing test: fakeroot + Samba in podman + real enrichment/AI search"
 	@echo "  system-test-large New albums arriving in a 19,000-track library; nothing may be locked out of it"
 	@echo "  install-test      Run install-release.sh on throwaway Debian 12, Debian 13 and Ubuntu 22.04 systems in podman or docker"

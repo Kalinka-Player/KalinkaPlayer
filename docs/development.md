@@ -94,6 +94,11 @@ Runs the SDK, server and plugin test suites, each from its own package directory
 
 Every one of those suites loads `tests/support/network_guard.py` through its own pytest settings, so no unit test leaves the machine: a name lookup, connection or datagram beyond loopback is refused as it would be offline, and the test that made it fails naming each one, as does a test whose MusicBrainz call is left unstubbed. Stub the call instead. A test that has to reach the network on purpose, as the PyPI wheel check does, carries `pytest.mark.network`. A new suite needs the same `-p network_guard` and `pythonpath` settings as the others, a package in its `pyproject.toml`, anything else in a `pytest.ini`: `test_network_guard.py` in the server suite starts every suite `make test` runs and fails for one without them.
 
+```bash
+make e2e-test
+```
+Starts a server from the checkout through `scripts/dev_run.sh` in a throwaway fakeroot and drives it as the app does, over its HTTP API and `/queue/ws`: it indexes an album the tests write, browses and searches it, queues it and plays it on a simulated renderer, restarts the server, and drops the renderer's link mid-track. It needs no sound card and no network, and takes seconds — see [tests/e2e/README.md](../tests/e2e/README.md).
+
 The renderer's MP4 parsers read DASH segments and MP4 files straight from the network, so they also have libFuzzer targets, built with Clang under AddressSanitizer and UndefinedBehaviorSanitizer:
 
 ```bash
