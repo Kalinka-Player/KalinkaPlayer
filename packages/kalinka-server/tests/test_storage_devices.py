@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import socket
 import time
 
 import httpx
@@ -729,4 +730,13 @@ async def test_the_search_for_shares_starts_over_when_asked(client, machine):
 
 def test_the_address_a_host_sees_this_machine_by_is_the_one_toward_it():
     assert address_seen_by("127.0.0.1") == "127.0.0.1"
+
+
+def test_no_address_is_seen_by_a_host_that_does_not_resolve(monkeypatch):
+    def unknown(*_args, **_kwargs):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    # A real lookup asks the network's resolver, which may answer any name.
+    monkeypatch.setattr(socket, "getaddrinfo", unknown)
+
     assert address_seen_by("not a host") is None
