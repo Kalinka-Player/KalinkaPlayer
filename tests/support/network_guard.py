@@ -100,7 +100,7 @@ def _sendto(original):
 def _sendmsg(original):
     # sendmsg(buffers, ancdata, flags, address): a connected socket has no address.
     def sendmsg(sock, buffers, *rest):
-        if len(rest) > 2 and _outside(sock, rest[2]):
+        if len(rest) > 2 and rest[2] is not None and _outside(sock, rest[2]):
             _refuse(f"datagram to {rest[2]}")
         return original(sock, buffers, *rest)
 
@@ -147,12 +147,21 @@ def pytest_configure(config):
             )
 
 
+def _take(refusals) -> list:
+    """Empties ``refusals`` into the list returned, leaving any a background
+    thread appends meanwhile for whoever takes them next."""
+    taken = refusals[:]
+    del refusals[: len(taken)]
+    return taken
+
+
 def _sweep():
     """Moves refusals no test's teardown took, made at import or between
     tests, into the run's own list."""
     for refusals in (_network_refusals, _musicbrainz_refusals):
-        _refused_outside_tests.extend(f"{what} ({_Run.test})" for what in refusals)
-        refusals.clear()
+        _refused_outside_tests.extend(
+            f"{what} ({_Run.test})" for what in _take(refusals)
+        )
 
 
 @pytest.hookimpl(wrapper=True)
@@ -167,23 +176,31 @@ def pytest_runtest_protocol(item):
         _Run.online = False
 
 
+def _fail_for_refusals(item):
+    failures = [
+        f"{item.nodeid} {doing}: {refused}"
+        for doing, refused in (
+            ("was refused network beyond loopback", _take(_network_refusals)),
+            ("sent unpatched MusicBrainz requests", _take(_musicbrainz_refusals)),
+        )
+        if refused
+    ]
+    if failures:
+        pytest.fail("; ".join(failures))
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_teardown(item):
     """Runs after every fixture of the test is torn down, also when its setup
     failed or skipped, and fails it for what it was refused."""
-    result = yield
-    failures = [
-        f"{item.nodeid} {doing}: {refused}"
-        for doing, refused in (
-            ("was refused network beyond loopback", _network_refusals[:]),
-            ("sent unpatched MusicBrainz requests", _musicbrainz_refusals[:]),
-        )
-        if refused
-    ]
-    _network_refusals.clear()
-    _musicbrainz_refusals.clear()
-    if failures:
-        pytest.fail("; ".join(failures))
+    try:
+        result = yield
+    except (Exception, pytest.fail.Exception, pytest.skip.Exception):
+        # Raised here, the refusals chain onto the fixture's own error and pytest
+        # reports both; an interrupt passes untouched, leaving them to the sweep.
+        _fail_for_refusals(item)
+        raise
+    _fail_for_refusals(item)
     return result
 
 

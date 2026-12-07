@@ -42,14 +42,14 @@ media = [
     "pillow>=9.0.0",
 ]
 dev = [
-    "pytest>=7.0.0",
+    "pytest>=8.1.0",
     "black>=22.0.0",
     "isort>=5.10.0",
     "flake8>=5.0.0",
     "mypy>=1.0.0",
 ]
 test = [
-    "pytest>=7.0.0",
+    "pytest>=8.1.0",
 ]
 
 [project.urls]

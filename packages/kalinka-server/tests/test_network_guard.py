@@ -46,6 +46,51 @@ def test_with_a_module_fixture(looked_up):
 def test_without_one():
     pass
 """
+BROKEN_TEARDOWNS = """
+import socket
+
+import pytest
+
+
+def _look_up():
+    try:
+        socket.getaddrinfo("example.com", 80)
+    except OSError:
+        pass
+
+
+@pytest.fixture
+def raises():
+    yield
+    _look_up()
+    raise RuntimeError("teardown broke")
+
+
+@pytest.fixture
+def fails_quietly():
+    yield
+    _look_up()
+    pytest.fail("teardown failed", pytrace=False)
+
+
+@pytest.fixture
+def skips():
+    yield
+    _look_up()
+    pytest.skip("teardown skipped")
+
+
+def test_raises(raises):
+    pass
+
+
+def test_fails_quietly(fails_quietly):
+    pass
+
+
+def test_skips(skips):
+    pass
+"""
 
 
 def _suites():
@@ -95,6 +140,16 @@ def test_a_datagram_beyond_loopback_is_refused(network_refusals):
     network_refusals.clear()
 
 
+def test_a_datagram_without_an_address_still_sends(network_refusals):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
+        server.bind(("127.0.0.1", 0))
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(server.getsockname())
+            assert sock.sendmsg([b"x"], [], 0, None) == 1
+
+    assert network_refusals == []
+
+
 @pytest.mark.parametrize("lookup", LOOKUPS)
 def test_a_lookup_beyond_loopback_is_refused(network_refusals, lookup):
     with pytest.raises(socket.gaierror):
@@ -133,3 +188,25 @@ def test_a_wider_fixture_fails_its_test_and_an_import_the_run(tmp_path):
     assert "ERROR test_leaks.py::test_with_a_module_fixture" in result.stdout
     assert "2 passed, 1 error" in result.stdout
     assert "lookup of example.org (test collection)" in result.stdout
+
+
+def test_a_fixture_whose_teardown_breaks_still_fails_its_test_for_refusals(tmp_path):
+    (tmp_path / "test_breaks.py").write_text(BROKEN_TEARDOWNS)
+
+    result = _pytest(
+        tmp_path, "-p", "network_guard", "-o", f"pythonpath={SUPPORT}", "test_breaks.py"
+    )
+
+    assert result.returncode == pytest.ExitCode.TESTS_FAILED, result.stdout
+    for test, own_error in (
+        ("test_raises", "RuntimeError: teardown broke"),
+        ("test_fails_quietly", "Failed: teardown failed"),
+        ("test_skips", "Skipped: teardown skipped"),
+    ):
+        assert f"ERROR test_breaks.py::{test}" in result.stdout
+        assert (
+            f"test_breaks.py::{test} was refused network beyond loopback:"
+            " ['lookup of example.com']"
+        ) in result.stdout
+        assert own_error in result.stdout
+    assert "network refused outside any test" not in result.stdout

@@ -2,7 +2,8 @@
 # Install with: pip install -r requirements-dev.txt
 
 # Testing
-pytest>=8.0.0
+# 8.1 applies pythonpath before loading -p plugins such as network_guard.
+pytest>=8.1.0
 pytest-asyncio>=0.23.0
 httpx>=0.24.0
 # My Library's tests write their audio fixtures with it; the plugin itself
