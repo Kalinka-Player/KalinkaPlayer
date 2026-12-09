@@ -20,6 +20,14 @@ LOOKUPS = {
     "gethostbyname_ex": ("musicbrainz.org",),
     "gethostbyaddr": ("musicbrainz.org",),
 }
+CONFTEST_LEAKS = """
+import socket
+
+try:
+    socket.getaddrinfo("example.com", 80)
+except OSError:
+    pass
+"""
 LEAKS = """
 import socket
 
@@ -159,6 +167,29 @@ def test_a_lookup_beyond_loopback_is_refused(network_refusals, lookup):
     network_refusals.clear()
 
 
+def test_a_reverse_lookup_beyond_loopback_is_refused(network_refusals):
+    with pytest.raises(socket.gaierror):
+        socket.getnameinfo(("192.0.2.1", 443), socket.NI_NAMEREQD)
+
+    assert network_refusals == ["lookup of 192.0.2.1"]
+    network_refusals.clear()
+
+
+def test_a_reverse_lookup_without_a_name_required_gets_the_address(network_refusals):
+    reverse = socket.getnameinfo(("192.0.2.1", 443), socket.NI_NUMERICSERV)
+
+    assert reverse == ("192.0.2.1", "443")
+    assert network_refusals == ["lookup of 192.0.2.1"]
+    network_refusals.clear()
+
+
+def test_a_numeric_conversion_is_no_lookup(network_refusals):
+    flags = socket.NI_NUMERICHOST | socket.NI_NUMERICSERV
+
+    assert socket.getnameinfo(("192.0.2.1", 443), flags) == ("192.0.2.1", "443")
+    assert network_refusals == []
+
+
 def test_loopback_still_connects(network_refusals):
     with socket.create_server(("127.0.0.1", 0)) as server:
         with socket.create_connection(server.getsockname()):
@@ -174,6 +205,7 @@ def test_a_test_marked_network_is_let_through(network_refusals):
 
 
 def test_a_wider_fixture_fails_its_test_and_an_import_the_run(tmp_path):
+    (tmp_path / "conftest.py").write_text(CONFTEST_LEAKS)
     (tmp_path / "test_leaks.py").write_text(LEAKS)
 
     result = _pytest(
@@ -187,7 +219,8 @@ def test_a_wider_fixture_fails_its_test_and_an_import_the_run(tmp_path):
     ) in result.stdout
     assert "ERROR test_leaks.py::test_with_a_module_fixture" in result.stdout
     assert "2 passed, 1 error" in result.stdout
-    assert "lookup of example.org (test collection)" in result.stdout
+    assert "lookup of example.com (before any test)" in result.stdout
+    assert "lookup of example.org (before any test)" in result.stdout
 
 
 def test_a_fixture_whose_teardown_breaks_still_fails_its_test_for_refusals(tmp_path):
