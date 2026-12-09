@@ -1,15 +1,4 @@
-"""ONNX Runtime wrapper for the CLAP music checkpoint.
-
-The shipped model is HTSAT-base + RoBERTa text encoder, trained on
-the AudioSet music subset (``music_audioset_epoch_15_esc_90.14.pt``
-from huggingface.co/lukewys/laion_clap). It replaces the original
-general-audio HTSAT-tiny ``630k-audioset-best.pt`` that v1 used.
-
-Replaces the PyTorch-based ``laion_clap`` library with a lightweight
-ONNX Runtime backend, reducing the embedder process memory footprint
-from ~1.7 GB to ~600-800 MB (HTSAT-base is ~2x the weights of tiny;
-still well within the 4 GB Pi budget when paired with the multi-
-fragment loader below).
+"""ONNX Runtime wrapper for the distilled MN10 audio and INT8 CLAP music text encoders.
 
 Audio loading uses ``soundfile`` (header probe + seek/read fragment)
 plus ``soxr`` for resampling, deliberately avoiding ``librosa.load``,
@@ -19,11 +8,11 @@ peak waveform allocation is bounded by the 10 s fragment length
 regardless of track duration.
 
 Expected model files in *model_dir*:
-  - clap_audio_encoder.onnx
-  - clap_text_encoder.onnx
+  - clap_audio_encoder_mn10_v3.onnx
+  - clap_text_encoder_int8.onnx
   - clap_tokenizer.json
 
-Generate these with ``scripts/export_clap_onnx.py``.
+The default model files are downloaded on demand.
 """
 
 from __future__ import annotations
@@ -48,15 +37,14 @@ logger = logging.getLogger(__name__.split(".")[-1])
 # Model download URLs — update after hosting ONNX files
 # ---------------------------------------------------------------------------
 
-_RELEASE_BASE = (
-    "https://github.com/Kalinka-Player/KalinkaPlayer/releases/download/clap-onnx-v2"
-)
+_RELEASES = "https://github.com/Kalinka-Player/KalinkaPlayer/releases/download"
+_RELEASE_BASE = f"{_RELEASES}/clap-onnx-v2"
+_AUDIO_FILENAME = "clap_audio_encoder_mn10_v3.onnx"
+_TEXT_FILENAME = "clap_text_encoder_int8.onnx"
 
-# HTSAT-base fits in a single ONNX protobuf (≈ 285 MB), so unlike v1
-# there's no separate ``.onnx.data`` external-weights file.
 _MODEL_URLS: dict[str, str] = {
-    "clap_audio_encoder": f"{_RELEASE_BASE}/clap_audio_encoder.onnx",
-    "clap_text_encoder": f"{_RELEASE_BASE}/clap_text_encoder.onnx",
+    "clap_audio_encoder": f"{_RELEASES}/clap-onnx-v3-pi4/{_AUDIO_FILENAME}",
+    "clap_text_encoder": f"{_RELEASES}/clap-onnx-v4-pi4/{_TEXT_FILENAME}",
     "clap_tokenizer": f"{_RELEASE_BASE}/clap_tokenizer.json",
     # Mood/VA artifacts (from kalinka-training). VA_HEAD_VERSION in the name
     # makes a head update download as a new file, not the cached same-name copy.
@@ -65,14 +53,14 @@ _MODEL_URLS: dict[str, str] = {
 }
 
 _MODEL_FILENAMES: dict[str, str] = {
-    "clap_audio_encoder": "clap_audio_encoder.onnx",
-    "clap_text_encoder": "clap_text_encoder.onnx",
+    "clap_audio_encoder": _AUDIO_FILENAME,
+    "clap_text_encoder": _TEXT_FILENAME,
     "clap_tokenizer": "clap_tokenizer.json",
     "va_head": f"va_head_v{VA_HEAD_VERSION}.onnx",
     "mood_index": f"mood_index_v{VA_HEAD_VERSION}.npz",
 }
 
-# About twice the 501.5 MB text encoder, so a body without end cannot fill the card.
+# Bound each model download so an unbounded response cannot fill the card.
 _MODEL_MAX_BYTES = 1 << 30
 
 # Audio constants matching laion_clap (non-fusion, HTSAT-base)
@@ -326,15 +314,22 @@ class ClapOnnxModel:
             os.path.expanduser(custom_model_dir) if custom_model_dir else ""
         )
         expanded_dir = os.path.expanduser(model_dir)
-        self._model_dir = (
-            expanded_custom
-            if (expanded_custom and os.path.isdir(expanded_custom))
-            else expanded_dir
-        )
+        self._custom_dir = bool(expanded_custom and os.path.isdir(expanded_custom))
+        self._model_dir = expanded_custom if self._custom_dir else expanded_dir
         self._audio_session = None
         self._text_session = None
         self._tokenizer = None
         self._va_head_session = None
+
+    def _encoder_path(self, name: str) -> Optional[str]:
+        if self._custom_dir:
+            # Explicit overrides historically used the unversioned ONNX names.
+            # Those same names in the default download cache belong to v2.
+            for filename in (_MODEL_FILENAMES[name], f"{name}.onnx"):
+                path = os.path.join(self._model_dir, filename)
+                if os.path.isfile(path):
+                    return path
+        return _ensure_model_file(name, self._model_dir)
 
     @property
     def is_audio_loaded(self) -> bool:
@@ -382,12 +377,11 @@ class ClapOnnxModel:
 
         import onnxruntime as ort
 
-        text_path = _ensure_model_file("clap_text_encoder", self._model_dir)
+        text_path = self._encoder_path("clap_text_encoder")
         tok_path = _ensure_model_file("clap_tokenizer", self._model_dir)
         if not text_path or not tok_path:
             raise FileNotFoundError(
-                f"CLAP text model files missing from {self._model_dir}. "
-                "Run scripts/export_clap_onnx.py on a dev machine first."
+                f"Missing CLAP text encoder or tokenizer in {self._model_dir}"
             )
 
         sess_opts = self._session_options()
@@ -396,7 +390,7 @@ class ClapOnnxModel:
         self._text_session = ort.InferenceSession(
             text_path, sess_options=sess_opts, providers=providers
         )
-        logger.info("CLAP text ONNX session loaded")
+        logger.info("CLAP text ONNX session loaded from %s", text_path)
 
         from tokenizers import Tokenizer
 
@@ -422,17 +416,16 @@ class ClapOnnxModel:
                 self._va_head_session = None
 
     def load_audio(self) -> None:
-        """Load the audio encoder (~272 MB; needed only while indexing)."""
+        """Load the distilled audio encoder for indexing."""
         if self.is_audio_loaded:
             return
 
         import onnxruntime as ort
 
-        audio_path = _ensure_model_file("clap_audio_encoder", self._model_dir)
+        audio_path = self._encoder_path("clap_audio_encoder")
         if not audio_path:
             raise FileNotFoundError(
-                f"CLAP audio model file missing from {self._model_dir}. "
-                "Run scripts/export_clap_onnx.py on a dev machine first."
+                f"Missing {_AUDIO_FILENAME} in {self._model_dir}"
             )
 
         self._audio_session = ort.InferenceSession(
@@ -440,7 +433,7 @@ class ClapOnnxModel:
             sess_options=self._session_options(),
             providers=["CPUExecutionProvider"],
         )
-        logger.info("CLAP audio ONNX session loaded")
+        logger.info("CLAP audio ONNX session loaded from %s", audio_path)
 
     def load(self) -> None:
         """Download (if needed) and create both ONNX towers (full lifecycle)."""

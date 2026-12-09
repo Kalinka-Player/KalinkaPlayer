@@ -114,8 +114,8 @@ class AiSearchConfig(BaseModel):
     # The two CLAP towers have different lifecycles. The *text* encoder
     # serves the searcher's query-encode IPC, so it stays resident for the
     # life of the process whenever AI search is enabled — unloading it made
-    # the first post-idle search query time out on a ~480 MB reload. The
-    # *audio* encoder (~272 MB) is needed only while indexing, so it loads
+    # the first post-idle search query time out while reloading. The
+    # *audio* encoder is needed only while indexing, so it loads
     # on demand and idles out after the timeout below.
     audio_model_idle_timeout_seconds: int = Field(
         default=900,
@@ -139,16 +139,15 @@ class AiSearchConfig(BaseModel):
     custom_model_dir: str = Field(
         default="",
         title="Override model path",
-        # Expected contents: clap_audio_encoder.onnx, clap_text_encoder.onnx,
-        # clap_tokenizer.json.
         description=(
             "Choose a custom CLAP model folder, or leave empty to use the "
             "standard model."
         ),
         json_schema_extra={
             "help_details": (
-                "The folder must contain `clap_audio_encoder.onnx`, "
-                "`clap_text_encoder.onnx` and `clap_tokenizer.json`."
+                "The folder must contain `clap_audio_encoder_mn10_v3.onnx`, "
+                "`clap_text_encoder_int8.onnx` and `clap_tokenizer.json`. "
+                "Custom folders also accept the original encoder filenames."
             ),
             "widget": "path",
         },

@@ -136,7 +136,7 @@ Show an `(i)` button for these settings. The popup text is separate from the sho
 | Folder-first album grouping | Uses folders and tags to keep an album together when its tags differ between tracks. |
 | Repair garbled tags | This setting repairs tags written with an older character encoding, while UTF-8 repair runs automatically even when the field is empty. |
 | AI search | The first analysis of a large library can take hours and uses more memory while it runs. Searches run on this streamer. |
-| Override model path | The folder must contain `clap_audio_encoder.onnx`, `clap_text_encoder.onnx` and `clap_tokenizer.json`. |
+| Override model path | The folder must contain `clap_audio_encoder_mn10_v3.onnx`, `clap_text_encoder_int8.onnx` and `clap_tokenizer.json`. Custom folders also accept the original encoder filenames. |
 | Jamendo Client ID | Create an account and an application in the Jamendo developer portal, then copy the application’s Client ID into this field. |
 
 ## Popup support

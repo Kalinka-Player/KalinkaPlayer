@@ -5,7 +5,7 @@ Runs as a separate long-lived subprocess. Uses a job queue table
 (embedding_jobs) for atomic claim/complete/fail semantics.
 
 Stages (handled by this process):
-  - 'clap_audio' — CLAP (laion/clap-htsat-unfused) embeds raw audio into
+  - 'clap_audio' — the distilled CLAP encoder embeds raw audio into
                    a 512-dim space shared with text queries.
   - 'clap_text'  — CLAP encodes track metadata text.
 
@@ -657,7 +657,7 @@ class EmbeddingWorker:
         logger.info("EmbeddingWorker started (CLAP-only pipeline)")
 
         await self.db._check_vec_available()
-        await self.db.recover_stale_jobs()
+        await self.db.recover_stale_jobs(CLAP_MODEL_VERSION)
         await self.db.requeue_ambiguous_audio_failures(CLAP_MODEL_VERSION)
         await self.db.forget_lost_embedding_jobs(CLAP_MODEL_VERSION)
         # Heal the KNN index from the blob column: rows can be missing after
@@ -677,7 +677,7 @@ class EmbeddingWorker:
             logger.info("Text-encode handler started (serving searcher KNN queries)")
 
         # Pre-load the text tower now (in a thread, so we don't block the event
-        # loop) so the first user search doesn't pay a ~480 MB model load — the
+        # loop) so the first user search doesn't pay a model load — the
         # old "first query after idle times out" failure. The audio tower stays
         # unloaded until there's something to index.
         logger.info("Pre-loading CLAP text model")
@@ -763,8 +763,8 @@ class EmbeddingWorker:
 
             # The text tower stays resident for the lifetime of the process —
             # it serves the searcher's query-encode IPC, and unloading it made
-            # the first post-idle search time out on a ~480 MB reload. The
-            # audio tower (~272 MB), needed only for the indexing above, idles
+            # the first post-idle search time out while reloading the encoder. The
+            # audio tower, needed only for the indexing above, idles
             # out here once there's nothing left to embed.
             #
             # DEBUG line below fires every poll cycle on an idle library

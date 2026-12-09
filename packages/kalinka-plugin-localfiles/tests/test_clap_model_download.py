@@ -83,3 +83,41 @@ def test_models_download_from_the_project_organisation():
         assert url.startswith(
             "https://github.com/Kalinka-Player/KalinkaPlayer/releases/download/"
         )
+
+
+def test_distilled_encoder_uses_a_separate_cache_file(tmp_path, downloads):
+    legacy = tmp_path / "clap_audio_encoder.onnx"
+    legacy.write_bytes(b"v2")
+    result = clap_onnx.ClapOnnxModel(str(tmp_path))._encoder_path("clap_audio_encoder")
+    assert result == str(tmp_path / "clap_audio_encoder_mn10_v3.onnx")
+    assert downloads.asked == [
+        "https://github.com/Kalinka-Player/KalinkaPlayer/releases/download/"
+        "clap-onnx-v3-pi4/clap_audio_encoder_mn10_v3.onnx"
+    ]
+    assert legacy.read_bytes() == b"v2"
+
+
+def test_int8_text_encoder_uses_a_separate_cache_file(tmp_path, downloads):
+    legacy = tmp_path / "clap_text_encoder.onnx"
+    legacy.write_bytes(b"fp32")
+    result = clap_onnx.ClapOnnxModel(str(tmp_path))._encoder_path("clap_text_encoder")
+    assert result == str(tmp_path / "clap_text_encoder_int8.onnx")
+    assert downloads.asked == [
+        "https://github.com/Kalinka-Player/KalinkaPlayer/releases/download/"
+        "clap-onnx-v4-pi4/clap_text_encoder_int8.onnx"
+    ]
+    assert legacy.read_bytes() == b"fp32"
+
+
+@pytest.mark.parametrize("name", ["clap_audio_encoder", "clap_text_encoder"])
+def test_explicit_custom_encoders_survive_upgrade(tmp_path, downloads, name):
+    override = tmp_path / "custom"
+    override.mkdir()
+    model = clap_onnx.ClapOnnxModel(str(tmp_path / "cache"), str(override))
+    legacy = override / f"{name}.onnx"
+    legacy.write_bytes(b"custom")
+    assert model._encoder_path(name) == str(legacy)
+    current = override / clap_onnx._MODEL_FILENAMES[name]
+    current.write_bytes(b"custom replacement")
+    assert model._encoder_path(name) == str(current)
+    assert downloads.asked == []
