@@ -2,11 +2,16 @@
 ``-p network_guard`` and this directory on its pytest ``pythonpath``.
 
 From the start of the run, before the first conftest is imported, a name
-lookup, connection or datagram beyond loopback is refused as on an offline
-machine. The test it happened in, its wider-scoped fixtures included, fails at
-teardown naming it and each refusal, even where the code under test swallowed
-the error; a refusal outside any test fails the run. A musicbrainzngs request
-fails the test at once through ``pytest.fail``, a BaseException the plugins'
+lookup, connection or datagram that could leave this machine is refused with
+the error an offline machine gives. Only localhost and numeric addresses pass
+a lookup: the machine's own name and those in /etc/hosts are refused too, as
+the resolver may ask DNS for them. A UDP connect() beyond loopback is refused
+though it sends nothing, as what it answers depends on this machine's routes.
+
+The test it happened in, its wider-scoped fixtures included, fails at teardown
+naming it and each refusal, even where the code under test swallowed the
+error; a refusal outside any test fails the run. A musicbrainzngs request fails
+the test at once through ``pytest.fail``, a BaseException the plugins'
 ``except Exception`` cannot swallow. Loopback servers, Unix sockets and binds
 are untouched. A test that has to reach the network says so with
 ``pytest.mark.network``.
@@ -37,16 +42,21 @@ _musicbrainz_refusals: list = []
 _refused_outside_tests: list = []
 
 
-def _on_this_machine(host) -> bool:
-    if host in (None, "", "localhost"):
-        return True
+def _address(host):
+    """``host`` as an IP address, or None when it is a name."""
     try:
         address = ipaddress.ip_address(host.split("%")[0])
     except ValueError:
-        return False
+        return None
     # Before 3.13, ::ffff:127.0.0.1 is not is_loopback.
-    address = getattr(address, "ipv4_mapped", None) or address
-    return address.is_loopback or address.is_unspecified
+    return getattr(address, "ipv4_mapped", None) or address
+
+
+def _on_this_machine(host) -> bool:
+    if host in (None, "", "localhost"):
+        return True
+    address = _address(host)
+    return address is not None and (address.is_loopback or address.is_unspecified)
 
 
 def _outside(sock, address) -> bool:
@@ -59,25 +69,40 @@ def _refuse(what):
     raise OSError(errno.ENETUNREACH, "no network in tests")
 
 
+def _refuse_lookup(name):
+    _network_refusals.append(f"lookup of {name}")
+    raise socket.gaierror(socket.EAI_NONAME, "no network in tests")
+
+
 def _lookup(original):
     def lookup(host, *args, **kwargs):
         name = host.decode() if isinstance(host, bytes) else host
-        if not _Run.online and not _on_this_machine(name):
-            _network_refusals.append(f"lookup of {name}")
-            raise socket.gaierror(socket.EAI_NONAME, "no network in tests")
-        return original(host, *args, **kwargs)
+        # An address is looked up without asking a resolver.
+        if _Run.online or _on_this_machine(name) or _address(name) is not None:
+            return original(host, *args, **kwargs)
+        _refuse_lookup(name)
 
     return lookup
 
 
-def _reverse_lookup(original):
+def _gethostbyaddr(original):
+    def gethostbyaddr(host):
+        name = host.decode() if isinstance(host, bytes) else host
+        if _Run.online or _on_this_machine(name):
+            return original(host)
+        _refuse_lookup(name)
+
+    return gethostbyaddr
+
+
+def _getnameinfo(original):
     def getnameinfo(sockaddr, flags):
         host = sockaddr[0]
         if flags & socket.NI_NUMERICHOST or _Run.online or _on_this_machine(host):
             return original(sockaddr, flags)
-        _network_refusals.append(f"lookup of {host}")
         if flags & socket.NI_NAMEREQD:
-            raise socket.gaierror(socket.EAI_NONAME, "no network in tests")
+            _refuse_lookup(host)
+        _network_refusals.append(f"lookup of {host}")
         return original(sockaddr, flags | socket.NI_NUMERICHOST)
 
     return getnameinfo
@@ -148,9 +173,10 @@ def pytest_load_initial_conftests(early_config):
     early_config.addinivalue_line(
         "markers", "network: reaches the network on purpose, past the network guard"
     )
-    for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr"):
+    for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex"):
         _guard(early_config, socket, name, _lookup)
-    _guard(early_config, socket, "getnameinfo", _reverse_lookup)
+    _guard(early_config, socket, "gethostbyaddr", _gethostbyaddr)
+    _guard(early_config, socket, "getnameinfo", _getnameinfo)
     _guard(early_config, socket.socket, "connect", _connect)
     _guard(early_config, socket.socket, "connect_ex", _connect_ex)
     _guard(early_config, socket.socket, "sendto", _sendto)
