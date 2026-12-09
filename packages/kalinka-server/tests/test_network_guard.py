@@ -4,6 +4,7 @@ by name, while loopback keeps working. Each test here takes its own refusals
 back once it has checked them."""
 
 import errno
+import shutil
 import socket
 import subprocess
 import sys
@@ -12,7 +13,6 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
-SERVER = REPO / "packages" / "kalinka-server"
 SUPPORT = REPO / "tests" / "support"
 LOOKUPS = {
     "getaddrinfo": ("musicbrainz.org", 443),
@@ -20,6 +20,18 @@ LOOKUPS = {
     "gethostbyname_ex": ("musicbrainz.org",),
     "gethostbyaddr": ("musicbrainz.org",),
 }
+ADDRESS_LOOKUPS = {
+    "getaddrinfo": ("192.0.2.1", 443),
+    "gethostbyname": ("192.0.2.1",),
+    "gethostbyname_ex": ("192.0.2.1",),
+}
+REVERSE_LOOKUPS = {
+    "gethostbyaddr": ("192.0.2.1",),
+    "getnameinfo": (("192.0.2.1", 443), socket.NI_NAMEREQD),
+}
+RECORDER = r"""#!/bin/sh
+printf 'pytest run\t%s\t%s\n' "$PWD" "$*"
+"""
 CONFTEST_LEAKS = """
 import socket
 
@@ -101,14 +113,29 @@ def test_skips(skips):
 """
 
 
-def _suites():
-    """Each suite as make test runs it: a package from its own directory, the
-    rest from the repo root."""
-    packages = [*REPO.glob("packages/kalinka-plugin-*/tests"), SERVER / "tests"]
-    for tests in sorted(packages):
-        yield pytest.param(tests.parent, "tests", id=str(tests.relative_to(REPO)))
-    for suite in ("benchmarks/sdd/tests", "template/cookiecutter-kalinka-plugin/tests"):
-        yield pytest.param(REPO, suite, id=suite)
+def _suites_make_test_runs(tmp_path: Path) -> list[tuple[Path, str]]:
+    """Each suite as make test runs it, (directory, suite), recorded by running
+    the target with a stand-in python."""
+    recorder = tmp_path / "python"
+    recorder.write_text(RECORDER)
+    recorder.chmod(0o755)
+    made = subprocess.run(
+        ["make", "-s", "test", f"PY={recorder}"],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert made.returncode == 0, made.stderr
+    runs = []
+    for line in made.stdout.splitlines():
+        if line.startswith("pytest run\t"):
+            _, cwd, args = line.split("\t")
+            words = args.split()
+            after = words[words.index("pytest") + 1 :]
+            suite = next(word for word in after if not word.startswith("-"))
+            runs.append((Path(cwd).resolve(), suite))
+    return runs
 
 
 def _pytest(cwd: Path, *args: str) -> subprocess.CompletedProcess:
@@ -121,13 +148,17 @@ def _pytest(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-@pytest.mark.parametrize("cwd, suite", list(_suites()))
-def test_every_suite_make_test_runs_is_guarded(cwd, suite):
-    result = _pytest(cwd, "--markers", suite)
+@pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+def test_every_suite_make_test_runs_is_guarded(tmp_path):
+    runs = _suites_make_test_runs(tmp_path)
+    unguarded = {}
+    for cwd, suite in runs:
+        result = _pytest(cwd, "--markers", suite)
+        if "@pytest.mark.network:" not in result.stdout:
+            unguarded[str(cwd.relative_to(REPO) / suite)] = result.stderr
 
-    assert "@pytest.mark.network:" in result.stdout, (
-        f"{suite} runs without network_guard\n{result.stderr}"
-    )
+    assert runs, "make test ran no pytest suite"
+    assert not unguarded, f"run without network_guard: {unguarded}"
 
 
 def test_a_connection_beyond_loopback_is_refused(network_refusals):
@@ -167,9 +198,16 @@ def test_a_lookup_beyond_loopback_is_refused(network_refusals, lookup):
     network_refusals.clear()
 
 
-def test_a_reverse_lookup_beyond_loopback_is_refused(network_refusals):
+@pytest.mark.parametrize("lookup", ADDRESS_LOOKUPS)
+def test_an_address_is_looked_up_without_a_resolver(network_refusals, lookup):
+    assert getattr(socket, lookup)(*ADDRESS_LOOKUPS[lookup])
+    assert network_refusals == []
+
+
+@pytest.mark.parametrize("lookup", REVERSE_LOOKUPS)
+def test_a_reverse_lookup_beyond_loopback_is_refused(network_refusals, lookup):
     with pytest.raises(socket.gaierror):
-        socket.getnameinfo(("192.0.2.1", 443), socket.NI_NAMEREQD)
+        getattr(socket, lookup)(*REVERSE_LOOKUPS[lookup])
 
     assert network_refusals == ["lookup of 192.0.2.1"]
     network_refusals.clear()
@@ -200,7 +238,10 @@ def test_loopback_still_connects(network_refusals):
 
 @pytest.mark.network
 def test_a_test_marked_network_is_let_through(network_refusals):
-    assert socket.getaddrinfo("192.0.2.1", 80, flags=socket.AI_NUMERICHOST)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        # A UDP connect sends nothing, so the kernel's answer does not matter.
+        sock.connect_ex(("192.0.2.1", 9))
+
     assert network_refusals == []
 
 
