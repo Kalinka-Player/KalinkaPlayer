@@ -22,7 +22,7 @@ Reproducible quality benchmark for the AI search in `kalinka-plugin-localfiles`.
 
 - DB at `~/kalinka/var/lib/kalinka/localfiles.db` (the dev-run active DB; a stale float-vector copy may linger at `~/kalinka/localfiles.db`) (override with `KALINKA_DB`)
 - Embeddings already computed (`embedding_clap_audio`, `embedding_clap_text`, `tags_predicted` are populated)
-- The **ONNX** CLAP wrapper (`packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/embedder/clap_onnx.py`) is loadable and its model files (`clap_text_encoder.onnx`, `clap_tokenizer.json`) are present in `KALINKA_MODEL_DIR` (default `~/kalinka/models`). **This is mandatory** — the stored vectors are ONNX-encoded; see the encoder note in "Reporting caveats".
+- The **ONNX** CLAP wrapper (`packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/embedder/clap_onnx.py`) is loadable and its model files (`clap_text_encoder_int8.onnx`, `clap_tokenizer.json`) are present in `KALINKA_MODEL_DIR` (default `~/kalinka/models`). **This is mandatory** — the stored vectors are ONNX-encoded; see the encoder note in "Reporting caveats".
 
 The two vector indexes have **different semantics** and the skill measures both:
 

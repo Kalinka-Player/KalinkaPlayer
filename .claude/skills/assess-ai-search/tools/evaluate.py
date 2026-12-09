@@ -118,7 +118,7 @@ def load_clap_encoder() -> Callable[[str], bytes]:
     if not model.is_loaded:
         raise RuntimeError(
             f"ClapOnnxModel failed to load from {model_dir}. Set KALINKA_MODEL_DIR "
-            "to the dir holding clap_text_encoder.onnx / clap_tokenizer.json."
+            "to the dir holding clap_text_encoder_int8.onnx / clap_tokenizer.json."
         )
     sys.stderr.write(f"  ONNX CLAP loaded in {time.monotonic() - t0:.1f}s\n")
 

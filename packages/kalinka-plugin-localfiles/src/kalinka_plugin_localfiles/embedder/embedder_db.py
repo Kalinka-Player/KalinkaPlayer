@@ -103,16 +103,25 @@ class AsyncEmbedderDb(LibraryDb):
     # Job lifecycle
     # ------------------------------------------------------------------
 
-    async def recover_stale_jobs(self, model_version: int) -> None:
-        """Retire superseded jobs and retry interrupted work with its own encoder."""
+    async def recover_stale_jobs(self, model_version: int) -> int:
+        """Retire the jobs of earlier generations and retry interrupted work.
+
+        @return How many jobs of earlier generations were retired.
+        """
         async with self._open() as conn:
-            # The claim loop keys on stage. An old pending or deferred job
-            # would otherwise run the new model and record its old version.
-            await conn.execute(
+            # Claims match on stage alone, so an old job would run the new encoder.
+            cursor = await conn.execute(
                 f"DELETE FROM embedding_jobs WHERE stage IN {CLAP_STAGES_SQL} "
                 "AND model_version != ?",
                 (model_version,),
             )
+            retired = cursor.rowcount
+            if retired:
+                logger.info(
+                    "Retired %d CLAP job(s) of generations before %d",
+                    retired,
+                    model_version,
+                )
             await conn.execute(
                 f"""
                 UPDATE embedding_jobs
@@ -123,6 +132,50 @@ class AsyncEmbedderDb(LibraryDb):
             )
             await conn.commit()
         logger.info("Stale in_progress CLAP jobs reset to pending")
+        return retired
+
+    async def retire_jobs_of_replaced_encoders(
+        self, digests: dict[str, Optional[str]]
+    ) -> list[str]:
+        """Retire every job of a stage whose encoder weights changed since
+        the last run, so scheduling queues the whole stage again.
+
+        The vectors those jobs wrote stay searchable until their
+        replacements land. A changed audio encoder also discards the
+        set-aside audio blobs, which ``restore_snapshot`` would otherwise
+        bring back for a returning track.
+
+        @param digests SHA-256 of the encoder weights per stage; a None
+            value leaves that stage unchecked and its record as it was.
+        @return The stages that had jobs to retire.
+        """
+        replaced = []
+        async with self._open() as conn:
+            for stage, digest in digests.items():
+                if digest is None:
+                    continue
+                cursor = await conn.execute(
+                    "SELECT sha256 FROM embedding_encoders WHERE stage = ?", (stage,)
+                )
+                row = await cursor.fetchone()
+                if row is not None and row[0] == digest:
+                    continue
+                cursor = await conn.execute(
+                    "DELETE FROM embedding_jobs WHERE stage = ?", (stage,)
+                )
+                if cursor.rowcount:
+                    replaced.append(stage)
+                if stage == "clap_audio":
+                    await conn.execute("DELETE FROM embedding_snapshot")
+                await conn.execute(
+                    "INSERT INTO embedding_encoders (stage, sha256) VALUES (?, ?) "
+                    "ON CONFLICT(stage) DO UPDATE SET sha256 = excluded.sha256",
+                    (stage, digest),
+                )
+            await conn.commit()
+        for stage in replaced:
+            logger.info("The %s encoder changed; embedding that stage again", stage)
+        return replaced
 
     async def requeue_ambiguous_audio_failures(self, model_version: int) -> int:
         """Requeue audio jobs of live tracks failed as "clap returned None".

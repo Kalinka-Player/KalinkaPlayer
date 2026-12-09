@@ -1,9 +1,11 @@
 """The CLAP model files are fetched once, through the SDK's download, which
 never leaves a partial file at the path for the next call to take as the
-model."""
+model, and kept only when their digest matches the release's. Files earlier
+releases fetched leave the cache."""
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,16 +20,21 @@ PAYLOAD = b"complete-onnx-bytes"
 def downloads(monkeypatch):
     """Stands in for the SDK's download, keeping the addresses asked for; it
     lands PAYLOAD unless ``fails``."""
-    calls = SimpleNamespace(asked=[], fails=False)
+    calls = SimpleNamespace(asked=[], fails=False, body=PAYLOAD)
 
     def download_file(url, dest, **kwargs):
         calls.asked.append(url)
         if calls.fails:
             return False
-        Path(dest).write_bytes(PAYLOAD)
+        Path(dest).write_bytes(calls.body)
         return True
 
     monkeypatch.setattr(clap_onnx, "download_file", download_file)
+    monkeypatch.setattr(
+        clap_onnx,
+        "_MODEL_SHA256",
+        dict.fromkeys(clap_onnx._MODEL_SHA256, hashlib.sha256(PAYLOAD).hexdigest()),
+    )
     return calls
 
 
@@ -121,3 +128,84 @@ def test_explicit_custom_encoders_survive_upgrade(tmp_path, downloads, name):
     current.write_bytes(b"custom replacement")
     assert model._encoder_path(name) == str(current)
     assert downloads.asked == []
+
+
+def test_a_download_with_another_digest_is_discarded(tmp_path, downloads):
+    downloads.body = b"re-uploaded under the same name"
+
+    assert clap_onnx._ensure_model_file("clap_tokenizer", str(tmp_path)) is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_every_model_has_a_digest():
+    assert clap_onnx._MODEL_SHA256.keys() == clap_onnx._MODEL_FILENAMES.keys()
+    assert clap_onnx._MODEL_URLS.keys() == clap_onnx._MODEL_FILENAMES.keys()
+
+
+def _fill(folder, names):
+    folder.mkdir(exist_ok=True)
+    for name in names:
+        (folder / name).write_bytes(b"weights")
+
+
+def test_superseded_models_leave_the_cache(tmp_path):
+    current = list(clap_onnx._MODEL_FILENAMES.values())
+    _fill(tmp_path, [*clap_onnx._SUPERSEDED_FILENAMES, *current])
+    _fill(tmp_path / "minilm", ["model.onnx"])
+
+    clap_onnx.ClapOnnxModel(str(tmp_path)).remove_superseded_files()
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([*current, "minilm"])
+    assert (tmp_path / "minilm" / "model.onnx").exists()
+
+
+def test_a_custom_folder_keeps_the_plain_names(tmp_path):
+    cache, custom = tmp_path / "cache", tmp_path / "custom"
+    _fill(cache, clap_onnx._SUPERSEDED_FILENAMES)
+    _fill(custom, clap_onnx._SUPERSEDED_FILENAMES)
+
+    clap_onnx.ClapOnnxModel(str(cache), str(custom)).remove_superseded_files()
+
+    assert list(cache.iterdir()) == []
+    assert len(list(custom.iterdir())) == len(clap_onnx._SUPERSEDED_FILENAMES)
+
+
+def test_a_custom_folder_that_is_the_cache_is_left_alone(tmp_path):
+    _fill(tmp_path, clap_onnx._SUPERSEDED_FILENAMES)
+
+    clap_onnx.ClapOnnxModel(str(tmp_path), str(tmp_path)).remove_superseded_files()
+
+    assert len(list(tmp_path.iterdir())) == len(clap_onnx._SUPERSEDED_FILENAMES)
+
+
+@pytest.mark.parametrize("name", ["clap_audio_encoder", "clap_text_encoder"])
+def test_default_weights_are_named_without_a_download(tmp_path, downloads, name):
+    model = clap_onnx.ClapOnnxModel(str(tmp_path))
+
+    assert model.encoder_digest(name) == clap_onnx._MODEL_SHA256[name]
+    assert downloads.asked == []
+
+
+def test_custom_weights_are_named_by_their_bytes(tmp_path, downloads):
+    model = clap_onnx.ClapOnnxModel(str(tmp_path / "cache"), str(tmp_path))
+    weights = tmp_path / "clap_text_encoder.onnx"
+    weights.write_bytes(b"first")
+    first = model.encoder_digest("clap_text_encoder")
+    weights.write_bytes(b"second")
+
+    assert first == hashlib.sha256(b"first").hexdigest()
+    assert model.encoder_digest("clap_text_encoder") == hashlib.sha256(b"second").hexdigest()
+
+
+def test_a_missing_custom_encoder_names_both_accepted_files(tmp_path, downloads):
+    pytest.importorskip("onnxruntime")
+    downloads.fails = True
+    model = clap_onnx.ClapOnnxModel(str(tmp_path / "cache"), str(tmp_path))
+
+    with pytest.raises(FileNotFoundError) as raised:
+        model.load_audio()
+
+    message = str(raised.value)
+    assert "clap_audio_encoder_mn10_v3.onnx" in message
+    assert "clap_audio_encoder.onnx" in message
+    assert "download" in message

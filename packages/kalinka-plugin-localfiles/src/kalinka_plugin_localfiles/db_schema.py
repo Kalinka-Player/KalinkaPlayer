@@ -21,7 +21,11 @@ from contextlib import closing
 import aiosqlite
 
 from .db_connection import apply_library_pragmas
-from .embedding_utils import CLAP_EMBED_FORMAT_VERSION, VA_HEAD_VERSION
+from .embedding_utils import (
+    CLAP_EMBED_FORMAT_VERSION,
+    CLAP_ENCODERS_BEFORE_RECORDING,
+    VA_HEAD_VERSION,
+)
 from .replaygain_tags import read_replaygain
 
 logger = logging.getLogger(__name__.split(".")[-1])
@@ -550,6 +554,19 @@ async def init_db(db_path: str) -> None:
                 "INSERT OR IGNORE INTO embedding_model_versions VALUES (?, 1, CURRENT_TIMESTAMP)",
                 (model_name,),
             )
+
+        await cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS embedding_encoders (
+                stage  TEXT PRIMARY KEY,
+                sha256 TEXT NOT NULL
+            )
+            """
+        )
+        await cursor.executemany(
+            "INSERT OR IGNORE INTO embedding_encoders (stage, sha256) VALUES (?, ?)",
+            CLAP_ENCODERS_BEFORE_RECORDING.items(),
+        )
 
         # ---------------------------------------------------------------
         # Enricher state (key/value)
