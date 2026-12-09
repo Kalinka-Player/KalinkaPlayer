@@ -32,6 +32,12 @@ class FakeClap:
     def unload_audio(self) -> None:
         self.is_audio_loaded = False
 
+    def remove_superseded_files(self) -> None:
+        pass
+
+    def encoder_digest(self, name: str) -> str:
+        return f"{name}-weights"
+
     def get_text_embedding(self, _text):
         return np.ones(512, dtype="float32")
 

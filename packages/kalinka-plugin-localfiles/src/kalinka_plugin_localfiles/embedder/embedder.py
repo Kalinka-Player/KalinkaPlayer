@@ -138,6 +138,17 @@ class EmbeddingWorker:
         )
         return self._clap
 
+    def _prepare_encoders(self) -> dict[str, Optional[str]]:
+        """Clear superseded model files; return the weights' digest per stage."""
+        if not _ensure_numpy():
+            return {}
+        clap = self._new_clap()
+        clap.remove_superseded_files()
+        return {
+            "clap_audio": clap.encoder_digest("clap_audio_encoder"),
+            "clap_text": clap.encoder_digest("clap_text_encoder"),
+        }
+
     def _ensure_text_model(self) -> bool:
         """Load the text encoder (+ tokenizer + VA head). Resident for queries."""
         if self._text_available:
@@ -657,12 +668,18 @@ class EmbeddingWorker:
         logger.info("EmbeddingWorker started (CLAP-only pipeline)")
 
         await self.db._check_vec_available()
-        await self.db.recover_stale_jobs(CLAP_MODEL_VERSION)
+        retired = await self.db.recover_stale_jobs(CLAP_MODEL_VERSION)
+        replaced = await self.db.retire_jobs_of_replaced_encoders(
+            await loop.run_in_executor(None, self._prepare_encoders)
+        )
         await self.db.requeue_ambiguous_audio_failures(CLAP_MODEL_VERSION)
         await self.db.forget_lost_embedding_jobs(CLAP_MODEL_VERSION)
         # Heal the KNN index from the blob column: rows can be missing after
         # a snapshot restore or an earlier failed upsert.
         await self.db.backfill_missing_vec_rows()
+        if retired or replaced:
+            # Queue the rebuild now so progress shows it before the first cycle.
+            await self.db.schedule_new_jobs(CLAP_MODEL_VERSION)
 
         # Start text-encode handler for searcher KNN queries (always runs)
         encode_task = None

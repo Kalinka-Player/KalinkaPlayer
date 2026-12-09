@@ -17,7 +17,9 @@ The default model files are downloaded on demand.
 
 from __future__ import annotations
 
+import contextlib
 import gc
+import hashlib
 import logging
 import os
 from typing import TYPE_CHECKING, BinaryIO, Optional
@@ -60,6 +62,24 @@ _MODEL_FILENAMES: dict[str, str] = {
     "mood_index": f"mood_index_v{VA_HEAD_VERSION}.npz",
 }
 
+# A release asset re-uploaded under the same name must not reach the cache.
+_MODEL_SHA256: dict[str, str] = {
+    "clap_audio_encoder": "aa29e7b83e020e07682bb37b72a0e611eed662ff9c9e8d71ccc01fbe647419cc",
+    "clap_text_encoder": "5da683fe3a6359f7c783fb2777f0f63241c45a0e535fc248a7a3db104dbbe51c",
+    "clap_tokenizer": "2bb1a22cfbe25b8e5a232b7fc4d7fc5073923b45724a5f813b00811bb6620f66",
+    "va_head": "ee35b2f180063d71ccf3023587d6281d08a24c3f03c668794b840c549552bac4",
+    "mood_index": "aeacea660fc4f14c1979824ce29beac1b1ce0ffa83f47c4123b779411793cfdc",
+}
+
+# What earlier releases downloaded into the cache and nothing loads any more.
+_SUPERSEDED_FILENAMES = (
+    "clap_audio_encoder.onnx",
+    "clap_audio_encoder.onnx.data",
+    "clap_text_encoder.onnx",
+    "va_head.onnx",
+    "mood_index.npz",
+)
+
 # Bound each model download so an unbounded response cannot fill the card.
 _MODEL_MAX_BYTES = 1 << 30
 
@@ -79,14 +99,22 @@ _MULTI_FRAGMENT_MIN_S = 15.0
 _THREE_FRAGMENT_MIN_S = 30.0
 
 
+def _sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _ensure_model_file(name: str, model_dir: str) -> Optional[str]:
     """Return path to a model file, downloading if necessary.
 
-    The download lands at ``dest`` only once whole. A truncated file
-    there would stay: on the next call ``os.path.isfile(dest)`` short-
-    circuits and onnxruntime fails to parse the partial ONNX — and
-    the download never retries because the loader's failure is not
-    interpreted as "redownload".
+    The download lands at ``dest`` only once whole and matching its
+    ``_MODEL_SHA256`` digest. A wrong file there would stay: on the next
+    call ``os.path.isfile(dest)`` short-circuits and onnxruntime fails
+    to parse it — and the download never retries because the loader's
+    failure is not interpreted as "redownload".
     """
     filename = _MODEL_FILENAMES.get(name)
     if not filename:
@@ -122,8 +150,19 @@ def _ensure_model_file(name: str, model_dir: str) -> Optional[str]:
         )
         return None
 
-    if not download_file(url, dest, max_bytes=_MODEL_MAX_BYTES):
+    unverified = dest + ".unverified"
+    if not download_file(url, unverified, max_bytes=_MODEL_MAX_BYTES):
         logger.error("Failed to download '%s'", name)
+        return None
+    try:
+        digest = _sha256(unverified)
+        if digest != _MODEL_SHA256[name]:
+            raise ValueError(f"SHA-256 {digest}, expected {_MODEL_SHA256[name]}")
+        os.replace(unverified, dest)
+    except (OSError, ValueError) as e:
+        logger.error("Discarded the download of '%s': %s", name, e)
+        with contextlib.suppress(OSError):
+            os.remove(unverified)
         return None
 
     logger.info("Saved '%s' to %s", name, dest)
@@ -313,23 +352,81 @@ class ClapOnnxModel:
         expanded_custom = (
             os.path.expanduser(custom_model_dir) if custom_model_dir else ""
         )
-        expanded_dir = os.path.expanduser(model_dir)
+        self._cache_dir = os.path.expanduser(model_dir)
         self._custom_dir = bool(expanded_custom and os.path.isdir(expanded_custom))
-        self._model_dir = expanded_custom if self._custom_dir else expanded_dir
+        self._model_dir = expanded_custom if self._custom_dir else self._cache_dir
         self._audio_session = None
         self._text_session = None
         self._tokenizer = None
         self._va_head_session = None
 
+    @staticmethod
+    def _custom_filenames(name: str) -> tuple[str, str]:
+        # Custom folders made before versioned names use the plain ones.
+        return _MODEL_FILENAMES[name], f"{name}.onnx"
+
+    def _custom_encoder_file(self, name: str) -> Optional[str]:
+        if not self._custom_dir:
+            return None
+        for filename in self._custom_filenames(name):
+            path = os.path.join(self._model_dir, filename)
+            if os.path.isfile(path):
+                return path
+        return None
+
     def _encoder_path(self, name: str) -> Optional[str]:
+        return self._custom_encoder_file(name) or _ensure_model_file(
+            name, self._model_dir
+        )
+
+    def _missing_encoder(self, name: str) -> str:
         if self._custom_dir:
-            # Explicit overrides historically used the unversioned ONNX names.
-            # Those same names in the default download cache belong to v2.
-            for filename in (_MODEL_FILENAMES[name], f"{name}.onnx"):
-                path = os.path.join(self._model_dir, filename)
-                if os.path.isfile(path):
-                    return path
-        return _ensure_model_file(name, self._model_dir)
+            plain, legacy = self._custom_filenames(name)
+            return (
+                f"{self._model_dir} holds neither {plain} nor {legacy}, "
+                f"and downloading {plain} there failed"
+            )
+        return f"Could not download {_MODEL_FILENAMES[name]} into {self._model_dir}"
+
+    def encoder_digest(self, name: str) -> Optional[str]:
+        """SHA-256 of the weights ``load_audio``/``load_text`` will load for
+        the encoder ``name``.
+
+        Blocking: in a custom folder it reads the whole file. Without one the
+        release digest answers, downloaded or not, since only a matching
+        download is kept. None when the custom file cannot be read.
+        """
+        path = self._custom_encoder_file(name)
+        if path is None:
+            return _MODEL_SHA256[name]
+        try:
+            return _sha256(path)
+        except OSError as e:
+            logger.warning("Cannot read %s: %s", path, e)
+            return None
+
+    def remove_superseded_files(self) -> None:
+        """Delete what earlier releases downloaded into the model cache and
+        nothing loads any more. Blocking.
+
+        A custom folder that is the cache itself is left alone: there the
+        plain names are the user's chosen weights.
+        """
+        if not os.path.isdir(self._cache_dir) or (
+            self._custom_dir and os.path.samefile(self._model_dir, self._cache_dir)
+        ):
+            return
+        for filename in _SUPERSEDED_FILENAMES:
+            path = os.path.join(self._cache_dir, filename)
+            try:
+                size = os.path.getsize(path)
+                os.remove(path)
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                logger.warning("Could not remove superseded model %s: %s", path, e)
+                continue
+            logger.info("Removed superseded model %s (%d MiB)", path, size >> 20)
 
     @property
     def is_audio_loaded(self) -> bool:
@@ -378,10 +475,13 @@ class ClapOnnxModel:
         import onnxruntime as ort
 
         text_path = self._encoder_path("clap_text_encoder")
+        if not text_path:
+            raise FileNotFoundError(self._missing_encoder("clap_text_encoder"))
         tok_path = _ensure_model_file("clap_tokenizer", self._model_dir)
-        if not text_path or not tok_path:
+        if not tok_path:
             raise FileNotFoundError(
-                f"Missing CLAP text encoder or tokenizer in {self._model_dir}"
+                f"Could not download {_MODEL_FILENAMES['clap_tokenizer']} "
+                f"into {self._model_dir}"
             )
 
         sess_opts = self._session_options()
@@ -424,9 +524,7 @@ class ClapOnnxModel:
 
         audio_path = self._encoder_path("clap_audio_encoder")
         if not audio_path:
-            raise FileNotFoundError(
-                f"Missing {_AUDIO_FILENAME} in {self._model_dir}"
-            )
+            raise FileNotFoundError(self._missing_encoder("clap_audio_encoder"))
 
         self._audio_session = ort.InferenceSession(
             audio_path,

@@ -20,11 +20,12 @@ The `clap-onnx-v3-pi4` prerelease supplies `clap_audio_encoder_mn10_v3.onnx`
 The embedder fetches `clap_text_encoder_int8.onnx` from the
 `clap-onnx-v4-pi4` prerelease (SHA-256
 `5da683fe3a6359f7c783fb2777f0f63241c45a0e535fc248a7a3db104dbbe51c`).
-The tokenizer and V/A assets come from v2. Upgrading from the MN10
-audio prototype reuses the existing generation-5 audio index.
-Embedding generation 5 queues a background rebuild of the library with the
-existing int8 format. Its distinct audio filename lets it coexist with v2
-in the model cache. Preserve the pre-upgrade catalog for rollback.
+The tokenizer and V/A assets come from v2. Embedding generation 5 requeues
+the library for a background rebuild in the existing int8 format, and the
+embedder deletes the v2 encoders from the default model cache when it
+starts. Upgrading from the MN10 audio prototype keeps its generation-5 audio
+index and embeds only the text side again. Preserve the pre-upgrade catalog
+for rollback.
 
 ## Reproduce the original teacher
 
@@ -57,18 +58,26 @@ python scripts/export_clap_onnx.py --output-dir /tmp/clap_onnx_v1 \
 ## Publish and upgrade
 
 Publish each changed encoder as a self-contained ONNX file with a new filename
-and release tag. Update the matching entry in `_MODEL_URLS` and
-`_MODEL_FILENAMES` in [the loader](../packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/embedder/clap_onnx.py).
-Record its SHA-256 and include the upstream license with the release.
+and release tag, and include the upstream license with the release. In
+[the loader](../packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/embedder/clap_onnx.py),
+update the matching entries in `_MODEL_URLS`, `_MODEL_FILENAMES` and
+`_MODEL_SHA256`, and add the filename it replaces to `_SUPERSEDED_FILENAMES`.
+A download whose SHA-256 differs is discarded, and the embedder deletes
+superseded files from the default cache when it starts.
 
-A change of audio encoder must increment `CLAP_MODEL_VERSION` in
-[embedding_utils.py](../packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/embedding_utils.py).
-The default cache can hold both generations. The worker downloads the new
-weights on demand, replaces each stored audio vector as its job completes,
-and refreshes its derived mood scores. The generation-5 upgrade preserves
-the existing int8 vector format. Search remains available during the rebuild.
-Explicit custom folders may use the original encoder filenames. Rebuild the
-library's embeddings when changing custom weights within the same generation.
+The embedder records the SHA-256 of each encoder it embeds with. When the
+weights change, it requeues every job of that stage, so a new encoder needs
+no other change: only its own side is embedded again. The same applies to
+weights swapped in an explicit custom folder, which may still use the
+original encoder filenames. The worker downloads the new weights on demand,
+replaces each stored vector as its job completes, and refreshes the derived
+mood scores. Search keeps answering from the previous vectors during the
+rebuild.
+
+Increment `CLAP_MODEL_VERSION` in
+[embedding_utils.py](../packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/embedding_utils.py)
+for what the digests cannot see: a change to how audio or text is prepared
+for the encoders, or to the stored vector format. It rebuilds both sides.
 
 Use the library's Smart search progress to follow the rebuild. For an exact
 rollback to an earlier index, restore a consistent pre-upgrade database
