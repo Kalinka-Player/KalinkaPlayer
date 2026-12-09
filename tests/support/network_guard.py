@@ -1,14 +1,15 @@
 """Keeps every unit suite on this machine. Each suite turns it on with
 ``-p network_guard`` and this directory on its pytest ``pythonpath``.
 
-From the start of the run, a name lookup, connection or datagram beyond
-loopback is refused as on an offline machine. The test it happened in, its
-wider-scoped fixtures included, fails at teardown naming it and each refusal,
-even where the code under test swallowed the error; a refusal outside any test
-fails the run. A musicbrainzngs request fails the test at once through
-``pytest.fail``, a BaseException the plugins' ``except Exception`` cannot
-swallow. Loopback servers, Unix sockets and binds are untouched. A test that
-has to reach the network says so with ``pytest.mark.network``.
+From the start of the run, before the first conftest is imported, a name
+lookup, connection or datagram beyond loopback is refused as on an offline
+machine. The test it happened in, its wider-scoped fixtures included, fails at
+teardown naming it and each refusal, even where the code under test swallowed
+the error; a refusal outside any test fails the run. A musicbrainzngs request
+fails the test at once through ``pytest.fail``, a BaseException the plugins'
+``except Exception`` cannot swallow. Loopback servers, Unix sockets and binds
+are untouched. A test that has to reach the network says so with
+``pytest.mark.network``.
 """
 
 import errno
@@ -27,7 +28,7 @@ except ImportError:
 class _Run:
     """The test running now, and whether it may use the network."""
 
-    test = "test collection"
+    test = "before any test"
     online = False
 
 
@@ -69,6 +70,19 @@ def _lookup(original):
     return lookup
 
 
+def _reverse_lookup(original):
+    def getnameinfo(sockaddr, flags):
+        host = sockaddr[0]
+        if flags & socket.NI_NUMERICHOST or _Run.online or _on_this_machine(host):
+            return original(sockaddr, flags)
+        _network_refusals.append(f"lookup of {host}")
+        if flags & socket.NI_NAMEREQD:
+            raise socket.gaierror(socket.EAI_NONAME, "no network in tests")
+        return original(sockaddr, flags | socket.NI_NUMERICHOST)
+
+    return getnameinfo
+
+
 def _connect(original):
     def connect(sock, address):
         if _outside(sock, address):
@@ -107,17 +121,18 @@ def _sendmsg(original):
     return sendmsg
 
 
-def _musicbrainz_read(original):
-    def read(opener, req, *args, **kwargs):
+def _musicbrainz_request(original):
+    def request(path, method="GET", *rest, **kwargs):
         if _Run.online:
-            return original(opener, req, *args, **kwargs)
-        _musicbrainz_refusals.append(f"{req.get_method()} {req.get_full_url()}")
+            return original(path, method, *rest, **kwargs)
+        what = f"{method} {path} {kwargs.get('args') or ''}"
+        _musicbrainz_refusals.append(what.rstrip())
         pytest.fail(
             f"{_Run.test} sent an unpatched MusicBrainz request:"
             f" {_musicbrainz_refusals[-1]}"
         )
 
-    return read
+    return request
 
 
 def _guard(config, owner, name, guarded):
@@ -126,25 +141,23 @@ def _guard(config, owner, name, guarded):
     config.add_cleanup(functools.partial(setattr, owner, name, original))
 
 
-def pytest_configure(config):
-    config.addinivalue_line(
+@pytest.hookimpl(tryfirst=True)
+def pytest_load_initial_conftests(early_config):
+    """Guards ahead of the initial conftests, which pytest imports before
+    ``pytest_configure``."""
+    early_config.addinivalue_line(
         "markers", "network: reaches the network on purpose, past the network guard"
     )
     for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr"):
-        _guard(config, socket, name, _lookup)
-    _guard(config, socket.socket, "connect", _connect)
-    _guard(config, socket.socket, "connect_ex", _connect_ex)
-    _guard(config, socket.socket, "sendto", _sendto)
-    _guard(config, socket.socket, "sendmsg", _sendmsg)
+        _guard(early_config, socket, name, _lookup)
+    _guard(early_config, socket, "getnameinfo", _reverse_lookup)
+    _guard(early_config, socket.socket, "connect", _connect)
+    _guard(early_config, socket.socket, "connect_ex", _connect_ex)
+    _guard(early_config, socket.socket, "sendto", _sendto)
+    _guard(early_config, socket.socket, "sendmsg", _sendmsg)
     if musicbrainz is not None:
-        # _safe_read sends every musicbrainzngs request, retrying a 5xx eight times.
-        _guard(config, musicbrainz, "_safe_read", _musicbrainz_read)
-        # Unset, _mb_request raises a UsageError the plugins swallow before _safe_read.
-        if not musicbrainz._useragent:
-            musicbrainz._useragent = "kalinka-tests/0"
-            config.add_cleanup(
-                functools.partial(setattr, musicbrainz, "_useragent", "")
-            )
+        # Ahead of the user-agent and login checks, whose UsageError plugins swallow.
+        _guard(early_config, musicbrainz, "_mb_request", _musicbrainz_request)
 
 
 def _take(refusals) -> list:
