@@ -647,7 +647,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
 
         # AI search is served by two processes: the searcher answers queries,
         # the embedder indexes the library and encodes query text for the
-        # searcher over IPC, so only one process loads the ~600 MB CLAP model.
+        # searcher over IPC, so only the embedder loads the CLAP models.
         # Neither is useful alone, so one config flag starts both.
         if config.ai_search.enabled:
             self._searcher_proc = multiprocessing.Process(

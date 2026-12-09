@@ -103,9 +103,16 @@ class AsyncEmbedderDb(LibraryDb):
     # Job lifecycle
     # ------------------------------------------------------------------
 
-    async def recover_stale_jobs(self) -> None:
-        """Reset in_progress CLAP jobs left over from a crashed session."""
+    async def recover_stale_jobs(self, model_version: int) -> None:
+        """Retire superseded jobs and retry interrupted work with its own encoder."""
         async with self._open() as conn:
+            # The claim loop keys on stage. An old pending or deferred job
+            # would otherwise run the new model and record its old version.
+            await conn.execute(
+                f"DELETE FROM embedding_jobs WHERE stage IN {CLAP_STAGES_SQL} "
+                "AND model_version != ?",
+                (model_version,),
+            )
             await conn.execute(
                 f"""
                 UPDATE embedding_jobs
@@ -897,8 +904,8 @@ class AsyncEmbedderDb(LibraryDb):
         filter is needed. The JOIN to tracks remains so jobs left behind by
         deleted tracks are not counted.
 
-        Only the latest ``model_version`` per stage is counted. A version bump
-        (e.g. the float32 -> int8 switch) leaves the superseded jobs behind, and
+        Only the latest ``model_version`` per stage is counted. Before the embedder
+        has recovered the queue, superseded jobs may still exist, and
         summing across versions would double the totals; counting just the
         current version reports one row per track and shows true progress while
         a recompute is still draining.

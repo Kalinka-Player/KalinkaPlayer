@@ -127,3 +127,19 @@ async def test_audio_completion_pools_aggregates_only_for_settled_tracks():
 
     assert worker.db.completed == ["settled", "pending"]
     assert aggregated == [["settled"]]
+
+
+@pytest.mark.asyncio
+async def test_interrupted_upgrade_claims_only_current_generation():
+    db = await _seed([("t1", 1), ("t2", 1)])
+    await db.schedule_new_jobs(4)
+    await db.claim_batch("clap_audio", 1)
+    await db.schedule_new_jobs(5)
+    await db.claim_batch("clap_text", 1)
+    await db.recover_stale_jobs(5)
+    assert await db.schedule_new_jobs(5) == 0
+    for stage in ("clap_audio", "clap_text"):
+        jobs = await db.claim_batch(stage, 10)
+        assert sorted((j["entity_id"], j["model_version"]) for j in jobs) == [
+            ("t1", 5), ("t2", 5)
+        ]

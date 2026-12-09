@@ -6,16 +6,29 @@ boot.
 
 Update this file when the recipe changes — it's the authoritative source.
 
-## Currently shipping
+## Original CLAP exports
 
 | Tag | Backbone | Checkpoint | Audio .onnx | Text .onnx | Tokenizer | Notes |
 |---|---|---|---|---|---|---|
 | `clap-onnx-v1` | HTSAT-tiny | `630k-audioset-best.pt` (general audio) | ~85 MB + ~225 MB `.onnx.data` | ~500 MB | ~3.5 MB | Original. Used the `.onnx.data` external-weights file for the audio encoder. |
-| `clap-onnx-v2` | HTSAT-base | `music_audioset_epoch_15_esc_90.14.pt` (music) | **285 MB single file** | 501 MB | 3.5 MB | Current. Self-contained audio encoder — no `.onnx.data`. |
+| `clap-onnx-v2` | HTSAT-base | `music_audioset_epoch_15_esc_90.14.pt` (music) | **285 MB single file** | 501 MB | 3.5 MB | Teacher for distillation. Self-contained audio encoder — no `.onnx.data`. |
 
-## Steps to cut a new release
+## Default smart-search encoders
 
-### 1. Export on a dev machine
+The `clap-onnx-v3-pi4` prerelease supplies `clap_audio_encoder_mn10_v3.onnx`
+(SHA-256 `aa29e7b83e020e07682bb37b72a0e611eed662ff9c9e8d71ccc01fbe647419cc`).
+The embedder fetches `clap_text_encoder_int8.onnx` from the
+`clap-onnx-v4-pi4` prerelease (SHA-256
+`5da683fe3a6359f7c783fb2777f0f63241c45a0e535fc248a7a3db104dbbe51c`).
+The tokenizer and V/A assets come from v2. Upgrading from the MN10
+audio prototype reuses the existing generation-5 audio index.
+Embedding generation 5 queues a background rebuild of the library with the
+existing int8 format. Its distinct audio filename lets it coexist with v2
+in the model cache. Preserve the pre-upgrade catalog for rollback.
+
+## Reproduce the original teacher
+
+### Export on a dev machine
 
 Needs the kalinka-server `.venv` (which has `laion-clap`, `torch`,
 `onnx`, `huggingface_hub`). Don't run this on the Pi.
@@ -41,96 +54,22 @@ python scripts/export_clap_onnx.py --output-dir /tmp/clap_onnx_v1 \
     --amodel HTSAT-tiny
 ```
 
-### 2. Publish the GitHub release
+## Publish and upgrade
 
-1. Go to <https://github.com/Kalinka-Player/KalinkaPlayer/releases/new>
-2. Tag: `clap-onnx-vN` (matches the value of `_RELEASE_BASE` in
-   [`clap_onnx.py`](../packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/embedder/clap_onnx.py))
-3. Title: `CLAP ONNX vN — <one-line description>`
-4. Body: paste the row from the table above plus any model-swap notes
-5. Upload exactly the files listed in `_MODEL_URLS` in `clap_onnx.py`:
-   - `clap_audio_encoder.onnx`
-   - `clap_audio_encoder.onnx.data` (only if the export produced one)
-   - `clap_text_encoder.onnx`
-   - `clap_tokenizer.json`
-6. Publish.
+Publish each changed encoder as a self-contained ONNX file with a new filename
+and release tag. Update the matching entry in `_MODEL_URLS` and
+`_MODEL_FILENAMES` in [the loader](../packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/embedder/clap_onnx.py).
+Record its SHA-256 and include the upstream license with the release.
 
-**Common mistake**: renaming the files. The loader's
-[`_MODEL_FILENAMES`](../packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/embedder/clap_onnx.py)
-expects exact-match filenames; renaming breaks first-boot download.
+A change of audio encoder must increment `CLAP_MODEL_VERSION` in
+[embedding_utils.py](../packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/embedding_utils.py).
+The default cache can hold both generations. The worker downloads the new
+weights on demand, replaces each stored audio vector as its job completes,
+and refreshes its derived mood scores. The generation-5 upgrade preserves
+the existing int8 vector format. Search remains available during the rebuild.
+Explicit custom folders may use the original encoder filenames. Rebuild the
+library's embeddings when changing custom weights within the same generation.
 
-### 3. Bump the code
-
-In [`clap_onnx.py`](../packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/embedder/clap_onnx.py):
-
-```python
-_RELEASE_BASE = "https://github.com/Kalinka-Player/KalinkaPlayer/releases/download/clap-onnx-vN"
-```
-
-If the new export does *or doesn't* produce a `.onnx.data` sibling for
-the audio encoder, sync `_MODEL_URLS` / `_MODEL_FILENAMES` to match —
-extra entries cause spurious 404 download attempts on first boot.
-
-In [`embedding_utils.py`](../packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/embedding_utils.py):
-
-```python
-CLAP_MODEL_VERSION = N     # bump — drives re-embedding
-```
-
-Bumping `CLAP_MODEL_VERSION` is what causes the embedder to invalidate the existing `embedding_clap_audio` blobs and re-schedule embedding jobs for every track. **If you forget this, the new model is loaded but never used** — the searcher will keep KNN-ing against old vectors.
-
-It is a code constant, not a config field: a version the user could edit is a version that silently disables search when set wrong, and the value has to match what the shipped model actually is.
-
-### 4. Deploy & migrate
-
-On each player:
-
-```bash
-# Stop the server (the embedder process is a child; this stops both)
-systemctl --user stop kalinka
-
-# Remove the cached model files so the loader re-downloads from v(N)
-rm /var/lib/kalinka/models/clap_audio_encoder.onnx{,.data}
-rm /var/lib/kalinka/models/clap_text_encoder.onnx
-rm /var/lib/kalinka/models/clap_tokenizer.json
-
-# (Optional) start the server; the embedder will:
-#   - download new ONNX from the GitHub release
-#   - notice CLAP_MODEL_VERSION > stored versions
-#   - schedule embedding jobs for every track
-#   - work through them in the background
-systemctl --user start kalinka
-```
-
-Re-embedding takes minutes-to-hours depending on library size and the
-new backbone's per-track latency. HTSAT-base ≈ 2-3× HTSAT-tiny per
-fragment; with 3 fragments per track at ~3-5s per fragment on a Pi,
-budget ~10-15s per track. 500 tracks ≈ 1.5-2 hours.
-
-Progress is observable via:
-
-```bash
-sqlite3 ~/kalinka/localfiles.db \
-  "SELECT stage, status, COUNT(*) FROM embedding_jobs GROUP BY 1,2 ORDER BY 1,2"
-```
-
-`clap_audio` `pending` going to 0 means re-embedding is complete.
-
-### 5. Measure
-
-Re-run [`/assess-ai-search`](../.claude/skills/assess-ai-search/SKILL.md)
-to quantify the change. Archive the previous report as
-`REPORT.pr{N-1}-baseline.md` before overwriting so the delta is
-recoverable.
-
-## Rollback
-
-To revert without redeploying old code:
-
-1. Stop the server.
-2. Restore the old model files from `/var/lib/kalinka/models/` (or
-   manually download from the previous release tag).
-3. Revert the `CLAP_MODEL_VERSION` bump in code and redeploy.
-4. Restart. The embedder will not re-schedule jobs (because the constant is now ≤ the stored version) and the searcher will continue using the older embeddings.
-
-There is no config-only rollback: the version lives in code so that the shipped model and the version that keys its embeddings can never disagree.
+Use the library's Smart search progress to follow the rebuild. For an exact
+rollback to an earlier index, restore a consistent pre-upgrade database
+backup together with the matching localfiles package and model files.
