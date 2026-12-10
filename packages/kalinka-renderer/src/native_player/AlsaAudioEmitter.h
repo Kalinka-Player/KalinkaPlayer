@@ -185,6 +185,9 @@ private:
   void fadeQueuedOut(bool keepQueue = false);
   /// Forgets the reports waiting on what the device holds, which is dropped.
   void forgetQueuedReports();
+  /// Times what the meter measured since it last did, if the device plays:
+  /// what a device not yet started holds does not count down.
+  void timeMetered();
   /// Now writing @p id; a cut of another stream no longer applies.
   void reading(std::optional<StreamId> id);
   /// If the stream being written was cut, fades the device's queue out and

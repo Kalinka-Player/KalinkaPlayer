@@ -8,8 +8,10 @@ client watches. Levels go out as the renderer sent them, one serialized
 kalinka.renderer.v1.Levels per binary frame, the same to every client. A text
 frame {"metering": bool, "spectrum": bool} says whether the renderer playback
 comes out of can measure the levels, and the spectrum: first, and again
-whenever that changes. A session whose link drops misses what it is asked
-meanwhile, so it is asked again once its link is back.
+whenever that changes. A client too slow for the levels loses the oldest of
+them, never the latest status. A session is asked only once it is active, and
+one whose link drops misses what it is asked meanwhile, so it is asked again
+once its link is back.
 """
 
 from __future__ import annotations
@@ -17,12 +19,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import deque
 from typing import Any, Optional, Union
 
 from fastapi import WebSocket
 
 from .renderer_registry import RendererRegistry
-from .renderer_sessions import PlaybackSession, SessionNotActive, SessionPool
+from .renderer_sessions import (
+    PlaybackSession,
+    SessionNotActive,
+    SessionPool,
+    SessionState,
+)
 from .tasks import detach
 
 logger = logging.getLogger(__name__.split(".")[-1])
@@ -39,22 +47,43 @@ def _status(metering: bool, spectrum: bool) -> str:
 
 class _Watcher:
     """One client's socket, whether it wants the spectrum, and the frames still
-    to go out on it."""
+    to go out on it, in order: at most _BACKLOG Levels, the oldest shed first,
+    and the latest status, which is never shed."""
 
     def __init__(self, websocket: WebSocket, spectrum: bool):
         self.websocket = websocket
         self.spectrum = spectrum
-        self.frames: asyncio.Queue[Frame] = asyncio.Queue(_BACKLOG)
+        self._frames: deque[Frame] = deque()
+        #: How many of _frames are Levels.
+        self._levels = 0
+        self._offered = asyncio.Event()
 
     def offer(self, frame: Frame) -> None:
-        if self.frames.full():
-            self.frames.get_nowait()
-        self.frames.put_nowait(frame)
+        if isinstance(frame, str):
+            # A status not yet sent is out of date once another follows it.
+            self._frames = deque(f for f in self._frames if isinstance(f, bytes))
+        else:
+            if self._levels == _BACKLOG:
+                self._shed_oldest_levels()
+            self._levels += 1
+        self._frames.append(frame)
+        self._offered.set()
+
+    def _shed_oldest_levels(self) -> None:
+        for at, frame in enumerate(self._frames):
+            if isinstance(frame, bytes):
+                del self._frames[at]
+                self._levels -= 1
+                return
 
     async def send(self) -> None:
         while True:
-            frame = await self.frames.get()
+            while not self._frames:
+                self._offered.clear()
+                await self._offered.wait()
+            frame = self._frames.popleft()
             if isinstance(frame, bytes):
+                self._levels -= 1
                 await self.websocket.send_bytes(frame)
             else:
                 await self.websocket.send_text(frame)
@@ -64,8 +93,9 @@ class LevelRelay:
     """Asks the renderer playback comes out of for levels while any client
     watches, and hands each client what it sends.
 
-    Call follow() whenever the renderer playback comes out of may have changed;
-    a session opening for it is noticed here.
+    It follows the registry, which says when the renderer playback comes out
+    of, or what that can measure, may have changed; a session opening for it
+    is noticed here.
 
     @note Runs on the event loop; nothing blocks.
     """
@@ -81,6 +111,7 @@ class LevelRelay:
         #: and the spectrum.
         self._status = (False, False)
         pool.add_open_hook(self._adopt)
+        registry.add_observer(self.follow)
 
     @property
     def watched(self) -> bool:
@@ -119,9 +150,15 @@ class LevelRelay:
             self._status = status
             self._broadcast(_status(*status))
         metering, spectrum = status
+        session = self._pool.get(serving) if serving is not None else None
+        # One still opening, or whose link is down, cannot be told: once it
+        # is active, _adopt() or _resumed() follows again.
         target = (
-            self._pool.get(serving)
-            if serving is not None and metering and self._watchers
+            session
+            if session is not None
+            and session.state is SessionState.ACTIVE
+            and metering
+            and self._watchers
             else None
         )
         wanted = (

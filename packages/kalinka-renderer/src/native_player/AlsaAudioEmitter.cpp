@@ -386,8 +386,13 @@ void AlsaAudioEmitter::fadeQueuedOut(bool keepQueue) {
       snd_pcm_forward(pcm.handle, rewound);
     return;
   }
-  if (meter && !keepQueue)
-    meter->drop();
+  if (meter) {
+    // What is rewritten from here on: the fade, then silence.
+    snd_pcm_sframes_t before = 0;
+    if (snd_pcm_delay(pcm.handle, &before) < 0)
+      before = 0;
+    meter->fadeOut(before, length, rate);
+  }
   const auto format = deviceFormatFor(currentStreamAudioFormat.sampleFormat);
   const unsigned bits = currentStreamAudioFormat.bitsPerSample
                             ? currentStreamAudioFormat.bitsPerSample
@@ -684,12 +689,7 @@ AlsaAudioEmitter::readIntoAlsaFromStream(std::stop_token stopToken,
 
       framesRead += actualFrames;
       currentSourceTotalFramesWritten += actualFrames;
-      if (meter && meter->awaitsTiming()) {
-        snd_pcm_sframes_t delay = 0;
-        if (snd_pcm_delay(pcm.handle, &delay) < 0)
-          delay = 0;
-        meter->written(delay, currentStreamAudioFormat.sampleRate);
-      }
+      timeMetered();
       if (pauseFadeLeft > 0) {
         pauseFadeLeft -=
             std::min<snd_pcm_uframes_t>(pauseFadeLeft, actualFrames);
@@ -756,10 +756,21 @@ AlsaAudioEmitter::framesToTimeMs(snd_pcm_sframes_t frames) {
   return std::chrono::milliseconds(1000 * frames / sampleRate);
 }
 
+void AlsaAudioEmitter::timeMetered() {
+  if (!meter || !meter->awaitsTiming() ||
+      snd_pcm_state(pcm.handle) != SND_PCM_STATE_RUNNING)
+    return;
+  snd_pcm_sframes_t delay = 0;
+  if (snd_pcm_delay(pcm.handle, &delay) < 0)
+    delay = 0;
+  meter->written(delay, currentStreamAudioFormat.sampleRate);
+}
+
 void AlsaAudioEmitter::startPcmStream(const StreamInfo &streamInfo,
                                       snd_pcm_uframes_t position) {
   spdlog::info("Starting playback");
   throw_on_error(snd_pcm_start(pcm.handle));
+  timeMetered();
   setState({AudioGraphNodeState::STREAMING, framesToTimeMs(position).count(),
             streamInfo});
 }
@@ -883,6 +894,7 @@ void AlsaAudioEmitter::workerThread(std::stop_token token) {
             if (started && framesRead > 0 &&
                 snd_pcm_state(pcm.handle) == SND_PCM_STATE_PREPARED) {
               throw_on_error(snd_pcm_start(pcm.handle));
+              timeMetered();
             }
           }
         }

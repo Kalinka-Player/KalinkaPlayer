@@ -33,20 +33,21 @@ struct LevelWindow {
  * kWindow, each handed over once the device is about to play it.
  *
  * The output stage measures what it puts out (measure()); the emitter, on the
- * same thread, then says how much the device holds unheard (written()), which
- * times every window measured since. A device that drops what it holds drops
- * the windows it carried (drop()). Whoever reports the levels takes the
- * windows as they come due (take()).
+ * same thread, then says how much the playing device holds unheard
+ * (written()), which times every window measured since. A device that drops
+ * what it holds drops the windows it carried (drop()), and one whose queue is
+ * rewritten as a fade fades them (fadeOut()). Whoever reports the levels takes
+ * the windows as they come due (take()).
  *
  * Asked to, it also takes the spectrum (SpectrumAnalyzer) every other window,
  * and each window carries the latest.
  *
  * Measuring costs one atomic load while nobody asks for levels.
  *
- * @note measure(), written(), drop() and awaitsTiming() belong to the one
- * thread that pulls audio, and never allocate; written() wakes take() when it
- * times the first windows since the last were handed over. enable() and
- * take() may come from any thread.
+ * @note measure(), written(), drop(), fadeOut() and awaitsTiming() belong to
+ * the one thread that pulls audio, and never allocate; written() wakes take()
+ * when it times the first windows since the last were handed over. enable()
+ * and take() may come from any thread.
  */
 class LevelMeter {
 public:
@@ -75,13 +76,26 @@ public:
   /// Whether windows measured since the last written() wait to be timed.
   bool awaitsTiming() const { return !untimed.empty(); }
   /**
-   * @brief The device holds @p delay frames at @p rate not yet heard, the
-   * last of them the last frame measured: times every window measured since
-   * the previous call.
+   * @brief The device, playing, holds @p delay frames at @p rate not yet
+   * heard, the last of them the last frame measured: times every window
+   * measured since the previous call. Until a device starts, what it holds
+   * does not count down: call this once it plays.
    */
   void written(long delay, unsigned rate, Clock::time_point now = Clock::now());
-  /// The device dropped what it held unheard, as of @p now: so do the windows.
+  /// The device dropped what it held unheard, as of @p now: so do the windows,
+  /// and the spectrum forgets what it heard of them.
   void drop(Clock::time_point now = Clock::now());
+  /**
+   * @brief What the device holds from @p delay frames at @p rate after
+   * @p now was rewritten to fade linearly to silence over @p length frames,
+   * and to stay silent: the windows heard then fade with it, the last of them
+   * cut short where the fade ends, and those after are dropped.
+   *
+   * A window's spectrum is kept: it spans many windows, of which the fade is
+   * the end of one or two. What comes next is measured after silence.
+   */
+  void fadeOut(long delay, long length, unsigned rate,
+               Clock::time_point now = Clock::now());
 
   /// Every window heard by @p at, oldest first. None heard more than a second
   /// before it: they are no news to anyone.
@@ -106,8 +120,10 @@ private:
     LevelWindow window;
     Clock::time_point heardAt;
   };
-  /// Windows measured within one device write, at most.
-  static constexpr size_t kUntimed = 64;
+  /// Windows measured and not yet timed, at most: one device write's, or all
+  /// a device holds before it starts, up to 2.56 s of them. Oldest
+  /// overwritten first.
+  static constexpr size_t kUntimed = 256;
   /// Windows timed and not yet taken, at most: oldest overwritten first.
   static constexpr size_t kTimed = 256;
 
@@ -145,4 +161,7 @@ private:
                   double gain);
   void close();
   void restart();
+  /// Forgets what is measured and not yet timed, the window under way, and
+  /// what the spectrum heard: what comes next comes after silence.
+  void forgetUnheard();
 };

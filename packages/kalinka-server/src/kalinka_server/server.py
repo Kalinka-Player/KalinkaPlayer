@@ -649,25 +649,18 @@ async def create_app(
 
     # Renderer topology rides the queue event bus, so clients stop polling
     # /renderer/list to notice a renderer coming or going.
-    levels = LevelRelay(renderer_registry, renderer_sessions)
-    app.state.levels = levels
-
-    def current_renderer_changed(
-        active: Optional[str], selected: Optional[str]
-    ) -> None:
-        player_context.playqueue_eventbus.dispatch(
-            CurrentRendererChangedEvent(
-                renderer_id=active, selected_renderer_id=selected
-            )
-        )
-        levels.follow()
-
     renderer_registry.set_on_changed(
         renderers=lambda rows: player_context.playqueue_eventbus.dispatch(
             RenderersChangedEvent(renderers=rows)
         ),
-        current=current_renderer_changed,
+        current=lambda active, selected: player_context.playqueue_eventbus.dispatch(
+            CurrentRendererChangedEvent(
+                renderer_id=active, selected_renderer_id=selected
+            )
+        ),
     )
+    levels = LevelRelay(renderer_registry, renderer_sessions)
+    app.state.levels = levels
     app.state.playback_events = PlaybackEventRelay(
         renderer_registry,
         renderer_sessions,

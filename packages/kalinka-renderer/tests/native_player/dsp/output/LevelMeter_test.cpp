@@ -198,6 +198,71 @@ TEST(LevelMeter, ADropTakesTheWindowsNotYetHeard) {
   EXPECT_EQ(meter.heardBy(now).size(), 2u);
 }
 
+TEST(LevelMeter, ADropForgetsTheSpectrumOfWhatItTook) {
+  LevelMeter meter;
+  meter.enable(true, true);
+  // An odd number of windows: the next would reuse the last analysis.
+  const auto tone = sine(1.0, kWindowFrames * 11);
+  meter.measure(tone.data(), tone.data(), tone.size(), kRate);
+  const auto now = Clock::now();
+  meter.written(long(tone.size()), kRate, now);
+  meter.drop(now);
+  // Silence follows the drop, and that is all the spectrum hears.
+  const auto quiet = constant(0.0, kWindowFrames * 2);
+  const auto after = heard(meter, quiet, quiet);
+  ASSERT_EQ(after.size(), 2u);
+  for (const auto &window : after) {
+    ASSERT_TRUE(window.spectrum);
+    for (const auto band : *window.spectrum)
+      EXPECT_EQ(band, 255);
+  }
+}
+
+TEST(LevelMeter, AFadeOutFadesTheWindowsItCoversAndSilencesThoseAfter) {
+  LevelMeter meter;
+  meter.enable(true);
+  const auto samples = constant(0.5, kWindowFrames * 10);
+  meter.measure(samples.data(), samples.data(), samples.size(), kRate);
+  const auto now = Clock::now();
+  // A 100 ms queue, rewritten from 50 ms on as a 10 ms fade, then silence.
+  meter.written(long(samples.size()), kRate, now);
+  meter.fadeOut(long(kWindowFrames * 5), long(kWindowFrames), kRate, now);
+  const auto windows = meter.heardBy(now + 200ms);
+  ASSERT_EQ(windows.size(), 6u);
+  for (size_t i = 0; i < 5; ++i) {
+    EXPECT_FLOAT_EQ(windows[i].peak[0], 0.5f) << "window " << i;
+    EXPECT_FLOAT_EQ(windows[i].rms[1], 0.5f) << "window " << i;
+  }
+  // The fade: as loud as before at its start, a third of the power over it.
+  EXPECT_FLOAT_EQ(windows[5].peak[0], 0.5f);
+  EXPECT_NEAR(windows[5].rms[0], 0.5 / std::sqrt(3.0), 1e-5);
+  EXPECT_NEAR(windows[5].rms[1], 0.5 / std::sqrt(3.0), 1e-5);
+}
+
+TEST(LevelMeter, AFadeOutAcrossTwoWindowsSharesItBetweenThem) {
+  LevelMeter meter;
+  meter.enable(true);
+  const auto samples = constant(0.5, kWindowFrames * 4);
+  meter.measure(samples.data(), samples.data(), samples.size(), kRate);
+  const auto now = Clock::now();
+  meter.written(long(samples.size()), kRate, now);
+  // From 15 ms: half of the second window steady, then half the fade; the
+  // third window the rest of it, and cut short where it ends.
+  meter.fadeOut(long(kWindowFrames * 3 / 2), long(kWindowFrames), kRate, now);
+  const auto first = meter.heardBy(now + 20ms);
+  ASSERT_EQ(first.size(), 2u);
+  EXPECT_FLOAT_EQ(first[1].peak[0], 0.5f);
+  // (5 + 10/3 · (1 - 1/8)) / 10 of the power.
+  EXPECT_NEAR(first[1].rms[0], 0.5 * std::sqrt(0.5 + 7.0 / 24), 1e-5);
+  const auto last = meter.heardBy(now + 25ms);
+  ASSERT_EQ(last.size(), 1u);
+  EXPECT_TRUE(meter.heardBy(now + 200ms).empty());
+  EXPECT_EQ(last[0].length, 5ms);
+  EXPECT_NEAR(last[0].peak[0], 0.25, 1e-5);
+  // 10/3 · 1/8 over its 5 ms.
+  EXPECT_NEAR(last[0].rms[0], 0.5 * std::sqrt(1.0 / 12), 1e-5);
+}
+
 TEST(LevelMeter, DisablingForgetsWhatWasNotTaken) {
   LevelMeter meter;
   meter.enable(true);

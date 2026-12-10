@@ -109,6 +109,54 @@ async def test_a_session_opened_while_watched_is_asked_to_measure(
     await task
 
 
+async def test_a_client_that_comes_while_the_session_opens_has_it_measure_once_open(
+    relay, renderer, pool
+):
+    answer = asyncio.Event()
+    send_session_open = renderer.send_session_open
+
+    async def answer_later(*args, **kwargs) -> None:
+        await answer.wait()
+        await send_session_open(*args, **kwargs)
+
+    renderer.send_session_open = answer_later
+    opening = asyncio.create_task(pool.open(renderer.RENDERER_ID))
+    await asyncio.sleep(SETTLE_S)
+    socket, task = await watch(relay)
+    assert not renderer.metering
+
+    answer.set()
+    await opening
+    await asyncio.sleep(SETTLE_S)
+    assert renderer.metering
+    socket.leave()
+    await task
+
+
+async def test_a_renderer_that_comes_to_measure_is_asked_and_its_clients_told(
+    relay, registry, pool
+):
+    sim = SimRenderer(registry, pool)
+    sim.connect()
+    await pool.open(sim.RENDERER_ID)
+    socket, task = await watch(relay)
+    assert socket.sent == [{"metering": False, "spectrum": False}]
+
+    sim.levels = True
+    sim.announce_capabilities(sim.capabilities)
+    await asyncio.sleep(SETTLE_S)
+    assert socket.sent[-1] == {"metering": True, "spectrum": False}
+    assert sim.metering
+
+    sim.levels = False
+    sim.announce_capabilities(sim.capabilities)
+    await asyncio.sleep(SETTLE_S)
+    assert socket.sent[-1] == {"metering": False, "spectrum": False}
+    assert not sim.metering
+    socket.leave()
+    await task
+
+
 async def test_a_client_that_comes_while_the_link_is_down_has_it_measure_once_back(
     relay, renderer, pool
 ):
@@ -148,6 +196,7 @@ async def test_a_resumed_session_watched_throughout_is_asked_once_more(
     await pool.open(renderer.RENDERER_ID)
     socket, task = await watch(relay, spectrum=True)
     renderer.drop_link()
+    await asyncio.sleep(SETTLE_S)
     await renderer.relink()
     await asyncio.sleep(SETTLE_S)
     asks = [c.meter_levels for c in renderer.commands if c.HasField("meter_levels")]
@@ -224,6 +273,41 @@ async def test_a_client_far_behind_loses_the_oldest_levels(relay, renderer, pool
     # The frame being sent when it stalled, then the newest that fit.
     assert peaks[-1] == 0.59
     assert len(peaks) <= 26
+    socket.leave()
+    await task
+
+
+async def test_a_client_far_behind_still_hears_the_latest_status(relay, renderer, pool):
+    await pool.open(renderer.RENDERER_ID)
+    socket = FakeSocket(spectrum=True)
+    stalled = asyncio.Event()
+
+    async def stall(data: bytes) -> None:
+        await stalled.wait()
+        socket.sent.append(data)
+
+    socket.send_bytes = stall
+    task = asyncio.create_task(relay.serve(socket))
+    await asyncio.sleep(SETTLE_S)
+    renderer.report_levels(levels(0.0))
+    await asyncio.sleep(SETTLE_S)
+    renderer.spectrum = False
+    renderer.announce_capabilities(renderer.capabilities)
+    renderer.spectrum = True
+    renderer.announce_capabilities(renderer.capabilities)
+    for step in range(1, 60):
+        renderer.report_levels(levels(step / 100))
+    stalled.set()
+    await asyncio.sleep(SETTLE_S)
+
+    statuses = [frame for frame in socket.sent if isinstance(frame, dict)]
+    # The one it started with, then only the latest: the one between was out
+    # of date before it could go.
+    assert statuses == [
+        {"metering": True, "spectrum": True},
+        {"metering": True, "spectrum": True},
+    ]
+    assert round(socket.levels()[-1].peak[0], 2) == 0.59
     socket.leave()
     await task
 
