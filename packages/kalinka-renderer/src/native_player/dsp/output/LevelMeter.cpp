@@ -148,12 +148,66 @@ void LevelMeter::written(long delay, unsigned rate, Clock::time_point now) {
     switched.notify_all();
 }
 
-void LevelMeter::drop(Clock::time_point now) {
+void LevelMeter::forgetUnheard() {
   untimed.clear();
   restart();
+  if (analysing) {
+    analyzer.reset(rate);
+    sinceAnalysis = 0;
+  }
+}
+
+void LevelMeter::drop(Clock::time_point now) {
+  forgetUnheard();
   std::lock_guard lock(mutex);
   while (count && timed[(first + count - 1) % kTimed].heardAt > now)
     --count;
+}
+
+void LevelMeter::fadeOut(long delay, long length, unsigned rate,
+                         Clock::time_point now) {
+  forgetUnheard();
+  if (rate == 0)
+    return;
+  // In microseconds, as windows are timed, from the fade's start; its gain
+  // falls from 1 to 0 over span.
+  using Micros = std::chrono::duration<double, std::micro>;
+  const auto start = now + framesToTime(delay, rate);
+  const double span = 1e6 * double(std::max(1L, length)) / double(rate);
+  const auto fallen = [span](double t) {
+    return 1.0 - std::clamp(t / span, 0.0, 1.0);
+  };
+  std::lock_guard lock(mutex);
+  for (size_t i = 0; i < count; ++i) {
+    auto &[window, heardAt] = timed[(first + i) % kTimed];
+    double end = Micros(heardAt - start).count();
+    if (end <= 0)
+      continue;
+    const double begin = end - Micros(window.length).count();
+    if (begin >= span) {
+      // Silent from here on, as after a drop.
+      count = i;
+      break;
+    }
+    if (end > span) {
+      // It ends with the fade: the silence after may be dropped unheard.
+      const auto cut = std::chrono::microseconds(std::llround(end - span));
+      window.length -= cut;
+      heardAt -= cut;
+      end = Micros(heardAt - start).count();
+    }
+    // The loudest the window can be is at its start; its power is the mean
+    // square of the gain over it, (1 - t/span)² within the fade.
+    const double steady = std::max(0.0, std::min(end, 0.0) - begin);
+    const double fading =
+        span * (std::pow(fallen(begin), 3) - std::pow(fallen(end), 3)) / 3;
+    const double power = end > begin ? (steady + fading) / (end - begin)
+                                     : std::pow(fallen(begin), 2);
+    for (unsigned ch = 0; ch < 2; ++ch) {
+      window.peak[ch] *= float(fallen(begin));
+      window.rms[ch] *= float(std::sqrt(power));
+    }
+  }
 }
 
 std::vector<LevelWindow> LevelMeter::heardBy(Clock::time_point at) {

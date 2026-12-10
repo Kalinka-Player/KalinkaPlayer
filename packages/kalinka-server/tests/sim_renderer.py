@@ -187,6 +187,9 @@ class SimRenderer:
             self.position_ms = 0
 
     async def send_command(self, session_id: str, command: pb.Command) -> None:
+        if not self.linked:
+            # A dropped link's socket takes nothing more.
+            raise ConnectionError("link down")
         copied = pb.Command()
         copied.CopyFrom(command)
         self.commands.append(copied)

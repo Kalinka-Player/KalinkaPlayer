@@ -383,8 +383,8 @@ def get_version() -> str:
 # may get the spectrum too while another asks for it. Frames come about 25
 # times a second, each a little before the last of its windows is heard, and
 # none while nothing plays or for DSD played as DSD. A client that falls a
-# second behind loses the oldest. GET /server/version carries meter
-# {levels: true, spectrum: true}.
+# second behind loses the oldest Levels, never the latest text frame. GET
+# /server/version carries meter {levels: true, spectrum: true}.
 REST_API_VERSION = "0.29"
 
 
