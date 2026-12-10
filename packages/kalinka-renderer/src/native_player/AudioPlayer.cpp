@@ -429,6 +429,8 @@ AudioPlayer::AudioPlayer(const Config &settings, std::shared_ptr<LiveFir> fir,
               : std::function<bool()>());
   setDsdGain(value_or(config, "dsd.gain_db", std::string("safe")));
   audioEmitter->fadeWith(outputStage);
+  outputStage->meterTo(meter);
+  audioEmitter->meterWith(meter);
   std::erase_if(streamConfig,
                 [](const auto &entry) { return !isStreamKey(entry.first); });
   // Renderer delta: no initLogger() — the renderer owns the spdlog setup.

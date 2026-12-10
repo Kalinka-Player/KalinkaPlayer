@@ -81,6 +81,7 @@ public:
                           std::string &error) override;
   void endSessionVolume() override;
   void seek(uint64_t positionMs) override;
+  void meterLevels(bool on, bool spectrum) override;
   void fillConfig(kalinka::renderer::v1::ConfigSection &out) const override;
   bool applyConfig(const std::string &path, const std::string &value,
                    std::string &error) override;
@@ -132,6 +133,8 @@ private:
   /// one about a source read ahead of the one heard waits until it is heard,
   /// as a Core takes events only for the source it was told plays.
   void emitEvent(const PlaybackEvent &event);
+  /// Sends @p heard as Levels, one message per window length.
+  void emitLevels(const std::vector<LevelWindow> &heard);
   void emit(kalinka::renderer::v1::Envelope &env);
   void emitVolume(const VolumeState &volume, bool external);
   void reportUnavailable(const char *command);
@@ -185,6 +188,10 @@ private:
   std::thread statePump_;
   std::thread volumePump_;
   std::jthread eventPump_;
+  std::jthread levelPump_;
+  /// Whether the session asks for Levels; outlives a rebuilt graph.
+  bool metering_ = false;
+  bool spectrum_ = false;
   // A retired graph's queued posts name streams and a device that are gone.
   uint64_t graphGeneration_ = 0;
   // Carried across rebuilds until a STOPPED reports it.

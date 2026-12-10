@@ -5,6 +5,7 @@
 #include "SignalPath.h"
 #include "dsp/output/GainControl.h"
 #include "dsp/output/GainRamp.h"
+#include "dsp/output/LevelMeter.h"
 #include "dsp/output/OutputFade.h"
 #include "dsp/output/OutputFormat.h"
 #include "dsp/output/PlanarPcm.h"
@@ -108,6 +109,11 @@ public:
     this->carriesDecoded = std::move(carriesDecoded);
     this->events = std::move(events);
   }
+  /// What measures the level of what it puts out, after the DSP and before
+  /// the volume; set before anything is read.
+  void meterTo(std::shared_ptr<LevelMeter> meter) {
+    this->meter = std::move(meter);
+  }
   /**
    * @brief Every step it takes a source through that was decoded as
    * @p decoded, reaches it as @p source and leaves as @p output, each format
@@ -158,6 +164,7 @@ private:
   std::array<RestoreFailures, 2> restoreFailures;
   std::function<bool()> carriesDecoded;
   std::shared_ptr<PlaybackEvents> events;
+  std::shared_ptr<LevelMeter> meter;
   std::function<size_t()> unsettledFrames;
   /// Under presentedMutex. A read using an older revision cannot relatch the
   /// warning after a setting change, even if its quantiser finishes later.
@@ -205,6 +212,14 @@ private:
   };
   Produced produce(const Presented &now, const uint8_t *in, size_t frames,
                    uint8_t *out, size_t unsettled);
+  /// What the level of @p now is measured with besides its samples: the
+  /// gains that are no volume, @p preamp and the DSD gain.
+  double levelGain(const Presented &now, double preamp) const;
+  /// Has the meter measure @p frames of @p planes at @p gain, as a fade
+  /// moving over them through @p fading leaves them: what is heard.
+  void measureFaded(const double *const *planes, unsigned channels,
+                    size_t frames, unsigned rate, double gain,
+                    const GainRamp::Span &fading) const;
   size_t toSource(const Presented &now, size_t bytes) const;
   size_t toOutput(const Presented &now, size_t bytes) const;
 };

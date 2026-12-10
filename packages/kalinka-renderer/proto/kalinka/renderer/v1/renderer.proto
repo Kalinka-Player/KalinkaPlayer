@@ -43,6 +43,7 @@ message Envelope {
     ConfigResult config_result = 1016;
     UpgradeResult upgrade_result = 1017;
     PlaybackEvent playback_event = 1018;
+    Levels levels = 1019;
     // core -> renderer: 2000-2999
     Welcome welcome = 2000;
     Command command = 2001;
@@ -178,6 +179,29 @@ message SignalPath {
 // and unlike PlaybackError it does not stop playback. A run of one kind is sent
 // as one event at most twice a second, carrying the latest of it. A Core
 // ignores a kind it does not know.
+// What plays, measured after the DSP and before the volume, in consecutive
+// windows, oldest first. Sent while the session asks for it (MeterLevels),
+// each message shortly before its last window is heard; nothing is sent while
+// nothing plays, nor for DSD left as DSD.
+message Levels {
+  // How long each window lasts.
+  uint32 window_us = 1;
+  // Per window, left then right: the largest sample magnitude, 1.0 being full
+  // scale. A mono source reads the same on both.
+  repeated float peak = 2;
+  // Per window, left then right: the root mean square, 1.0 being a full-scale
+  // square wave.
+  repeated float rms = 3;
+  // How many bands each window's spectrum has; none unless MeterLevels asks
+  // for the spectrum. The bands are third octaves, the first centred on
+  // 1 kHz × 2^(-17/3) (20 Hz) and each next a third of an octave higher.
+  uint32 bands = 4;
+  // Per window, band after band: the spectrum of left and right mixed to mono
+  // over about the last 85 ms, each band's level in half-dB steps below full
+  // scale, 0 for a full-scale sine inside it and 255 for -127.5 dB or less.
+  bytes spectrum = 5;
+}
+
 message PlaybackEvent {
   // The source it happened to, when it concerns one.
   optional string source_token = 1;
@@ -290,6 +314,10 @@ message Capabilities {
   uint32 live_pcm = 2;
   // What the DSP is built to do, whatever is set.
   DspCapabilities dsp = 3;
+  // Sends Levels while a session asks for them.
+  bool levels = 4;
+  // Levels carry the spectrum when MeterLevels asks for it.
+  bool spectrum = 5;
 }
 
 message DspCapabilities {
@@ -400,6 +428,7 @@ enum ControlKind {
   // 10 / 11 held for refresh_devices / select_output_device, now configuration;
   // 12 for release_control, part of the superseded ownership lease.
   CONTROL_KIND_SEEK = 13;
+  CONTROL_KIND_METER_LEVELS = 14;
 }
 
 message Command {
@@ -414,6 +443,7 @@ message Command {
     SetVolume set_volume = 17;
     RequestSnapshot request_snapshot = 18;
     Seek seek = 22;
+    MeterLevels meter_levels = 23;
   }
 
   // 1 held for command_id, which had no use once commands stopped being
@@ -451,6 +481,12 @@ message Stop {}
 message SetVolume { uint32 percent = 1; }
 message RequestSnapshot {}
 message Seek { uint64 position_ms = 1; }
+// Send Levels for as long as this stays on; the session's end turns it off.
+message MeterLevels {
+  bool enabled = 1;
+  // With the spectrum (Levels.spectrum), where Capabilities.spectrum says so.
+  bool spectrum = 2;
+}
 
 // ============================================================================
 // Renderer -> core rejections and state.

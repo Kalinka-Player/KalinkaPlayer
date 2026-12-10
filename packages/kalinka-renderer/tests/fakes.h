@@ -22,6 +22,9 @@ class FakePlayer : public Player {
 public:
   StateSink sink;
   std::vector<std::string> calls;
+  /// Every meterLevels() asked for, in order, and whether with the spectrum.
+  std::vector<bool> metering;
+  std::vector<bool> spectra;
   std::vector<SessionVolumePolicy> sessionVolumes;
   int sessionVolumeEnds = 0;
   std::string sessionVolumeError;
@@ -64,6 +67,10 @@ public:
     return error.empty();
   }
   void endSessionVolume() override { ++sessionVolumeEnds; }
+  void meterLevels(bool on, bool spectrum) override {
+    metering.push_back(on);
+    spectra.push_back(spectrum);
+  }
   void seek(uint64_t positionMs) override {
     calls.push_back("seek:" + std::to_string(positionMs));
   }

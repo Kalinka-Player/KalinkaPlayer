@@ -10,6 +10,7 @@ using state_translator::fillAudioFormat;
 using state_translator::fillPlaybackStateChanged;
 using state_translator::fillVolume;
 using state_translator::toProto;
+using namespace std::chrono_literals;
 
 TEST(StreamClock, PollingBetweenStateChangesAdvancesOnlyWhilePlaying) {
   StreamState state(AudioGraphNodeState::STREAMING, 68000);
@@ -291,6 +292,41 @@ TEST(StateTranslator, ASignalPathKeepsItsStepsInOrder) {
   EXPECT_EQ(out.steps(0).summary(), "DSD64 to 176.4 kHz, 30 kHz filter");
   EXPECT_EQ(out.steps(1).kind(), "dither");
   EXPECT_DOUBLE_EQ(out.latency_ms(), 0.25);
+}
+
+TEST(StateTranslator, LevelsCarryLeftThenRightForEachWindow) {
+  renderer_pb::Levels out;
+  out.add_peak(9);
+  const std::vector<LevelWindow> windows{
+      {.peak = {0.5f, 0.25f}, .rms = {0.3f, 0.1f}, .length = 10ms},
+      {.peak = {0.75f, 0.0f}, .rms = {0.5f, 0.0f}, .length = 10ms}};
+  state_translator::fillLevels(windows, out);
+  EXPECT_EQ(out.window_us(), 10000u);
+  EXPECT_EQ(std::vector<float>(out.peak().begin(), out.peak().end()),
+            (std::vector<float>{0.5f, 0.25f, 0.75f, 0.0f}));
+  EXPECT_EQ(std::vector<float>(out.rms().begin(), out.rms().end()),
+            (std::vector<float>{0.3f, 0.1f, 0.5f, 0.0f}));
+}
+
+TEST(StateTranslator, LevelsCarryEachWindowsSpectrumBandAfterBand) {
+  renderer_pb::Levels out;
+  SpectrumBands first{}, second{};
+  first.fill(255);
+  first[0] = 12;
+  second.fill(40);
+  const std::vector<LevelWindow> windows{{.length = 10ms, .spectrum = first},
+                                         {.length = 10ms, .spectrum = second}};
+  state_translator::fillLevels(windows, out);
+  EXPECT_EQ(out.bands(), 31u);
+  ASSERT_EQ(out.spectrum().size(), 62u);
+  EXPECT_EQ(uint8_t(out.spectrum()[0]), 12);
+  EXPECT_EQ(uint8_t(out.spectrum()[30]), 255);
+  EXPECT_EQ(uint8_t(out.spectrum()[31]), 40);
+
+  const std::vector<LevelWindow> plain{{.length = 10ms}};
+  state_translator::fillLevels(plain, out);
+  EXPECT_EQ(out.bands(), 0u);
+  EXPECT_TRUE(out.spectrum().empty());
 }
 
 TEST(StateTranslator, ClippingIsAnEventForTheSourceItHappenedTo) {

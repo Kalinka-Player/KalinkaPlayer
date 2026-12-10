@@ -129,6 +129,29 @@ bool fillPlaybackEvent(const PlaybackEvent &event,
   return std::visit(EventKind{out}, event.kind);
 }
 
+void fillLevels(std::span<const LevelWindow> windows,
+                renderer_pb::Levels &out) {
+  out.Clear();
+  if (windows.empty()) {
+    return;
+  }
+  out.set_window_us(uint32_t(windows.front().length.count()));
+  const bool spectrum = windows.front().spectrum.has_value();
+  if (spectrum) {
+    out.set_bands(uint32_t(SpectrumAnalyzer::kBands));
+  }
+  for (const LevelWindow &window : windows) {
+    for (unsigned channel = 0; channel < 2; ++channel) {
+      out.add_peak(window.peak[channel]);
+      out.add_rms(window.rms[channel]);
+    }
+    if (spectrum) {
+      out.mutable_spectrum()->append(window.spectrum->begin(),
+                                     window.spectrum->end());
+    }
+  }
+}
+
 void fillPlaybackStateChanged(const StreamState &state,
                               const std::optional<std::string> &sourceToken,
                               int64_t atUnixMs,

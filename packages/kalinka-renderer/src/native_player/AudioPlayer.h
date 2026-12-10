@@ -122,6 +122,10 @@ public:
   /// so it outlives the player for a listener still waiting on it.
   std::shared_ptr<PlaybackEvents> playbackEvents() const { return events; }
 
+  /// The level of what plays, for one listener to switch on and take; shared,
+  /// so it outlives the player for a listener still waiting on it.
+  std::shared_ptr<LevelMeter> levelMeter() const { return meter; }
+
   /// Sets what DSD converted to PCM is raised by, as `dsd.gain_db`
   /// @p setting names it: what plays now ramps to it.
   /// @throws std::invalid_argument for a value the setting does not have.
@@ -182,6 +186,7 @@ private:
   std::shared_ptr<OutputStage> outputStage;
   const std::shared_ptr<PlaybackEvents> events =
       std::make_shared<PlaybackEvents>();
+  const std::shared_ptr<LevelMeter> meter = std::make_shared<LevelMeter>();
   std::list<StreamNodes> streamNodesList;
 
   // Outlives every mixer handed to it, and is shared with whoever listens: the

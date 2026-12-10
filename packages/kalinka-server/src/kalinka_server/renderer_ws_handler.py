@@ -99,6 +99,8 @@ def _capabilities(capabilities: pb.Capabilities) -> RendererCapabilities:
             if capabilities.HasField("dsp")
             else None
         ),
+        levels=capabilities.levels,
+        spectrum=capabilities.spectrum,
     )
 
 
@@ -376,6 +378,12 @@ async def handle_renderer_connection(
             elif payload == "command_rejected":
                 sessions.handle_rejection(
                     registered_id or "", rejection=env.command_rejected
+                )
+            elif payload == "levels":
+                sessions.handle_levels(
+                    registered_id or "",
+                    session_id=env.session_id,
+                    message=env.levels,
                 )
             elif payload == "playback_event":
                 sessions.handle_playback_event(

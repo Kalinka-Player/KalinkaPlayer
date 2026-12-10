@@ -1042,3 +1042,78 @@ TEST(OutputStage, SubwooferUsesTheCorrectedStereoPairAndFollowsVolume) {
   ASSERT_EQ(output.size(), 3 * kRate);
   EXPECT_NEAR(output.back(), 0.0625, 1e-9);
 }
+
+namespace {
+/// Four windows of half of full scale on both channels, or on one.
+std::vector<uint8_t> halfScale(unsigned channels) {
+  return asBytes(std::vector<int16_t>(kRate / 100 * 4 * channels, 16384));
+}
+
+/// What @p meter measured, all of it heard.
+std::vector<LevelWindow> measured(LevelMeter &meter) {
+  const auto now = LevelMeter::Clock::now();
+  meter.written(0, kRate, now);
+  return meter.heardBy(now);
+}
+} // namespace
+
+TEST(OutputStage, MetersWhatItPutsOutBeforeTheVolume) {
+  Stage s(pcm(PCM16_LE), halfScale(2));
+  const auto meter = std::make_shared<LevelMeter>();
+  meter->enable(true);
+  s.stage->meterTo(meter);
+  s.stage->setGain(0.25);
+  readAll(*s.stage, 4096);
+  const auto windows = measured(*meter);
+  ASSERT_EQ(windows.size(), 4u);
+  for (const auto &window : windows) {
+    EXPECT_FLOAT_EQ(window.peak[0], 0.5f);
+    EXPECT_FLOAT_EQ(window.rms[1], 0.5f);
+  }
+}
+
+TEST(OutputStage, MetersTheUntouchedPassThroughWithoutTouchingIt) {
+  const auto bytes = halfScale(2);
+  Stage s(pcm(PCM16_LE), bytes);
+  const auto meter = std::make_shared<LevelMeter>();
+  meter->enable(true);
+  s.stage->meterTo(meter);
+  EXPECT_EQ(readAll(*s.stage, 4096), bytes);
+  const auto windows = measured(*meter);
+  ASSERT_EQ(windows.size(), 4u);
+  EXPECT_FLOAT_EQ(windows[0].peak[1], 0.5f);
+}
+
+TEST(OutputStage, MetersMonoOnBothChannels) {
+  Stage s(pcm(PCM16_LE, 1), halfScale(1));
+  const auto meter = std::make_shared<LevelMeter>();
+  meter->enable(true);
+  s.stage->meterTo(meter);
+  readAll(*s.stage, 4096);
+  const auto windows = measured(*meter);
+  ASSERT_EQ(windows.size(), 4u);
+  EXPECT_FLOAT_EQ(windows[0].peak[0], 0.5f);
+  EXPECT_FLOAT_EQ(windows[0].peak[1], 0.5f);
+}
+
+TEST(OutputStage, MetersAFadeOutAsItIsHeard) {
+  Stage s(pcm(PCM16_LE), halfScale(2));
+  const auto meter = std::make_shared<LevelMeter>();
+  meter->enable(true);
+  s.stage->meterTo(meter);
+  readSamples<int16_t>(*s.stage, 2 * kRate / 100);
+  // The fade out takes the next window, falling straight from half of full
+  // scale to nothing: its RMS is 0.5 / sqrt(3). What is read after it plays
+  // as silence.
+  s.stage->fadeOut();
+  readAll(*s.stage, 4096);
+  const auto windows = measured(*meter);
+  ASSERT_EQ(windows.size(), 4u);
+  EXPECT_FLOAT_EQ(windows[0].rms[0], 0.5f);
+  EXPECT_NEAR(windows[1].rms[0], 0.5 / std::sqrt(3.0), 0.005);
+  EXPECT_NEAR(windows[1].rms[1], 0.5 / std::sqrt(3.0), 0.005);
+  for (const auto &window : {windows[2], windows[3]}) {
+    EXPECT_EQ(window.peak[0], 0.0f);
+    EXPECT_EQ(window.rms[1], 0.0f);
+  }
+}

@@ -111,6 +111,12 @@ class SimRenderer:
         )
         # What Hello says its DSP can do; None plays a renderer too old to say.
         self.dsp: Optional[DspCapabilities] = None
+        # Whether Hello says it sends Levels, and whether it is asked to now.
+        self.levels = False
+        self.spectrum = False
+        self.metering = False
+        #: Whether metering includes the spectrum.
+        self.metering_spectrum = False
         # Rides on every state that knows the format; None plays a renderer
         # that leaves the samples as decoded, or predates signal paths.
         self.signal_path: Optional[pb.SignalPath] = None
@@ -136,7 +142,12 @@ class SimRenderer:
     def _capabilities(self) -> Optional[RendererCapabilities]:
         if self.capabilities is None:
             return None
-        return RendererCapabilities(output=self.capabilities, dsp=self.dsp)
+        return RendererCapabilities(
+            output=self.capabilities,
+            dsp=self.dsp,
+            levels=self.levels,
+            spectrum=self.spectrum,
+        )
 
     # ------------------------------------------------------------------
     # The ws-session surface the pool drives
@@ -220,6 +231,9 @@ class SimRenderer:
             self._send(StateChange.VOLUME, changed)
         elif op == "request_snapshot":
             self._send(StateChange.SNAPSHOT, self._snapshot())
+        elif op == "meter_levels":
+            self.metering = command.meter_levels.enabled
+            self.metering_spectrum = command.meter_levels.spectrum
 
     def next_message_id(self) -> int:
         self._message_id += 1
@@ -269,6 +283,14 @@ class SimRenderer:
             self.RENDERER_ID, session_id=self.session_id, message=event
         )
 
+    def report_levels(self, levels: pb.Levels) -> None:
+        """Levels measured as `levels` says, sent whether asked for or not."""
+        if self.session_id is None or not self.linked:
+            return
+        self.pool.handle_levels(
+            self.RENDERER_ID, session_id=self.session_id, message=levels
+        )
+
     def report_position(self, position_ms: int) -> None:
         """The current track has reached position_ms."""
         self.position_ms = position_ms
@@ -296,6 +318,23 @@ class SimRenderer:
         state.interrupted = on_air and self.reports_interruptions
         state.at_unix_ms = _NOW_UNIX_MS
         self._send(StateChange.PLAYBACK, state)
+
+    def drop_link(self) -> None:
+        """The link drops; the renderer keeps its session and plays on."""
+        self.linked = False
+        self.registry.disconnect(self.RENDERER_ID, self, clean=False)
+        self.pool.suspend(self.RENDERER_ID, self)
+
+    async def relink(self) -> None:
+        """The link comes back, and Hello reports the session it kept."""
+        self.linked = True
+        self.connect()
+        await self.pool.reconcile(
+            renderer_id=self.RENDERER_ID,
+            reported_session_id=self.session_id or "",
+            reported_owner_server_id=self.pool.server_id,
+            ws_session=self,
+        )
 
     async def restart(self) -> None:
         """The renderer reboots mid-session: its link drops, and it comes back

@@ -82,6 +82,7 @@ from .log_export_route import register_log_export_routes
 from .log_export_service import ExportManager
 from .log_sources import FileCatalog, JournalCatalog
 from .logging_setup import stream_is_journal
+from .level_meter import LevelRelay
 from .playback_events import PlaybackEventRelay
 from .queue_add import NO_TRACKS, tracks_for
 from .queue_limit import QUEUE
@@ -648,15 +649,24 @@ async def create_app(
 
     # Renderer topology rides the queue event bus, so clients stop polling
     # /renderer/list to notice a renderer coming or going.
+    levels = LevelRelay(renderer_registry, renderer_sessions)
+    app.state.levels = levels
+
+    def current_renderer_changed(
+        active: Optional[str], selected: Optional[str]
+    ) -> None:
+        player_context.playqueue_eventbus.dispatch(
+            CurrentRendererChangedEvent(
+                renderer_id=active, selected_renderer_id=selected
+            )
+        )
+        levels.follow()
+
     renderer_registry.set_on_changed(
         renderers=lambda rows: player_context.playqueue_eventbus.dispatch(
             RenderersChangedEvent(renderers=rows)
         ),
-        current=lambda active, selected: player_context.playqueue_eventbus.dispatch(
-            CurrentRendererChangedEvent(
-                renderer_id=active, selected_renderer_id=selected
-            )
-        ),
+        current=current_renderer_changed,
     )
     app.state.playback_events = PlaybackEventRelay(
         renderer_registry,
@@ -1347,6 +1357,7 @@ async def create_app(
                 "similar": True,
                 "dislike": True,
             },
+            "meter": {"levels": True, "spectrum": True},
         }
 
     register_upgrade_routes(
@@ -1637,6 +1648,11 @@ async def create_app(
         await handle_device_websocket_connection(
             websocket, player_context.ext_device_eventbus, device_router.current
         )
+
+    @app.websocket("/meter/ws")
+    async def meter_websocket_endpoint(websocket: WebSocket):
+        """The level of what plays, while the client stays (see level_meter)."""
+        await levels.serve(websocket)
 
     @app.websocket("/renderer/ws")
     async def renderer_websocket_endpoint(websocket: WebSocket):

@@ -89,6 +89,10 @@ void Session::onCommand(const renderer_pb::Command &command) {
   case renderer_pb::Command::kSeek:
     player_->seek(command.seek().position_ms());
     break;
+  case renderer_pb::Command::kMeterLevels:
+    player_->meterLevels(command.meter_levels().enabled(),
+                         command.meter_levels().spectrum());
+    break;
   case renderer_pb::Command::kRequestSnapshot:
     publishSnapshot();
     break;
@@ -123,6 +127,7 @@ void Session::close(const char *reason) {
   // The sink goes first: the STOPPED this provokes has nowhere to matter — the
   // owner is told the session closed, not that playback stopped.
   player_->setStateSink({});
+  player_->meterLevels(false, false);
   player_->stop();
   player_->endSessionVolume();
   for (const auto &weak : transports_) {

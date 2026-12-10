@@ -386,6 +386,8 @@ void AlsaAudioEmitter::fadeQueuedOut(bool keepQueue) {
       snd_pcm_forward(pcm.handle, rewound);
     return;
   }
+  if (meter && !keepQueue)
+    meter->drop();
   const auto format = deviceFormatFor(currentStreamAudioFormat.sampleFormat);
   const unsigned bits = currentStreamAudioFormat.bitsPerSample
                             ? currentStreamAudioFormat.bitsPerSample
@@ -438,6 +440,8 @@ bool AlsaAudioEmitter::abandonIfCut() {
 void AlsaAudioEmitter::forgetQueuedReports() {
   playedFramesCounter.reset();
   pendingSourceReport.reset();
+  if (meter)
+    meter->drop();
 }
 
 void AlsaAudioEmitter::openDevice() {
@@ -472,6 +476,8 @@ void AlsaAudioEmitter::closeDevice() {
       silentAt = std::chrono::steady_clock::now() + stillHeardMs;
     }
     log_on_error(snd_pcm_drop(pcm.handle));
+    if (meter)
+      meter->drop();
     log_on_error(snd_pcm_hw_free(pcm.handle));
     log_on_error(snd_pcm_close(pcm.handle));
     pcm = {};
@@ -678,6 +684,12 @@ AlsaAudioEmitter::readIntoAlsaFromStream(std::stop_token stopToken,
 
       framesRead += actualFrames;
       currentSourceTotalFramesWritten += actualFrames;
+      if (meter && meter->awaitsTiming()) {
+        snd_pcm_sframes_t delay = 0;
+        if (snd_pcm_delay(pcm.handle, &delay) < 0)
+          delay = 0;
+        meter->written(delay, currentStreamAudioFormat.sampleRate);
+      }
       if (pauseFadeLeft > 0) {
         pauseFadeLeft -=
             std::min<snd_pcm_uframes_t>(pauseFadeLeft, actualFrames);
@@ -761,6 +773,8 @@ void AlsaAudioEmitter::drainPcm() {
   }
   if (pausedOut() || queueAbandoned) {
     log_on_error(snd_pcm_drop(pcm.handle));
+    if (meter)
+      meter->drop();
   } else {
     log_on_error(snd_pcm_drain(pcm.handle));
   }
@@ -1108,6 +1122,8 @@ void AlsaAudioEmitter::initHwParams(unsigned int &rate,
   std::stringstream error;
 
   snd_pcm_drop(pcm.handle);
+  if (meter)
+    meter->drop();
   snd_pcm_hw_free(pcm.handle);
 
   snd_pcm_hw_params_t *params;

@@ -32,7 +32,8 @@ LET_THROUGH = {
     ("PUT", "/queue/move"),
     ("PUT", "/device/set_volume"),
 }
-SOCKETS = {"/queue/ws", "/device/ws", "/renderer/ws"}
+# /meter/ws only sends: what a client writes to it is ignored.
+SOCKETS = {"/queue/ws", "/device/ws", "/renderer/ws", "/meter/ws"}
 
 
 @pytest.fixture

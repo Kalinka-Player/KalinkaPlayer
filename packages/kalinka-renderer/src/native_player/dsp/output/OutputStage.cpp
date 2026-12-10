@@ -457,11 +457,21 @@ size_t OutputStage::read(void *data, size_t size) {
         "Speaker mapping requires a mono or stereo source");
   if (!speakerMap && eq.bypassed() && ramp.holding(1.0) && fade.holding(1.0) &&
       now->output.format == source.sampleFormat) {
-    if (source.channels == now->channels)
-      return upstream->read(data, size);
     const auto width = sampleSize(source.sampleFormat);
+    const auto *const read = static_cast<const uint8_t *>(data);
+    if (source.channels == now->channels) {
+      const size_t bytes = upstream->read(data, size);
+      if (meter)
+        meter->measure(read, source.sampleFormat, source.channels,
+                       bytes / (width * source.channels), source.sampleRate,
+                       levelGain(*now, 1.0));
+      return bytes;
+    }
     const auto frames =
         upstream->read(data, size / (now->channels * width) * width) / width;
+    if (meter)
+      meter->measure(read, source.sampleFormat, 1, frames, source.sampleRate,
+                     levelGain(*now, 1.0));
     expandMono(static_cast<uint8_t *>(data), frames, now->channels, width);
     return frames * now->channels * width;
   }
@@ -544,8 +554,11 @@ OutputStage::Produced OutputStage::produce(const Presented &now,
                         volume.to * faded.to * preamp.to, n};
     const uint8_t *source = in + at * inFrame;
     uint8_t *dest = out + at * outFrame;
+    const double level = meter ? levelGain(now, preamp.to) : 0.0;
     if (!subwoofer && !overlapping && !eq.filtering() && span.from == 1.0 &&
         span.to == 1.0 && exact) {
+      if (meter)
+        meter->measure(source, from, channels, n, now.source.sampleRate, level);
       if (speakerMap) {
         const auto inWidth = sampleSize(from), outWidth = sampleSize(to);
         std::memset(dest, 0, span.frames * outFrame);
@@ -569,6 +582,9 @@ OutputStage::Produced OutputStage::produce(const Presented &now,
       readPlanar(source, from, channels, span.frames, planar.planes());
       if (eq.filtering())
         eq.process(planar.planes(), channels, span.frames);
+      if (meter)
+        measureFaded(planar.planes(), channels, n, now.source.sampleRate, level,
+                     faded);
       if (subwoofer)
         subwoofer->split(planar.planes(), span.frames);
       // The product of simultaneous linear ramps is curved between the
@@ -596,6 +612,28 @@ OutputStage::Produced OutputStage::produce(const Presented &now,
     at += span.frames;
   }
   return made;
+}
+
+void OutputStage::measureFaded(const double *const *planes, unsigned channels,
+                               size_t frames, unsigned rate, double gain,
+                               const GainRamp::Span &fading) const {
+  const double *left = planes[0], *right = planes[channels > 1];
+  if (fading.from == fading.to) {
+    meter->measure(left, right, frames, rate, gain * fading.from);
+    return;
+  }
+  // Steps short enough for the fade's slope not to show in a window.
+  constexpr size_t kStep = 64;
+  const double slope = (fading.to - fading.from) / double(fading.frames);
+  for (size_t at = 0; at < frames; at += kStep) {
+    const size_t n = std::min(kStep, frames - at);
+    const double middle = fading.from + slope * (double(at) + double(n) / 2);
+    meter->measure(left + at, right + at, n, rate, gain * middle);
+  }
+}
+
+double OutputStage::levelGain(const Presented &now, double preamp) const {
+  return preamp * (now.fromDsd ? dsdGain.load() : 1.0);
 }
 
 size_t OutputStage::toSource(const Presented &now, size_t bytes) const {

@@ -31,3 +31,7 @@ class RendererCapabilities:
 
     output: OutputCapabilities
     dsp: Optional[DspCapabilities] = None
+    #: Sends the level of what plays while a session asks for it.
+    levels: bool = False
+    #: The levels carry the spectrum when the session asks for that too.
+    spectrum: bool = False
