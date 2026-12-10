@@ -154,7 +154,9 @@ class PlaybackSession:
         self._callbacks: list[Callable] = []
         self._state_callbacks: list[Callable] = []
         self._event_callbacks: list[Callable] = []
+        self._levels_callbacks: list[Callable] = []
         self._suspend_callbacks: list[Callable] = []
+        self._resume_callbacks: list[Callable] = []
         self._timeout_s = timeout_s
 
     @property
@@ -183,6 +185,11 @@ class PlaybackSession:
         this server knows, as :func:`renderer_state.playback_event_to_dict` has
         it. Kept nowhere: an event happened, it states nothing."""
         self._event_callbacks.append(callback)
+
+    def on_levels(self, callback: Callable[["PlaybackSession", Any], Any]) -> None:
+        """Called as callback(session, levels) with each pb.Levels the
+        renderer sends while meter_levels() has it measure."""
+        self._levels_callbacks.append(callback)
 
     def on_suspended(self, callback: Callable[["PlaybackSession"], Any]) -> None:
         """Called when the link carrying this session drops and it is kept for
@@ -263,6 +270,14 @@ class PlaybackSession:
         command.seek.position_ms = position_ms
         await self._send(command)
 
+    async def meter_levels(self, enabled: bool, spectrum: bool = False) -> None:
+        """Have the renderer send Levels, with the spectrum or without, or stop;
+        the session's end stops it."""
+        command = pb.Command()
+        command.meter_levels.enabled = enabled
+        command.meter_levels.spectrum = spectrum
+        await self._send(command)
+
     async def request_snapshot(self) -> None:
         """Ask for full state; it arrives as a state message, not a return value."""
         command = pb.Command()
@@ -296,6 +311,11 @@ class PlaybackSession:
         if ws is not None and reason in _WIRE_CLOSE_REASONS:
             await _send_close(ws, self.session_id, reason)
 
+
+    def on_resumed(self, callback: Callable[["PlaybackSession"], Any]) -> None:
+        """Called when the renderer's link comes back and the session carries
+        on; anything sent while it was down did not reach it."""
+        self._resume_callbacks.append(callback)
     def to_dict(self) -> dict:
         return {
             "session_id": self.session_id,
@@ -312,6 +332,7 @@ class PlaybackSession:
         self.state = SessionState.ACTIVE
         # It kept playing while we were away, so what we hold may be stale.
         detach(self._refresh_state())
+        _fanout(list(self._resume_callbacks), (self,), "resume")
 
     async def _refresh_state(self) -> None:
         try:
@@ -331,6 +352,9 @@ class PlaybackSession:
         event = renderer_state.playback_event_to_dict(message)
         if event is not None:
             _fanout(list(self._event_callbacks), (self, event), "playback event")
+
+    def _report_levels(self, message: Any) -> None:
+        _fanout(list(self._levels_callbacks), (self, message), "levels")
 
     def _suspend(self) -> None:
         self._ws = None
@@ -626,6 +650,11 @@ class SessionPool:
         session = self._session_for(renderer_id, session_id, "playback_event")
         if session is not None:
             session._report_event(message)
+
+    def handle_levels(self, renderer_id: str, *, session_id: str, message: Any) -> None:
+        session = self._session_for(renderer_id, session_id, "levels")
+        if session is not None:
+            session._report_levels(message)
 
     def _session_for(
         self, renderer_id: str, session_id: str, what: str

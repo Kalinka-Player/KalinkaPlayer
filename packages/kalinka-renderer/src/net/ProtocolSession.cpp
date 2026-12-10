@@ -39,6 +39,8 @@ renderer_pb::ControlKind kindOf(const renderer_pb::Command &command) {
     return renderer_pb::CONTROL_KIND_REQUEST_SNAPSHOT;
   case renderer_pb::Command::kSeek:
     return renderer_pb::CONTROL_KIND_SEEK;
+  case renderer_pb::Command::kMeterLevels:
+    return renderer_pb::CONTROL_KIND_METER_LEVELS;
   case renderer_pb::Command::OP_NOT_SET:
     return renderer_pb::CONTROL_KIND_UNSPECIFIED;
   }

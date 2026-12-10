@@ -188,6 +188,8 @@ add_library(kalinka_native_player STATIC
   src/native_player/dsp/fir/HalfBandDecimator.cpp
   src/native_player/dsp/fir/SymmetricFir.cpp
   src/native_player/dsp/output/GainRamp.cpp
+  src/native_player/dsp/output/LevelMeter.cpp
+  src/native_player/dsp/output/Spectrum.cpp
   src/native_player/dsp/output/OutputFade.cpp
   src/native_player/dsp/output/OutputFormat.cpp
   src/native_player/dsp/output/OutputKernels.cpp
@@ -454,6 +456,7 @@ if(GTest_FOUND)
     tests/native_player/FileInputNode_test.cpp
     tests/native_player/FlacStreamDecoder_test.cpp
     tests/native_player/LocalHttpServer.cpp
+    tests/native_player/LevelMetering_test.cpp
     tests/native_player/Log_test.cpp
     tests/native_player/LivePcmStreamDecoder_test.cpp
     tests/native_player/Mp3StreamDecoder_test.cpp
@@ -483,6 +486,8 @@ if(GTest_FOUND)
     tests/native_player/dsp/fir/FirFilters_test.cpp
     tests/native_player/dsp/fir/FirRoomCorrection_test.cpp
     tests/native_player/dsp/output/GainRamp_test.cpp
+    tests/native_player/dsp/output/LevelMeter_test.cpp
+    tests/native_player/dsp/output/Spectrum_test.cpp
     tests/native_player/dsp/output/OutputFormat_test.cpp
     tests/native_player/dsp/output/OutputKernels_test.cpp
     tests/native_player/dsp/output/OutputStage_test.cpp

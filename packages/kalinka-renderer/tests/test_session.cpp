@@ -72,6 +72,20 @@ TEST_F(SessionTest, CommandsBecomePlayerCalls) {
                 "set_volume:42", "seek:1234", "stop"}));
 }
 
+TEST_F(SessionTest, MeteringIsAskedForAndEndsWithTheSession) {
+  auto session = makeSession();
+  renderer_pb::Command cmd;
+  cmd.mutable_meter_levels()->set_enabled(true);
+  cmd.mutable_meter_levels()->set_spectrum(true);
+  session->onCommand(cmd);
+  EXPECT_EQ(player->metering, std::vector<bool>{true});
+  EXPECT_EQ(player->spectra, std::vector<bool>{true});
+
+  session->close("test");
+  EXPECT_EQ(player->metering, (std::vector<bool>{true, false}));
+  EXPECT_EQ(player->spectra, (std::vector<bool>{true, false}));
+}
+
 TEST_F(SessionTest, RequestSnapshotPublishesInsteadOfTouchingThePlayer) {
   auto session = makeSession();
   auto transport = std::make_shared<FakeTransport>();

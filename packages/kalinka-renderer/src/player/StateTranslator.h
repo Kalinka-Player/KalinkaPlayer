@@ -1,12 +1,14 @@
 #pragma once
 
 #include <optional>
+#include <span>
 #include <string>
 
 #include "../native_player/AlsaVolumeControl.h"
 #include "../native_player/PlaybackEvents.h"
 #include "../native_player/SignalPath.h"
 #include "../native_player/StreamState.h"
+#include "../native_player/dsp/output/LevelMeter.h"
 #include "kalinka/renderer/v1/renderer.pb.h"
 
 /**
@@ -48,6 +50,10 @@ bool fillPlaybackEvent(const PlaybackEvent &event,
                        const std::optional<std::string> &sourceToken,
                        int64_t atUnixMs,
                        kalinka::renderer::v1::PlaybackEvent &out);
+
+/// @p windows, every one as long as the first, as Levels.
+void fillLevels(std::span<const LevelWindow> windows,
+                kalinka::renderer::v1::Levels &out);
 
 /**
  * @brief One native state change as a PlaybackStateChanged.

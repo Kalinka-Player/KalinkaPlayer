@@ -5,6 +5,7 @@
 #include "Config.h"
 #include "PlaybackPcm.h"
 #include "Utils.h"
+#include "dsp/output/LevelMeter.h"
 #include "dsp/output/OutputFade.h"
 #include "dsp/output/SpeakerMap.h"
 
@@ -86,6 +87,11 @@ public:
   void fadeWith(std::shared_ptr<OutputFade> fade) {
     this->fade = std::move(fade);
   }
+  /// What measures the audio it reads, which it tells when each part will be
+  /// heard; set before connectTo().
+  void meterWith(std::shared_ptr<LevelMeter> meter) {
+    this->meter = std::move(meter);
+  }
   /// Stream @p id is about to leave the graph. If it is the one being
   /// written, what the device holds of it fades out and is dropped rather
   /// than played to its end. Thread-safe; call it before the removal.
@@ -138,6 +144,7 @@ private:
   /// What the device holds is not to be heard out: the next drain drops it.
   bool queueAbandoned = false;
   std::shared_ptr<OutputFade> fade;
+  std::shared_ptr<LevelMeter> meter;
   const std::unique_ptr<PackedFade> packedFade;
   /// Frames a pause still reads, fading, before it writes silence.
   snd_pcm_uframes_t pauseFadeLeft = 0;

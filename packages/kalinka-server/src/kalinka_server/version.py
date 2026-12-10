@@ -368,7 +368,24 @@ def get_version() -> str:
 # channels) and a software volume (volume). lossless_path holds only when
 # every step is bit-perfect and the device takes the decoded format, or its
 # integers in a wider integer container.
-REST_API_VERSION = "0.28"
+# 0.29: /meter/ws streams the level of what plays, for drawing meters. While
+# any client is connected, the renderer playback comes out of measures what it
+# plays after its DSP and before its volume. A text frame {"metering": bool,
+# "spectrum": bool} comes first, and again whenever it changes: whether that
+# renderer measures the levels at all (native renderers from this release on),
+# and the spectrum. Each binary frame is one serialized
+# kalinka.renderer.v1.Levels (renderer.proto): consecutive windows of
+# window_us, left then right, the peak and RMS of each, 1.0 being full scale.
+# Opened with ?spectrum=1, a client also gets each window's spectrum, while
+# that renderer measures it: Levels.bands third-octave bands from 20 Hz
+# (31, to 20 kHz), each a byte of half-dB steps below full scale in
+# Levels.spectrum. Every client gets the same frames, so one opened without it
+# may get the spectrum too while another asks for it. Frames come about 25
+# times a second, each a little before the last of its windows is heard, and
+# none while nothing plays or for DSD played as DSD. A client that falls a
+# second behind loses the oldest. GET /server/version carries meter
+# {levels: true, spectrum: true}.
+REST_API_VERSION = "0.29"
 
 
 def get_rest_api_version() -> str:

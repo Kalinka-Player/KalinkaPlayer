@@ -32,6 +32,10 @@ namespace {
 
 // A run of one kind is reported at most twice a second, as the protocol says.
 constexpr std::chrono::milliseconds kEventInterval{500};
+// Levels go in batches this far apart, each sent this far ahead of its last
+// window being heard: about what its way to a screen takes.
+constexpr std::chrono::milliseconds kLevelInterval{40};
+constexpr std::chrono::milliseconds kLevelLead{50};
 
 int64_t nowUnixMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1063,6 +1067,21 @@ void NativePlayer::startPumps() {
                     [&token] { return token.stop_requested(); });
     }
   });
+  const auto meter = player_->levelMeter();
+  meter->enable(metering_, spectrum_);
+  levelPump_ = std::jthread([this, meter, generation](std::stop_token token) {
+    while (!token.stop_requested()) {
+      auto heard = meter->take(token, kLevelInterval, kLevelLead);
+      if (heard.empty()) {
+        continue;
+      }
+      asio::post(ioc_, [this, heard = std::move(heard), generation] {
+        if (generation == graphGeneration_) {
+          emitLevels(heard);
+        }
+      });
+    }
+  });
   volumePump_ = std::thread([this, monitor = volumeMonitor_, generation] {
     while (monitor->isRunning()) {
       monitor->wait();
@@ -1094,6 +1113,10 @@ void NativePlayer::stopPumps() {
   if (eventPump_.joinable()) {
     eventPump_.request_stop();
     eventPump_.join();
+  }
+  if (levelPump_.joinable()) {
+    levelPump_.request_stop();
+    levelPump_.join();
   }
   stateMonitor_.reset();
   volumeMonitor_.reset();
@@ -1353,6 +1376,27 @@ void NativePlayer::emitVolume(const VolumeState &volume, bool external) {
   const std::pair traced{software, software && volume.current < volume.max};
   if (std::exchange(tracedVolume_, traced) != traced) {
     restatePlayback();
+  }
+}
+
+void NativePlayer::meterLevels(bool on, bool spectrum) {
+  metering_ = on;
+  spectrum_ = spectrum;
+  if (player_) {
+    player_->levelMeter()->enable(on, spectrum);
+  }
+}
+
+void NativePlayer::emitLevels(const std::vector<LevelWindow> &heard) {
+  for (auto run = heard.begin(); run != heard.end();) {
+    const auto end = std::find_if(run, heard.end(), [&](const auto &window) {
+      return window.length != run->length ||
+             window.spectrum.has_value() != run->spectrum.has_value();
+    });
+    renderer_pb::Envelope env;
+    state_translator::fillLevels({run, end}, *env.mutable_levels());
+    emit(env);
+    run = end;
   }
 }
 
@@ -1871,4 +1915,6 @@ void NativePlayer::fillCapabilities(renderer_pb::Capabilities &out) const {
     dsp->add_steps(kind);
   }
   dsp->set_max_output_channels(kPlanarChannels);
+  out.set_levels(true);
+  out.set_spectrum(true);
 }

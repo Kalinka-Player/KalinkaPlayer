@@ -150,6 +150,18 @@ public:
   virtual void endSessionVolume() {}
 
   /**
+   * @brief Send Levels through the state sink while @p on, each as what it
+   * measured is about to be heard, with the spectrum if @p spectrum.
+   *
+   * The session turns it off as it ends. A player that cannot measure leaves
+   * it alone, and Capabilities.levels unset.
+   */
+  virtual void meterLevels(bool on, bool spectrum) {
+    (void)on;
+    (void)spectrum;
+  }
+
+  /**
    * @brief Jump within the current source.
    *
    * Ignored when nothing is playing.
