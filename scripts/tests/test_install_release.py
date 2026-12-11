@@ -93,6 +93,8 @@ if "api.github.com" in url:
         if "/tags/" in url:
             data = next(r for r in data if r["tag_name"] == url.rsplit("/", 1)[1])
     print(json.dumps(data))
+elif url == "https://example.test/custom-installer":
+    pathlib.Path(args[args.index("-o") + 1]).write_text((root / "custom.sh").read_text())
 else:
     pathlib.Path(args[args.index("-o") + 1]).write_text(url)
 """,
@@ -266,9 +268,11 @@ else:
         (self.root / "status.json").write_text(json.dumps(self.installed))
         (self.root / "refused.json").write_text(json.dumps(self.refused))
         return subprocess.run(
-            ["bash", "-s", "--", *args]
-            if piped
-            else ["bash", str(self.installer), *args],
+            (
+                ["bash", "-s", "--", *args]
+                if piped
+                else ["bash", str(self.installer), *args]
+            ),
             input=self.installer.read_text() if piped else None,
             env=self.env,
             capture_output=True,
@@ -498,6 +502,38 @@ else:
         self.assertIn("   kalinka-renderer 0.13.0", report)
         self.assertIn("   kalinka-supervisor 1.4.0", report)
 
+    def test_ubuntu_2404_honours_an_override_and_continues_after_no_package(self):
+        self.env["KALINKA_RENDERER"] = "1"
+        self.env["KALINKA_RENDERER_INSTALLER"] = "https://example.test/custom-installer"
+        (self.root / "install-renderer.sh").write_text("exit 1\n")
+        (self.root / "custom.sh").write_text(
+            "echo custom-renderer-installer >&2\nexit 69\n"
+        )
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("custom-renderer-installer", result.stderr)
+        self.assertIn("Continuing with the server install", result.stderr)
+        self.assertNotIn("Install it later", result.stderr)
+        self.assert_packages(self.base_names + [self.web], left_out=[self.bluetooth])
+
+    def test_other_platforms_run_the_renderer_installer(self):
+        self.env["KALINKA_RENDERER"] = "1"
+        (self.root / "install-renderer.sh").write_text(
+            "echo '>> the renderer installer ran'\n"
+        )
+        for distro, version in [("ubuntu", "26.04"), ("debian", "13")]:
+            with self.subTest(distro=distro, version=version):
+                self.platform(distro, version)
+                result = self.run_installer()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(
+                    ">> Installing the renderer on this machine ...\n"
+                    ">> the renderer installer ran\n",
+                    result.stdout,
+                )
+                self.assertNotIn("the renderer could not be installed", result.stderr)
+                self.assertNotIn("no renderer package for Ubuntu", result.stderr)
+
     def test_old_bundles_work_with_latest_and_each_supported_version_spelling(self):
         self.release = self.asset_release("kalinka-v5.17.0", self.base_names)
         self.feed()
@@ -643,7 +679,7 @@ else:
                     "error: Kalinka needs Python 3.11 or newer, and "
                     f"{name} has Python {'.'.join(map(str, version))}.\n"
                     "  It installs on Debian 13, Raspberry Pi OS (64-bit) or DietPi "
-                    "on Debian 13, or Ubuntu 24.04:\n"
+                    "on Debian 13, or Ubuntu 26.04:\n"
                     "  https://github.com/Kalinka-Player/KalinkaPlayer/blob/main/"
                     "docs/installation.md#d-install-with-one-command\n",
                     result.stderr,
