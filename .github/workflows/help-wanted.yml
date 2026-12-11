@@ -1,17 +1,22 @@
 name: Contributions
 
-# A pull request from outside the project is taken only for an open issue
-# labelled "help wanted" (CONTRIBUTING.md): one that does not say it fixes one
-# is closed, with a comment saying how to get an issue marked. The maintainer
-# and Kalinka Bot are exempt, and so is a pull request either of them reopens.
+# A pull request from outside the project is meant for an open issue labelled
+# "help wanted", and its code changes come with tests (CONTRIBUTING.md). One
+# comment on it, kept up to date as it changes, says whether it does both. One
+# that fixes no such issue stays open, left to the maintainers' discretion. The
+# maintainer and Kalinka Bot are exempt.
 #
-# pull_request_target, so the token may comment on and close a fork's pull
-# request. Nothing from the pull request is checked out or run: the job reads
-# its description and linked issues through the API only.
+# pull_request_target, so the token may comment on a fork's pull request.
+# Nothing from the pull request is checked out or run: the job reads its
+# description, linked issues and changed files through the API only.
 
 on:
   pull_request_target:
-    types: [opened, reopened]
+    types: [opened, reopened, edited, synchronize]
+
+concurrency:
+  group: contributions-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
   issues: read
@@ -19,7 +24,7 @@ permissions:
 
 jobs:
   help-wanted:
-    name: Fixes a help wanted issue
+    name: Help wanted issue and tests
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/github-script@v7
@@ -27,10 +32,11 @@ jobs:
           script: |
             const EXEMPT = ['madenvel', 'kalinka-player-bot[bot]'];
             const LABEL = 'help wanted';
+            const MARKER = '<!-- contributions-check -->';
             const pr = context.payload.pull_request;
             const { owner, repo } = context.repo;
-            if (EXEMPT.includes(pr.user.login) || EXEMPT.includes(context.payload.sender.login)) {
-              core.info(`Opened or reopened by ${context.payload.sender.login}: not checked.`);
+            if (EXEMPT.includes(pr.user.login)) {
+              core.info(`Opened by ${pr.user.login}: not checked.`);
               return;
             }
 
@@ -64,18 +70,45 @@ jobs:
                 core.info(`${name}#${number}: ${err.message}`);
               }
             }
-            if (wanted.length) {
-              core.info(`Fixes ${wanted.join(', ')}, labelled ${LABEL}.`);
-              return;
-            }
+
+            const files = await github.paginate(github.rest.pulls.listFiles,
+              { owner, repo, pull_number: pr.number, per_page: 100 });
+            const isTest = path => /(^|\/)tests?\/|(^|\/)test_[^/]*$|_test\.[^/]+$/.test(path);
+            const isDoc = path => /(^|\/)(docs\/|LICENSE|NOTICE)|\.(md|png|jpe?g|gif|svg|webp)$/i.test(path);
+            const kept = files.filter(f => f.status !== 'removed').map(f => f.filename);
+            const tests = kept.filter(isTest);
+            const code = kept.filter(path => !isTest(path) && !isDoc(path));
+            // A file name may hold a backtick, which would end the code span and let the rest render, mentions included.
+            const list = paths => paths.slice(0, 5).map(p => `\`${p.replaceAll('`', '')}\``).join(', ') +
+              (paths.length > 5 ? ` and ${paths.length - 5} more` : '');
 
             const site = `${context.serverUrl}/${owner}/${repo}`;
-            await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body: [
-              `Thanks for the pull request. This project takes pull requests only for an open issue labelled ` +
-              `[\`${LABEL}\`](${site}/labels/help%20wanted), and this one doesn't say it fixes one, so it is closed.`,
-              `Issues are welcome: open one, or ask on an existing one for it to be marked \`${LABEL}\`. Once it is, ` +
-              `open a new pull request with \`Fixes #<number>\` in its description. ` +
-              `[CONTRIBUTING.md](${site}/blob/main/CONTRIBUTING.md) says what the pull request needs.`,
-            ].join('\n\n') });
-            await github.rest.pulls.update({ owner, repo, pull_number: pr.number, state: 'closed' });
-            core.notice(`Closed: no open issue labelled ${LABEL} among ${refs.size ? [...refs.keys()].join(', ') : 'none named'}.`);
+            const issueNote = wanted.length
+              ? `It fixes ${wanted.join(', ')}, labelled \`${LABEL}\`.`
+              : `This project takes pull requests for open issues labelled ` +
+                `[\`${LABEL}\`](${site}/labels/help%20wanted), and this one doesn't say it fixes one, so it is up to ` +
+                `the maintainers' discretion to accept it. It stays open. If it does fix a \`${LABEL}\` issue, add ` +
+                `\`Fixes #<number>\` to its description.`;
+            const testsNote = code.length && !tests.length
+              ? `It changes ${list(code)} but no tests. Code changes come with unit tests that cover them: ` +
+                `add them to this pull request.`
+              : tests.length ? `It adds or changes tests: ${list(tests)}.` : `It changes no code, so it needs no tests.`;
+            const body = [
+              MARKER,
+              `Thanks for the pull request.`,
+              issueNote,
+              testsNote,
+              `[CONTRIBUTING.md](${site}/blob/main/CONTRIBUTING.md) says what the pull request needs. ` +
+              `This comment is updated as the pull request changes.`,
+            ].join('\n\n');
+
+            const comments = await github.paginate(github.rest.issues.listComments,
+              { owner, repo, issue_number: pr.number, per_page: 100 });
+            const previous = comments.find(c => c.user.type === 'Bot' && c.body.startsWith(MARKER));
+            if (!previous) {
+              await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
+            } else if (previous.body !== body) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: previous.id, body });
+            }
+            core.notice(`${wanted.length ? `Fixes ${wanted.join(', ')}` : `No open issue labelled ${LABEL}`}; ` +
+              `${tests.length} test file(s), ${code.length} other code file(s).`);

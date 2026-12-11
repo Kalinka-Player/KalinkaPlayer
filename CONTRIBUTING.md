@@ -8,7 +8,9 @@ Issues are welcome: bug reports, hardware that misbehaves, features you miss. Re
 
 Pull requests are taken only for an open issue labelled [`help wanted`](https://github.com/Kalinka-Player/KalinkaPlayer/labels/help%20wanted). That label marks what needs someone else's hands, usually hardware the maintainer doesn't have: NVMe storage, Apple devices, uncommon arm64 boards. Everything else is fixed by Kalinka Bot, which works through the same issue list, so a pull request for it would duplicate work already planned.
 
-If the issue you want to fix isn't labelled `help wanted`, or there is no issue yet, open one or comment on it asking for the label. Once it has it, send the pull request. A pull request that doesn't fix a `help wanted` issue is closed automatically.
+If the issue you want to fix isn't labelled `help wanted`, or there is no issue yet, open one or comment on it asking for the label. Once it has it, send the pull request. A pull request that doesn't fix a `help wanted` issue stays open, but accepting it is up to the maintainers' discretion.
+
+Code changes come with unit tests that cover them. A comment on the pull request, kept up to date as it changes, says whether it fixes a `help wanted` issue and whether it adds tests.
 
 The description must show the change was tested on the hardware the issue is about: which device, OS and version it ran on, what you checked, and the evidence. That is logs or terminal output from the run for a change to the server, the renderer or an image, and a screenshot or screen recording for a change to something you see.
 
@@ -17,7 +19,7 @@ The description must show the change was tested on the hardware the issue is abo
 1. Make sure the issue is labelled `help wanted`.
 2. Fork the repository and create a feature branch.
 3. Make changes with editable installs active so they take effect immediately.
-4. Run `make test` (and any package-specific tests for the area you touched).
+4. Add unit tests for the change, and run `make test` (and any package-specific tests for the area you touched).
 5. Test the change on the hardware the issue is about.
 6. Open a pull request with `Fixes #<number>` in its description, describing the change and the hardware test, with the evidence attached.
 
