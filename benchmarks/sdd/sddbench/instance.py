@@ -94,7 +94,7 @@ def build(
         layout.out / "fakeroot",
         free_port(),
         Path(sys.prefix),
-        layout.out / "server.pid",
+        layout.out / "servers",
     )
     config = overrides(
         layout, mood=mood, top_k=top_k, port=instance.port, candidates=candidates
