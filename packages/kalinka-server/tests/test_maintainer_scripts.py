@@ -145,6 +145,7 @@ def _renderer_install_block(tmp_path, binv, env=None):
         'SUDO=""\nAPT_OPTS=()\nTMPDIR_DL="/tmp"\n'
         'NAME="kalinka-renderer-0.4.0.debian-13.arm64.deb"\n'
         'PLATFORM="debian-13"\nARCH="arm64"\nTAG="kalinka-renderer-v0.4.0"\n'
+        'EXACT="exact"\n'
         + block
     )
     return subprocess.run(
@@ -268,6 +269,28 @@ def test_a_renderer_box_gets_a_supervisor_only_on_request(tmp_path, wanted):
         assert log.read_text() == "KALINKA_REPO=owner/repo\n"
     else:
         assert not log.exists()
+
+
+def test_a_supervisor_installer_override_wins_over_the_one_beside_it(tmp_path):
+    log = tmp_path / "supervisor.log"
+    (tmp_path / "install-supervisor.sh").write_text(f'echo beside >> "{log}"\n')
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    result = _renderer_block(
+        tmp_path,
+        *SUPERVISOR_BLOCK,
+        {
+            "KALINKA_SUPERVISOR": "1",
+            "KALINKA_SUPERVISOR_INSTALLER": "https://example.test/custom.sh",
+        },
+        prelude=(
+            f'REPO="owner/repo"\nTMPDIR_DL="{downloads}"\n'
+            f'fetch() {{ echo "echo \\"$1\\" >> {log}"; }}\n'
+        ),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert log.read_text() == "https://example.test/custom.sh\n"
 
 
 @pytest.mark.parametrize(
@@ -840,6 +863,7 @@ def test_a_reinstall_installs_the_renderer_again(tmp_path):
         'die() { echo "error: $*" >&2; exit 1; }\n'
         'SUDO=""\nTMPDIR_DL="/tmp"\nNAME="kalinka-renderer-0.4.0.debian-13.arm64.deb"\n'
         'PLATFORM="debian-13"\nARCH="arm64"\nTAG="kalinka-renderer-v0.4.0"\n'
+        'EXACT="exact"\n'
         + text[start:end]
     )
 

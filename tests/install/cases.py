@@ -53,6 +53,11 @@ DONE = ">> Done. {tag} installed."
 FALLBACK = ">> apt-get install failed; falling back to dpkg -i + apt-get -f install"
 RENDERER_STEP = ">> Installing the renderer on this machine"
 RENDERER_WARNING = ">> note: the renderer could not be installed"
+# install-renderer.sh names what plays instead, so install-release.sh only goes on.
+NO_NATIVE_RENDERER = "has no compatible native renderer for {platform}"
+RENDERER_HANDED_OFF = ">> Continuing with the server install."
+RENDERER_APT = ">> Installing with apt ..."
+INSTALLED = ">> Installed:"
 APP_LOOKUP = ">> Looking up the latest app packages"
 RELEASE_LOOKUP = ">> Looking up"
 MISSING_EXTRA = "could not be installed, so"
@@ -63,7 +68,7 @@ SAID_DONE = ">> Done."
 OLD_PYTHON = "error: Kalinka needs Python 3.11 or newer, and {system} has Python {python}."
 SUPPORTED = (
     "It installs on Debian 13, Raspberry Pi OS (64-bit) or DietPi on Debian 13, "
-    "or Ubuntu 24.04"
+    "or Ubuntu 26.04"
 )
 SERVER_NOT_INSTALLED = "error: {tag} is not installed: dpkg reports kalinka-server as"
 BLUETOOTH = "kalinka-plugin-bluetooth"
@@ -377,13 +382,34 @@ def package_state(package):
     return result.stdout.strip() if result.returncode == 0 else "unknown to dpkg"
 
 
+def installed_report(output):
+    """{package: version} of what install-release.sh lists under ``>> Installed:``."""
+    lines = output.splitlines()
+    if INSTALLED not in lines:
+        return {}
+    report = {}
+    for line in lines[lines.index(INSTALLED) + 1 :]:
+        if not line.startswith("   "):
+            break
+        package, _, version = line.strip().partition(" ")
+        report[package] = version
+    return report
+
+
 def check_installed(release, output, *, web, renderer, left_out=()):
     tag = release["tag_name"]
     check(DONE.format(tag=tag) in output, f"the script did not report {tag} installed")
+    report = installed_report(output)
     for package, version in sorted(bundle(release).items()):
         state = package_state(package)
         wanted = "unknown to dpkg" if package in left_out else f"installed {version}"
         check(state == wanted, f"{package} is {state}, not {wanted}")
+        listed = report.get(package, "nothing")
+        expected = "nothing" if package in left_out else version
+        check(
+            listed == expected,
+            f"the report lists {listed} for {package}, not {expected}",
+        )
     for package, wanted in (("kalinka-web", web), ("kalinka-renderer", renderer)):
         state = package_state(package)
         check(
@@ -538,7 +564,12 @@ def bookworm():
             and any("bluez" in line for line in quoted),
             f"it did not leave out {BLUETOOTH} alone, quoting apt on its BlueZ",
         )
-        check(RENDERER_WARNING in output, "no warning that the renderer did not come")
+        check(
+            NO_NATIVE_RENDERER.format(platform="debian-12") in output
+            and RENDERER_HANDED_OFF in output,
+            "no word that the renderer did not come",
+        )
+        check(RENDERER_APT not in output, "the renderer installer still tried apt")
         check_installed(latest, output, web=True, renderer=False, left_out={BLUETOOTH})
         check_started("kalinka.service")
         check_server_answers(latest)
