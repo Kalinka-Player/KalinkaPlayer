@@ -5,7 +5,9 @@
 # Downloads the .deb assets for a `kalinka-v*` GitHub release and installs them
 # with apt so system dependencies are pulled in automatically. Every package
 # in the bundle — server, plugins, SDK — is pure Python and arch-independent
-# (_all), so the same artifacts install on any machine.
+# (_all), so the same artifacts install on any machine. It targets Debian 13,
+# Raspberry Pi OS (64-bit) or DietPi on Debian 13, and Ubuntu 26.04. Ubuntu
+# 24.04 gets the server, with the renderer left to its Flatpak.
 # A plugin apt cannot install beside the rest of the bundle is left out, as the
 # Bluetooth plugin is on Debian 12 and Ubuntu 24.04, whose BlueZ is too old.
 #
@@ -58,7 +60,6 @@ set -euo pipefail
 
 REPO="${KALINKA_REPO:-Kalinka-Player/KalinkaPlayer}"
 API="https://api.github.com/repos/${REPO}/releases"
-RENDERER_INSTALLER="${KALINKA_RENDERER_INSTALLER:-https://kalinkaplayer.com/install-renderer.sh}"
 REQUEST="${1:-}"   # optional version or tag
 SELF="${BASH_SOURCE[0]:-}"   # empty when piped into bash
 
@@ -87,7 +88,7 @@ print("%d.%d.%d" % sys.version_info[:3])
 sys.exit(sys.version_info < (3, 11))')"; then
   [ -n "$python_version" ] || die "$SYSTEM_PYTHON does not run, and the server needs it"
   die "Kalinka needs Python 3.11 or newer, and ${PRETTY_NAME:-this system} has Python ${python_version}.
-  It installs on Debian 13, Raspberry Pi OS (64-bit) or DietPi on Debian 13, or Ubuntu 24.04:
+  It installs on Debian 13, Raspberry Pi OS (64-bit) or DietPi on Debian 13, or Ubuntu 26.04:
   https://github.com/Kalinka-Player/KalinkaPlayer/blob/main/docs/installation.md#d-install-with-one-command"
 fi
 
@@ -109,11 +110,11 @@ download() {  # download <url> <dest>
 }
 
 # The sibling script when run from a checkout, else the published one, downloaded.
-installer_script() {  # installer_script <name> <url> -> path
-  if [ -f "$SELF" ] && [ -r "$(dirname "$SELF")/$1" ]; then
+installer_script() {  # installer_script <name> <url> [override URL] -> path
+  if [ -z "${3:-}" ] && [ -f "$SELF" ] && [ -r "$(dirname "$SELF")/$1" ]; then
     echo "$(cd "$(dirname "$SELF")" && pwd)/$1"
   else
-    download "$2" "$TMPDIR_DL/$1" >&2 && echo "$TMPDIR_DL/$1"
+    download "${3:-$2}" "$TMPDIR_DL/$1" >&2 && echo "$TMPDIR_DL/$1"
   fi
 }
 
@@ -259,7 +260,8 @@ done
 if [ "${SKIP_SUPERVISOR:-0}" != 1 ] && \
    [ "$(dpkg-query -W -f='${db:Status-Status}' kalinka-supervisor 2>/dev/null || true)" = installed ]; then
   supervisor_script="$(installer_script install-supervisor.sh \
-    "${KALINKA_SUPERVISOR_INSTALLER:-https://raw.githubusercontent.com/$REPO/main/scripts/install-supervisor.sh}")"
+    "https://raw.githubusercontent.com/$REPO/main/scripts/install-supervisor.sh" \
+    "${KALINKA_SUPERVISOR_INSTALLER:-}")"
   ALLOW_MISSING_RELEASE=1 bash "$supervisor_script"
 fi
 
@@ -273,19 +275,26 @@ fi
 # with the server installed below.
 install_renderer() {
   local script
-  script="$(installer_script install-renderer.sh "$RENDERER_INSTALLER")" || return
+  script="$(installer_script install-renderer.sh https://kalinkaplayer.com/install-renderer.sh \
+    "${KALINKA_RENDERER_INSTALLER:-}")" || return
   KALINKA_REPO="$REPO" bash "$script"
 }
 
 if [ "${KALINKA_RENDERER:-1}" != "0" ]; then
   echo
   echo ">> Installing the renderer on this machine ..."
-  if ! install_renderer; then
-    echo ">> note: the renderer could not be installed — the server install" >&2
-    echo "   below still goes ahead, and the browser player plays audio in the" >&2
-    echo "   browser. Install it later with scripts/install-renderer.sh, or set" >&2
-    echo "   KALINKA_RENDERER=0 to skip this step." >&2
-  fi
+  renderer_status=0
+  install_renderer || renderer_status=$?
+  case "$renderer_status" in
+    0) ;;
+    69) # install-renderer.sh already explained the available playback options.
+      echo ">> Continuing with the server install." >&2 ;;
+    *)
+      echo ">> note: the renderer could not be installed — the server install" >&2
+      echo "   below still goes ahead, and the browser player plays audio in the" >&2
+      echo "   browser. Install it later with scripts/install-renderer.sh, or set" >&2
+      echo "   KALINKA_RENDERER=0 to skip this step." >&2 ;;
+  esac
 fi
 
 # --- install ------------------------------------------------------------------

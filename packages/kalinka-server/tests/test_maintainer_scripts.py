@@ -270,6 +270,28 @@ def test_a_renderer_box_gets_a_supervisor_only_on_request(tmp_path, wanted):
         assert not log.exists()
 
 
+def test_a_supervisor_installer_override_wins_over_the_one_beside_it(tmp_path):
+    log = tmp_path / "supervisor.log"
+    (tmp_path / "install-supervisor.sh").write_text(f'echo beside >> "{log}"\n')
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    result = _renderer_block(
+        tmp_path,
+        *SUPERVISOR_BLOCK,
+        {
+            "KALINKA_SUPERVISOR": "1",
+            "KALINKA_SUPERVISOR_INSTALLER": "https://example.test/custom.sh",
+        },
+        prelude=(
+            f'REPO="owner/repo"\nTMPDIR_DL="{downloads}"\n'
+            f'fetch() {{ echo "echo \\"$1\\" >> {log}"; }}\n'
+        ),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert log.read_text() == "https://example.test/custom.sh\n"
+
+
 @pytest.mark.parametrize(
     ("fmt", "arch", "refusal"),
     [
