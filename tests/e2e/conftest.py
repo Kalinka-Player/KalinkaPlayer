@@ -34,10 +34,8 @@ INDEX_TIMEOUT_S = 120.0
 def kalinka(tmp_path_factory, report_server_log) -> KalinkaInstance:
     prefix = tmp_path_factory.mktemp("kalinka")
     # Outside the throwaway prefix, so the next run finds a killed run's server.
-    pid_dir = REPO_ROOT / "tmp" / "e2e"
-    pid_dir.mkdir(parents=True, exist_ok=True)
     instance = KalinkaInstance(
-        REPO_ROOT, prefix, free_port(), Path(sys.prefix), pid_dir / "dev_run.pid"
+        REPO_ROOT, prefix, free_port(), Path(sys.prefix), REPO_ROOT / "tmp" / "e2e"
     )
     report_server_log(instance)
     instance.configure(

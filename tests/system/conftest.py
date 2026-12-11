@@ -108,7 +108,7 @@ def new_instance(workspace: Path, cache_dir: Path, report_server_log):
     def make(name: str) -> KalinkaInstance:
         instance = KalinkaInstance(
             REPO_ROOT, workspace / name, free_port(), Path(sys.prefix),
-            cache_dir / f"{name}.pid",
+            cache_dir / "servers",
         )
         report_server_log(instance)
         return instance

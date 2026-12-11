@@ -9,6 +9,7 @@ configures it.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
@@ -17,7 +18,7 @@ import socket
 import sqlite3
 import subprocess
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, BinaryIO, Optional
 
 import httpx
 
@@ -36,9 +37,67 @@ def free_port() -> int:
         return sock.getsockname()[1]
 
 
+class ServerRecord:
+    """A test server's process group, named by a file in a directory runs
+    share, which the run that started the server keeps locked until it stops
+    it.
+
+    A run that never reaches :meth:`KalinkaInstance.stop` — pytest killed
+    outright, a crash that skipped fixture teardown — leaves its server's
+    group behind, and the kernel drops the run's lock as it dies. So a file
+    nobody locks names an abandoned server, and a locked one a server a live
+    run still needs: runs side by side never kill each other's.
+    """
+
+    def __init__(self, directory: Path, pgid: int) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        self._path = directory / f"{pgid}.pid"
+        # Locked before it takes the name a reaper looks for.
+        staged = self._path.with_suffix(".new")
+        self._file: BinaryIO = staged.open("wb")
+        fcntl.flock(self._file, fcntl.LOCK_EX)
+        staged.rename(self._path)
+
+    def release(self) -> None:
+        self._path.unlink(missing_ok=True)
+        self._file.close()
+
+    @staticmethod
+    def reap_abandoned(directory: Path) -> None:
+        """Kill every server ``directory`` names whose run is gone."""
+        for path in directory.glob("*.pid"):
+            try:
+                record = path.open("rb")
+            except FileNotFoundError:
+                continue
+            with record:
+                try:
+                    fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                if path.stem.isdigit():
+                    _kill_launcher_group(int(path.stem))
+                path.unlink(missing_ok=True)
+
+
+def _kill_launcher_group(pgid: int) -> None:
+    try:
+        cmdline = Path(f"/proc/{pgid}/cmdline").read_bytes()
+    except OSError:
+        return
+    # The group is gone and its id taken by something else.
+    if b"dev_run.sh" not in cmdline:
+        return
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    logger.warning("killed an abandoned kalinka test server (pgid %d)", pgid)
+
+
 class KalinkaInstance:
     def __init__(
-        self, repo_root: Path, prefix: Path, port: int, venv: Path, pid_file: Path
+        self, repo_root: Path, prefix: Path, port: int, venv: Path, pid_dir: Path
     ) -> None:
         self.repo_root = repo_root
         self.prefix = prefix
@@ -52,7 +111,8 @@ class KalinkaInstance:
         self.music_dir = prefix / "srv/kalinka/music"
         self.log_path = prefix / "var/log/kalinka/server.log"
         self.launcher_log = prefix / "dev_run.out"
-        self._pid_file = pid_file
+        self._pid_dir = pid_dir
+        self._record: Optional[ServerRecord] = None
         self._proc: Optional[subprocess.Popen] = None
         self._launcher_out = None
         self._http = httpx.Client(base_url=self.base_url, timeout=_HTTP_TIMEOUT_S)
@@ -103,7 +163,7 @@ class KalinkaInstance:
     def start(self, env: Optional[dict[str, str]] = None) -> None:
         """Launch the server. ``env`` is added to its environment, and so to
         that of every worker process it starts."""
-        self._reap_stale()
+        ServerRecord.reap_abandoned(self._pid_dir)
         self._launcher_out = open(self.launcher_log, "ab")
         self._proc = subprocess.Popen(
             [str(self.repo_root / "scripts/dev_run.sh")],
@@ -118,7 +178,7 @@ class KalinkaInstance:
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-        self._pid_file.write_text(str(self._proc.pid))
+        self._record = ServerRecord(self._pid_dir, self._proc.pid)
         self._wait_reachable()
 
     def stop(self) -> None:
@@ -133,29 +193,9 @@ class KalinkaInstance:
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
         self._launcher_out.close()
-        self._pid_file.unlink(missing_ok=True)
-
-    def _reap_stale(self) -> None:
-        """A run that never reached stop() — pytest killed outright, a crash
-        that skipped fixture teardown — leaves its process group behind.
-        Unlike its fakeroot, this file survives that run, so the next one can
-        find and clear it before starting its own."""
-        try:
-            pgid = int(self._pid_file.read_text())
-        except (OSError, ValueError):
-            return
-        try:
-            cmdline = Path(f"/proc/{pgid}/cmdline").read_bytes()
-        except OSError:
-            cmdline = b""
-        if b"dev_run.sh" in cmdline:
-            try:
-                os.killpg(pgid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            else:
-                logger.warning("killed a stale kalinka test server (pgid %d)", pgid)
-        self._pid_file.unlink(missing_ok=True)
+        if self._record is not None:
+            self._record.release()
+            self._record = None
 
     def restart(self) -> None:
         """The in-app restart: the server asks for one, the launcher relaunches it."""
