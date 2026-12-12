@@ -1,4 +1,4 @@
-"""Minimal CUE-sheet parser for single-file CD rips.
+"""Minimal CUE-sheet parser for CD rips, as one image or as a file per track.
 
 Reads the disc header (PERFORMER/TITLE/REM GENRE/REM DATE) and per-track
 TITLE/PERFORMER/INDEX and the type of each referenced file and track.
@@ -17,6 +17,9 @@ from ..storage import DirEntry, FileStorage
 
 # cp1251 before latin-1 keeps Cyrillic titles readable; see _decode.
 _ENCODINGS = ("utf-8-sig", "utf-16", "cp1251", "latin-1")
+
+# Bumped when parse_cue reads a sheet differently, so the files it describes are read again.
+CUE_READER_VERSION = 2
 
 _INDEX_RE = re.compile(r"^\s*INDEX\s+(\d+)\s+(\d+):(\d+):(\d+)")
 _QUOTED_RE = re.compile(r'"([^"]*)"')
@@ -54,8 +57,9 @@ class CueFile:
             return []
         if not any(t.mode == "AUDIO" for t in self.tracks):
             return []
-        if not raw and len(self.tracks) == 1 and self.tracks[0].index01 == 0:
-            return []  # An ordinary one-file-per-track rip.
+        only = self.tracks[0] if len(self.tracks) == 1 else None
+        if not raw and only is not None and 0 in (only.index00, only.index01):
+            return []  # A file per track, played whole, with any gap it opens with.
         frames, rate, channels, dtype = image_geometry(storage, path)
         numbers = [t.number for t in self.tracks]
         if None in numbers or len(set(numbers)) != len(numbers):
@@ -97,7 +101,7 @@ class CueSheet:
     files: List[CueFile] = field(default_factory=list)
 
     def signature(self, path: str) -> str:
-        return path + "|" + self.digest
+        return f"{path}|{CUE_READER_VERSION}|{self.digest}"
 
     def file_for(self, basename: str) -> Optional[CueFile]:
         for file in self.files:
@@ -149,6 +153,9 @@ def parse_cue(storage: FileStorage, path: str) -> Optional[CueSheet]:
     sheet = CueSheet(digest=hashlib.sha256(raw).hexdigest())
     current: Optional[CueFile] = None
     track: Optional[CueTrack] = None
+    # The track a FILE line interrupted, and its file: a per-track rip may put
+    # its indexes under the next FILE, as EAC does when it appends each gap.
+    spanning: Optional[tuple[CueFile, CueTrack]] = None
 
     for line in text.splitlines():
         s = line.strip()
@@ -172,10 +179,13 @@ def parse_cue(storage: FileStorage, path: str) -> Optional[CueSheet]:
             # Strip the trailing type token (WAVE / MP3 / ...) if it leaked in.
             if name and not _QUOTED_RE.search(s):
                 name = name.rsplit(maxsplit=1)[0]
+            if track is not None and current is not None:
+                spanning = (current, track)
             current = CueFile(name=name or "", kind=s.split()[-1].upper())
             sheet.files.append(current)
             track = None
         elif keyword == "TRACK":
+            spanning = None
             parts = s.split()
             num = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
             track = CueTrack(number=num, title=None, performer=None,
@@ -198,14 +208,30 @@ def parse_cue(storage: FileStorage, path: str) -> Optional[CueSheet]:
                 sheet.performer = value
         elif upper.startswith("INDEX"):
             m = _INDEX_RE.fullmatch(upper)
-            if m and track is not None:
-                mm, ss, ff = int(m.group(2)), int(m.group(3)), int(m.group(4))
-                if ss >= 60 or ff >= 75:
-                    continue
-                sector = (mm * 60 + ss) * 75 + ff
-                if int(m.group(1)) == 1:
+            if m is None:
+                continue
+            mm, ss, ff = int(m.group(2)), int(m.group(3)), int(m.group(4))
+            if ss >= 60 or ff >= 75:
+                continue
+            sector = (mm * 60 + ss) * 75 + ff
+            number = int(m.group(1))
+            if (
+                track is None
+                and number in (0, 1)
+                and spanning is not None
+                and spanning[1].index01 is None
+            ):
+                # The track's audio is in this file. A gap it left at the end
+                # of the previous file is in that file's timebase, not this one's.
+                listed_in, track = spanning
+                listed_in.tracks[:] = [t for t in listed_in.tracks if t is not track]
+                track.index00 = None
+                current.tracks.append(track)
+                spanning = None
+            if track is not None:
+                if number == 1:
                     track.index01 = sector
-                elif int(m.group(1)) == 0:
+                elif number == 0:
                     track.index00 = sector
 
     if not any(f.tracks for f in sheet.files):

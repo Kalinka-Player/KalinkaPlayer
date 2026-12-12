@@ -4,6 +4,8 @@ sibling-cue discovery. Modelled on a real single-file CD rip (Roxy Music -
 Avalon) whose .cue is UTF-16.
 """
 
+import pytest
+
 from kalinka_plugin_localfiles.indexer.cue import find_cue_for, parse_cue
 from kalinka_plugin_localfiles.storage.local import LocalStorage
 
@@ -83,6 +85,85 @@ def test_tracks_for_single_file(tmp_path):
     # Exact filename match and the single-file implicit match both work.
     assert len(sheet.tracks_for("1982 - Roxy Music - Avalon.flac")) == 3
     assert len(sheet.tracks_for("anything-else.flac")) == 3
+
+
+GAPS_APPENDED_CUE = """PERFORMER "Roxy Music"
+TITLE "Avalon"
+FILE "01 - More Than This.flac" WAVE
+  TRACK 01 AUDIO
+    TITLE "More Than This"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "The Space Between"
+    INDEX 00 04:28:00
+FILE "02 - The Space Between.flac" WAVE
+    INDEX 01 00:00:00
+  TRACK 03 AUDIO
+    TITLE "Avalon"
+    INDEX 00 04:30:00
+FILE "03 - Avalon.flac" WAVE
+    INDEX 01 00:00:00
+"""
+
+GAPS_PREPENDED_CUE = """PERFORMER "Roxy Music"
+TITLE "Avalon"
+FILE "01 - More Than This.flac" WAVE
+  TRACK 01 AUDIO
+    TITLE "More Than This"
+    INDEX 01 00:00:00
+FILE "02 - The Space Between.flac" WAVE
+  TRACK 02 AUDIO
+    TITLE "The Space Between"
+    INDEX 00 00:00:00
+    INDEX 01 00:02:00
+FILE "03 - Avalon.flac" WAVE
+  TRACK 03 AUDIO
+    TITLE "Avalon"
+    INDEX 00 00:00:00
+    INDEX 01 00:02:00
+"""
+
+GAPS_PREPENDED_TRACK_FIRST_CUE = """PERFORMER "Roxy Music"
+TITLE "Avalon"
+FILE "01 - More Than This.flac" WAVE
+  TRACK 01 AUDIO
+    TITLE "More Than This"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "The Space Between"
+FILE "02 - The Space Between.flac" WAVE
+    INDEX 00 00:00:00
+    INDEX 01 00:02:00
+  TRACK 03 AUDIO
+    TITLE "Avalon"
+FILE "03 - Avalon.flac" WAVE
+    INDEX 00 00:00:00
+    INDEX 01 00:02:00
+"""
+
+
+@pytest.mark.parametrize(
+    ("sheet", "indexes"),
+    [
+        (GAPS_APPENDED_CUE, [(None, 0), (None, 0), (None, 0)]),
+        (GAPS_PREPENDED_CUE, [(None, 0), (0, 150), (0, 150)]),
+        (GAPS_PREPENDED_TRACK_FIRST_CUE, [(None, 0), (0, 150), (0, 150)]),
+    ],
+    ids=["gaps-appended", "gaps-prepended", "gaps-prepended-track-first"],
+)
+def test_each_file_of_a_per_track_rip_holds_its_whole_track(tmp_path, sheet, indexes):
+    # A track's indexes may sit under a different FILE from its TRACK line; the
+    # track belongs to the file its audio is in, in that file's timebase.
+    p = _write(tmp_path / "a.cue", sheet, "utf-8")
+    files = parse_cue(LOCAL, p).files
+    assert [[t.number for t in f.tracks] for f in files] == [[1], [2], [3]]
+    assert [f.tracks[0].title for f in files] == [
+        "More Than This",
+        "The Space Between",
+        "Avalon",
+    ]
+    assert [(f.tracks[0].index00, f.tracks[0].index01) for f in files] == indexes
+    assert all(f.segments(LOCAL, str(tmp_path / f.name)) == [] for f in files)
 
 
 def test_no_tracks_returns_none(tmp_path):
