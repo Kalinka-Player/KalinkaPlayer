@@ -5,7 +5,9 @@ parsed tracklist is stored as evidence.
 """
 
 import aiosqlite
+import hashlib
 import json
+import logging
 import numpy as np
 import pytest
 import pytest_asyncio
@@ -111,30 +113,116 @@ FILE "02 - The Space Between.flac" WAVE
 """
 
 
+def _per_track_rip(music, sheet, names):
+    folder = music / "Roxy Music - Avalon"
+    folder.mkdir(parents=True)
+    for name in names:
+        sf.write(str(folder / name), np.zeros(2205, dtype="float32"), 44100,
+                 format="FLAC")
+    cue = folder / "album.cue"
+    cue.write_bytes(sheet.encode("utf-8"))
+    return [str(folder / name) for name in names], cue
+
+
+async def _titles_by_number(config):
+    async with aiosqlite.connect(config.db_path) as conn:
+        cur = await conn.execute("SELECT track_number, title FROM tracks")
+        return dict(await cur.fetchall())
+
+
 @pytest.mark.asyncio
 async def test_multi_file_cue_uses_per_track_title_and_number(indexer):
     # A cue with a FLAC per track: each file must get its own title + number,
     # not the disc title (the whole-disc-blob case is the other test).
     fi, music, config = indexer
-    folder = music / "Roxy Music - Avalon"
-    folder.mkdir(parents=True)
-    for name in ("01 - More Than This.flac", "02 - The Space Between.flac"):
-        sf.write(str(folder / name), np.zeros(2205, dtype="float32"), 44100,
-                 format="FLAC")
-    (folder / "album.cue").write_bytes(MULTI_FILE_CUE.encode("utf-8"))
+    paths, _ = _per_track_rip(
+        music, MULTI_FILE_CUE,
+        ("01 - More Than This.flac", "02 - The Space Between.flac"),
+    )
 
-    for name in ("01 - More Than This.flac", "02 - The Space Between.flac"):
-        await fi.process_file(str(folder / name))
+    for path in paths:
+        await fi.process_file(path)
 
-    rows = {}
+    assert await _titles_by_number(config) == {1: "More Than This", 2: "The Space Between"}
+
+
+GAPS_APPENDED_CUE = """PERFORMER "Roxy Music"
+TITLE "Avalon"
+FILE "01 - More Than This.flac" WAVE
+  TRACK 01 AUDIO
+    TITLE "More Than This"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "The Space Between"
+    INDEX 00 00:00:02
+FILE "02 - The Space Between.flac" WAVE
+    INDEX 01 00:00:00
+  TRACK 03 AUDIO
+    TITLE "Avalon"
+    INDEX 00 00:00:03
+FILE "03 - Avalon.flac" WAVE
+    INDEX 01 00:00:00
+"""
+GAPS_APPENDED_NAMES = (
+    "01 - More Than This.flac",
+    "02 - The Space Between.flac",
+    "03 - Avalon.flac",
+)
+GAPS_APPENDED_TITLES = {1: "More Than This", 2: "The Space Between", 3: "Avalon"}
+
+
+@pytest.mark.asyncio
+async def test_gaps_appended_per_track_cue_is_not_split(indexer, caplog):
+    # EAC's default cue for a FLAC per track keeps each gap at the end of the
+    # previous file. Every file is still one whole track, with its own title
+    # and number, and none of them is an image to split.
+    fi, music, config = indexer
+    paths, _ = _per_track_rip(music, GAPS_APPENDED_CUE, GAPS_APPENDED_NAMES)
+
+    with caplog.at_level(logging.WARNING):
+        for path in paths:
+            await fi.process_file(path)
+
+    assert "Cannot split cue image" not in caplog.text
+    assert await _titles_by_number(config) == GAPS_APPENDED_TITLES
+
+
+@pytest.mark.asyncio
+async def test_rows_an_older_cue_reader_wrote_are_read_again(indexer):
+    # The reader before version 2 gave these untagged files the disc title,
+    # under a signature of the cue's path and digest alone.
+    fi, music, config = indexer
+    paths, cue = _per_track_rip(music, GAPS_APPENDED_CUE, GAPS_APPENDED_NAMES)
+    for path in paths:
+        await fi.process_file(path)
+    older = f"{cue}|{hashlib.sha256(cue.read_bytes()).hexdigest()}"
     async with aiosqlite.connect(config.db_path) as conn:
-        conn.row_factory = aiosqlite.Row
-        cur = await conn.execute(
-            "SELECT title, track_number FROM tracks ORDER BY track_number"
-        )
-        for r in await cur.fetchall():
-            rows[r["track_number"]] = r["title"]
-    assert rows == {1: "More Than This", 2: "The Space Between"}
+        await conn.execute("UPDATE tracks SET title = 'Avalon', cue_signature = ?", (older,))
+        await conn.commit()
+
+    await fi.run_scan()
+
+    assert await _titles_by_number(config) == GAPS_APPENDED_TITLES
+
+
+@pytest.mark.asyncio
+async def test_a_track_split_from_its_file_is_read_whole_once_its_gap_opens_it(indexer):
+    # The cue edit stands in for an upgrade re-reading a file an older reader
+    # split at INDEX 01: it becomes one whole track, with no segment left over.
+    fi, music, config = indexer
+    track = 'FILE "01 - More Than This.flac" WAVE\n  TRACK 01 AUDIO\n'
+    (path,), cue = _per_track_rip(
+        music, track + "    INDEX 01 00:00:02\n", ("01 - More Than This.flac",)
+    )
+    await fi.process_file(path)
+    split = await _row(config, "SELECT count(*) AS n, max(cue_segment) AS segment FROM tracks")
+    assert split["n"] == 1 and split["segment"] is not None
+
+    cue.write_text(track + "    INDEX 00 00:00:00\n    INDEX 01 00:00:02\n")
+    await fi.run_scan()
+
+    whole = await _row(config, "SELECT count(*) AS n, max(cue_segment) AS segment FROM tracks")
+    assert whole == {"n": 1, "segment": None}
 
 
 @pytest.mark.asyncio
