@@ -25,6 +25,10 @@ _INDEX_RE = re.compile(r"^\s*INDEX\s+(\d+)\s+(\d+):(\d+):(\d+)")
 _QUOTED_RE = re.compile(r'"([^"]*)"')
 
 
+class CueSheetRefused(PermissionError):
+    """The storage answers but will not open this cue sheet."""
+
+
 @dataclass
 class CueTrack:
     number: Optional[int]
@@ -142,13 +146,22 @@ def _quoted(line: str, keyword: str) -> Optional[str]:
 
 
 def parse_cue(storage: FileStorage, path: str) -> Optional[CueSheet]:
-    """Parse a cue. A missing or empty sheet has no tracks. Storage errors propagate."""
+    """Parse a cue. A missing or empty sheet has no tracks.
+
+    @raise CueSheetRefused If the storage refuses this sheet while it still
+        lists the sheet's folder.
+    @raise OSError For any other storage failure, a refused login included.
+    """
     try:
         with storage.open(path) as fh:
             raw = fh.read()
             text = _decode(raw)
     except FileNotFoundError:
         return None
+    except PermissionError as error:
+        # A refused login refuses the listing too, and that must propagate as it is.
+        storage.listdir(os.path.dirname(path))
+        raise CueSheetRefused(str(error)) from error
 
     sheet = CueSheet(digest=hashlib.sha256(raw).hexdigest())
     current: Optional[CueFile] = None
@@ -244,14 +257,15 @@ class CueSheets:
     directory and parsing each sheet once: a scan reads every file of an
     album folder in turn, and each would otherwise list it again.
 
-    @note Keeps what it listed and parsed for as long as it lives, so it is
-        made for one scan; one thread uses it at a time.
+    @note Keeps what it listed, parsed and was refused for as long as it
+        lives, so it is made for one scan; one thread uses it at a time.
     """
 
     def __init__(self, roots=None) -> None:
         self._roots = roots
         self._listed: Dict[str, List] = {}
         self._parsed: Dict[str, Optional[CueSheet]] = {}
+        self._refused: Dict[str, CueSheetRefused] = {}
 
     def has_no_candidates(self, path: str) -> bool:
         return self._listed.get(os.path.dirname(path)) == []
@@ -271,6 +285,9 @@ class CueSheets:
         otherwise scans the directory for a .cue whose FILE line references
         this file. One directory listing either way, which is what keeps it
         affordable over a share.
+
+        @raise CueSheetRefused If no sheet it can read references this file
+            and one beside it is refused, which may be the one that does.
         """
         directory = os.path.dirname(audio_path)
         base = os.path.basename(audio_path)
@@ -292,18 +309,32 @@ class CueSheets:
 
         # sorted() so several cue files resolve deterministically (listing order
         # is storage-defined).
+        refusal = None
         for entry in sorted(candidates, key=lambda e: e.name):
-            sheet = self.parse(storage, entry.path)
+            try:
+                sheet = self.parse(storage, entry.path)
+            except CueSheetRefused as error:
+                refusal = refusal or error
+                continue
             if sheet and any(
                 f.matches(base) for f in sheet.files
             ):
                 return entry.path
+        if refusal is not None:
+            raise refusal
         return None
 
     def parse(self, storage: FileStorage, cue_path: str) -> Optional[CueSheet]:
+        """:func:`parse_cue`, once per sheet, a refusal included."""
+        if cue_path in self._refused:
+            raise self._refused[cue_path]
         if cue_path not in self._parsed:
             allowed = self._roots is None or storage.contains(cue_path, self._roots)
-            self._parsed[cue_path] = parse_cue(storage, cue_path) if allowed else None
+            try:
+                self._parsed[cue_path] = parse_cue(storage, cue_path) if allowed else None
+            except CueSheetRefused as refusal:
+                self._refused[cue_path] = refusal
+                raise
         return self._parsed[cue_path]
 
 

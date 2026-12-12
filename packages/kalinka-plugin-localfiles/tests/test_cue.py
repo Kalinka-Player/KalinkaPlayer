@@ -4,9 +4,11 @@ sibling-cue discovery. Modelled on a real single-file CD rip (Roxy Music -
 Avalon) whose .cue is UTF-16.
 """
 
+import errno
+
 import pytest
 
-from kalinka_plugin_localfiles.indexer.cue import find_cue_for, parse_cue
+from kalinka_plugin_localfiles.indexer.cue import CueSheetRefused, find_cue_for, parse_cue
 from kalinka_plugin_localfiles.storage.local import LocalStorage
 
 LOCAL = LocalStorage()
@@ -169,6 +171,47 @@ def test_each_file_of_a_per_track_rip_holds_its_whole_track(tmp_path, sheet, ind
 def test_no_tracks_returns_none(tmp_path):
     p = _write(tmp_path / "a.cue", 'PERFORMER "X"\nTITLE "Y"\n', "utf-8")
     assert parse_cue(LOCAL, p) is None
+
+
+class _SheetRefused(LocalStorage):
+    def open(self, path, *, read_ahead_bytes=None):
+        if path.endswith("refused.cue"):
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        return super().open(path, read_ahead_bytes=read_ahead_bytes)
+
+
+class _LoginRefused(_SheetRefused):
+    def listdir(self, path):
+        raise PermissionError("the server refused the login")
+
+
+def test_a_sheet_the_storage_refuses_is_told_apart(tmp_path):
+    p = _write(tmp_path / "refused.cue", CUE, "utf-8")
+    with pytest.raises(CueSheetRefused):
+        parse_cue(_SheetRefused(), p)
+
+
+def test_a_refused_login_is_not_taken_for_a_refused_sheet(tmp_path):
+    p = _write(tmp_path / "refused.cue", CUE, "utf-8")
+    with pytest.raises(PermissionError, match="login") as raised:
+        parse_cue(_LoginRefused(), p)
+    assert not isinstance(raised.value, CueSheetRefused)
+
+
+def test_a_refused_sheet_does_not_hide_the_one_that_names_the_file(tmp_path):
+    audio = tmp_path / "1982 - Roxy Music - Avalon.flac"
+    audio.write_bytes(b"x")
+    _write(tmp_path / "a refused.cue", CUE, "utf-8")
+    _write(tmp_path / "disc.cue", CUE, "utf-8")
+    assert find_cue_for(_SheetRefused(), str(audio)) == str(tmp_path / "disc.cue")
+
+
+def test_a_refused_sheet_may_be_the_one_that_names_the_file(tmp_path):
+    audio = tmp_path / "1982 - Roxy Music - Avalon.flac"
+    audio.write_bytes(b"x")
+    _write(tmp_path / "a refused.cue", CUE, "utf-8")
+    with pytest.raises(CueSheetRefused):
+        find_cue_for(_SheetRefused(), str(audio))
 
 
 def test_find_cue_same_stem(tmp_path):

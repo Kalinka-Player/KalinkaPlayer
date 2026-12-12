@@ -5,6 +5,8 @@ parsed tracklist is stored as evidence.
 """
 
 import aiosqlite
+import contextlib
+import errno
 import hashlib
 import json
 import logging
@@ -17,6 +19,7 @@ from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_schema import init_db
 from kalinka_plugin_localfiles.indexer.indexer import FileIndexer
 from kalinka_plugin_localfiles.indexer.indexer_db import AsyncIndexerDb
+from kalinka_plugin_localfiles.storage.local import LocalStorage
 
 CUE = """REM GENRE "Synth-pop"
 REM DATE "1982"
@@ -532,6 +535,61 @@ async def test_sidecar_symlink_outside_music_folder_is_ignored(indexer):
     (music / "Disc.cue").symlink_to(target)
     await fi.process_file(str(image))
     assert await fi.db_manager.get_all_tracks() == []
+
+
+@contextlib.contextmanager
+def _cue_sheets_refused(monkeypatch):
+    open_local = LocalStorage.open
+
+    def refuse_cue(self, path, **kwargs):
+        if path.endswith(".cue"):
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        return open_local(self, path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(LocalStorage, "open", refuse_cue)
+        yield
+
+
+def _two_track_image(music, suffix):
+    image = music / f"Disc.{suffix}"
+    if suffix == "bin":
+        image.write_bytes(bytes(200 * 2352))
+    else:
+        sf.write(str(image), np.zeros(44100, dtype="float32"), 44100, format="FLAC")
+    kind = "BINARY" if suffix == "bin" else "WAVE"
+    (music / "Disc.cue").write_text(_cue("Album", "Band", image.name).replace("WAVE", kind))
+    return image
+
+
+@pytest.mark.asyncio
+async def test_an_image_plays_whole_while_its_cue_is_refused(indexer, monkeypatch):
+    fi, music, config = indexer
+    image = _two_track_image(music, "flac")
+
+    with _cue_sheets_refused(monkeypatch):
+        await fi.process_file(str(image))
+    whole = await _row(config, "SELECT count(*) AS n, max(cue_segment) AS segment FROM tracks")
+    assert whole == {"n": 1, "segment": None}
+
+    await fi.run_scan()
+
+    assert sorted(t["title"] for t in await fi.db_manager.get_all_tracks()) == ["One", "Two"]
+
+
+@pytest.mark.parametrize("suffix", ["flac", "bin"])
+@pytest.mark.asyncio
+async def test_a_split_image_keeps_its_tracks_while_its_cue_is_refused(indexer, monkeypatch, suffix):
+    fi, music, config = indexer
+    image = _two_track_image(music, suffix)
+    await fi.process_file(str(image))
+    split = {t["id"]: t["title"] for t in await fi.db_manager.get_all_tracks()}
+    assert sorted(split.values()) == ["One", "Two"]
+
+    with _cue_sheets_refused(monkeypatch):
+        await fi.run_scan()
+
+    assert {t["id"]: t["title"] for t in await fi.db_manager.get_all_tracks()} == split
 
 
 @pytest.mark.parametrize(("suffix", "subtype", "precision"), [("flac", "PCM_24", 24), ("wav", "PCM_32", 32)])
