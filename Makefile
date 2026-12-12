@@ -1,6 +1,6 @@
 ## KalinkaPlayer Development Makefile
 
-.PHONY: supervisor-build supervisor-test supervisor-deb clean test test-playqueue test-plugin-template test-app-platforms e2e-test system-test system-test-large install-test bench-sdd lint help venv-env require-venv kalinka-server-deb kalinka-server-rpm kalinka-plugins-deb build-all-deb copy-debs build-env dev-setup dev-run renderer-build renderer-clean renderer-deb renderer-rpm proto image-rpi234 image-rpi5 image-rpi234-display image-rpi5-display image-rpi1-renderer image-amd64 image-test
+.PHONY: supervisor-build supervisor-test supervisor-deb clean test test-playqueue test-plugin-template test-app-platforms e2e-test system-test system-test-large install-test bench-sdd lint help venv-env require-venv kalinka-server-deb kalinka-server-rpm kalinka-plugins-deb build-all-deb copy-debs build-env dev-setup dev-run renderer-build renderer-bin renderer-clean renderer-deb renderer-rpm proto image-rpi234 image-rpi5 image-rpi234-display image-rpi5-display image-rpi1-renderer image-amd64 image-test
 
 ## --- Local-from-source dev environment (no root, no systemd) ------------------
 ## Everything lands in a per-user fakeroot under $(KALINKA_PREFIX) instead of the
@@ -119,10 +119,16 @@ dev-run:
 ## bindings for the server are committed (make proto regenerates them).
 RENDERER_DIR := packages/kalinka-renderer
 RENDERER_BUILD := $(RENDERER_DIR)/build
+## A bare -j under the Makefiles generator has no limit and exhausts memory.
+RENDERER_JOBS ?= $(shell nproc)
 
 renderer-build:
 	@cmake -S $(RENDERER_DIR) -B $(RENDERER_BUILD)
-	@cmake --build $(RENDERER_BUILD) -j
+	@cmake --build $(RENDERER_BUILD) -j $(RENDERER_JOBS)
+
+renderer-bin:
+	@cmake -S $(RENDERER_DIR) -B $(RENDERER_BUILD)
+	@cmake --build $(RENDERER_BUILD) -j $(RENDERER_JOBS) --target kalinka-renderer
 
 renderer-clean:
 	@rm -rf $(RENDERER_BUILD) $(RENDERER_DIR)/build-release $(RENDERER_DIR)/build-rpm
@@ -364,6 +370,7 @@ help:
 	@echo "  bench-sdd         Retrieval-quality benchmark on the Song Describer Dataset (benchmarks/sdd)"
 	@echo ""
 	@echo "  renderer-build    Build the renderer (C++), and its tests when GoogleTest is installed"
+	@echo "  renderer-bin      Build only the renderer binary, without its tests"
 	@echo "  renderer-clean    Remove the renderer's build directories"
 	@echo "  renderer-deb      Build the renderer deb package for this distro and architecture"
 	@echo "  renderer-rpm      Build the renderer rpm package for this Fedora release and architecture"

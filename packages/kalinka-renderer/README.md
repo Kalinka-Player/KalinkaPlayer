@@ -153,11 +153,17 @@ to the configure command and point it at the unpacked archive.
 From the repo root:
 
 ```sh
-make renderer-build
+make renderer-build   # the binary, and its tests if GoogleTest is installed
+make renderer-bin     # the binary alone
 # or directly:
 cmake -S packages/kalinka-renderer -B packages/kalinka-renderer/build
-cmake --build packages/kalinka-renderer/build -j
+cmake --build packages/kalinka-renderer/build -j "$(nproc)"
 ```
+
+Both make targets run one compile per core; set `RENDERER_JOBS` for fewer,
+e.g. `make renderer-build RENDERER_JOBS=4` on a machine short of memory.
+Give `-j` a number when calling CMake directly: with the default Makefiles
+generator a bare `-j` starts every compile at once, which needs over 40 GB.
 
 A C++23 compiler is required.
 
