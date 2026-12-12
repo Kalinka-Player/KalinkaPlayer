@@ -96,7 +96,7 @@ from ..utils.name_utils import (
     clean_display_name,
     repair_tag_text,
 )
-from .cue import CueSheets
+from .cue import CueSheetRefused, CueSheets
 from .id_generator import (
     generate_artist_id,
     generate_album_id,
@@ -1383,10 +1383,14 @@ class FileIndexer:
         return missing
 
     async def _cue_signature(self, storage, path):
+        """None for a refused sheet too: :meth:`_read_file` decides what that means."""
         sheets = self._cue_sheets or CueSheets(self.music_folders)
         if sheets.has_no_candidates(path):
             return None
-        return await asyncio.to_thread(sheets.signature, storage, path)
+        try:
+            return await asyncio.to_thread(sheets.signature, storage, path)
+        except CueSheetRefused:
+            return None
 
     async def process_file(
         self,
@@ -1605,6 +1609,12 @@ class FileIndexer:
                 time.monotonic() + max(1.0, quiescence_seconds)
             )
             return None
+        refusal = metadata.pop("cue_refused", None) if metadata else None
+        if refusal is not None:
+            if existing_track and existing_track.get("cue_signature"):
+                # What a readable sheet wrote stays until the sheet can be read again.
+                raise CueSheetRefused(refusal)
+            logger.warning("Cannot read the cue sheet for %s: %s", file_path, refusal)
         if file_path.lower().endswith(".bin") and metadata is not None and not metadata.get("segments"):
             if existing_track:
                 async def remove_unplayable(together=None):
@@ -2213,10 +2223,12 @@ class FileIndexer:
         stash the tracklist as evidence. Untagged single-file rips carry their
         real metadata in the .cue, not the folder name."""
         sheets = self._cue_sheets or CueSheets(self.music_folders)
-        cue_path = sheets.find_for(storage, file_path)
-        if not cue_path:
+        try:
+            cue_path = sheets.find_for(storage, file_path)
+            sheet = sheets.parse(storage, cue_path) if cue_path else None
+        except CueSheetRefused as refusal:
+            metadata["cue_refused"] = str(refusal)
             return
-        sheet = sheets.parse(storage, cue_path)
         if sheet is None:
             return
 
