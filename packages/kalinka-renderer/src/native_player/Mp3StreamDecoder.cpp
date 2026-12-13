@@ -15,37 +15,56 @@
 #include <utility>
 
 namespace {
-bool atId3Trailer(const mp3dec_ex_t &decoder, uint64_t sourcePosition,
+/// The length @p input's leading header gives its frame, when that frame could
+/// continue the stream @p decoder plays; otherwise 0.
+size_t streamFrameBytes(const mp3dec_ex_t &decoder,
+                        std::span<const uint8_t> input) {
+  if (input.size() < HDR_SIZE || !hdr_valid(input.data()))
+    return 0;
+  const auto *header = input.data();
+  if (hdr_sample_rate_hz(header) != unsigned(decoder.info.hz) ||
+      4 - HDR_GET_LAYER(header) != decoder.info.layer ||
+      (HDR_IS_MONO(header) ? 1 : 2) != decoder.info.channels)
+    return 0;
+  const auto bytes =
+      hdr_frame_bytes(header, decoder.free_format_bytes) + hdr_padding(header);
+  return bytes > 0 ? size_t(bytes) : 0;
+}
+
+/// Whether @p searched, from decoder.offset on, is an ID3v2 tag running to the
+/// end of the source, perhaps after the last audio frame.
+bool atId3Trailer(const mp3dec_ex_t &decoder, std::span<const uint8_t> searched,
                   uint64_t sourceSize) {
-  // A failed frame search may consume the trailer and the last audio frame
-  // together. Locate that search's input, which minimp3 still holds, rather
-  // than trusting its sample estimate (the scan can omit frames near tags).
-  if (sourcePosition < decoder.input_filled)
-    return false;
-  const auto bufferStart = sourcePosition - decoder.input_filled;
-  if (decoder.offset < bufferStart || decoder.offset >= sourcePosition)
-    return false;
   auto offset = decoder.offset;
-  auto tail = std::span(decoder.file.buffer, decoder.input_filled)
-                  .subspan(offset - bufferStart);
-  if (tail.size() >= HDR_SIZE && hdr_valid(tail.data())) {
-    const auto *header = tail.data();
-    if (hdr_sample_rate_hz(header) != unsigned(decoder.info.hz) ||
-        4 - HDR_GET_LAYER(header) != decoder.info.layer ||
-        (HDR_IS_MONO(header) ? 1 : 2) != decoder.info.channels)
-      return false;
-    const auto bytes = hdr_frame_bytes(header, decoder.free_format_bytes) +
-                       hdr_padding(header);
-    if (bytes <= 0 || size_t(bytes) > tail.size())
-      return false;
-    tail = tail.subspan(bytes);
+  if (const auto bytes = streamFrameBytes(decoder, searched);
+      bytes && bytes <= searched.size()) {
+    searched = searched.subspan(bytes);
     offset += bytes;
   }
-  if (tail.size() < MINIMP3_ID3_DETECT_SIZE || tail[3] < 2 || tail[3] > 4 ||
-      tail[4] == 0xff || (tail[3] != 4 && (tail[5] & 0x10)))
+  if (searched.size() < MINIMP3_ID3_DETECT_SIZE || searched[3] < 2 ||
+      searched[3] > 4 || searched[4] == 0xff ||
+      (searched[3] != 4 && (searched[5] & 0x10)))
     return false;
-  const auto tagBytes = mp3dec_skip_id3v2(tail.data(), tail.size());
+  const auto tagBytes = mp3dec_skip_id3v2(searched.data(), searched.size());
   return tagBytes && offset <= sourceSize && tagBytes == sourceSize - offset;
+}
+
+/// Whether @p searched is a final frame cut short. Cut within its header, it
+/// follows a whole frame that minimp3 refuses for want of a next header.
+bool endsInCutFrame(const mp3dec_ex_t &decoder,
+                    std::span<const uint8_t> searched) {
+  const auto bytes = streamFrameBytes(decoder, searched);
+  if (!bytes)
+    return false;
+  if (bytes > searched.size())
+    return true;
+  const auto cut = searched.subspan(bytes);
+  if (cut.empty() || cut.size() >= HDR_SIZE)
+    return false;
+  std::array<uint8_t, HDR_SIZE> header;
+  std::copy_n(searched.begin(), HDR_SIZE, header.begin());
+  std::ranges::copy(cut, header.begin());
+  return streamFrameBytes(decoder, header) != 0;
 }
 
 struct GaplessInfo {
@@ -148,13 +167,7 @@ public:
     const size_t samples = mp3dec_ex_read(&mp3, pcm.data(), pcm.size());
     owner.rethrowCallbackFailure();
     if (samples == 0) {
-      // minimp3 also reports E_DECODE for non-audio trailers such as ID3v2.4.
-      // Accept a tag covering the remainder of the file, while preserving
-      // actual audio decoding and source failures.
-      const bool trailer =
-          mp3.last_error == MP3D_E_DECODE &&
-          atId3Trailer(mp3, owner.inputPosition(), owner.sourceLength());
-      if (mp3.last_error && !trailer)
+      if (mp3.last_error && !endsCleanly())
         throw std::runtime_error("MP3 decode failure: " +
                                  std::to_string(mp3.last_error));
       return false;
@@ -179,14 +192,41 @@ public:
   }
 
 private:
+  // minimp3 also reports E_DECODE when the source ends in something other than
+  // whole frames: a tag, or a last frame cut short. Its sample estimate can't
+  // tell (the scan may omit frames near tags), so judge the bytes it searched.
+  bool endsCleanly() const {
+    if (mp3.last_error != MP3D_E_DECODE)
+      return false;
+    const auto searched = failedSearchInput();
+    return atId3Trailer(mp3, searched, owner.sourceLength()) ||
+           (owner.inputPosition() == owner.sourceLength() &&
+            endsInCutFrame(mp3, searched));
+  }
+
+  /// After minimp3 finds no frame: the bytes it searched, from mp3.offset to
+  /// the end of its buffer, less any ID3v1 or APE tag it dropped from there.
+  std::span<const uint8_t> failedSearchInput() const {
+    if (mp3.offset < bufferStart || mp3.offset - bufferStart > mp3.input_filled)
+      return {};
+    return std::span(mp3.file.buffer, mp3.input_filled)
+        .subspan(mp3.offset - bufferStart);
+  }
+
   Mp3StreamDecoder &owner;
   mp3dec_ex_t mp3{};
+  /// Where in the source minimp3's input buffer starts.
+  uint64_t bufferStart = 0;
   bool atEnd = false;
   std::array<mp3d_sample_t, MINIMP3_MAX_SAMPLES_PER_FRAME> pcm;
   // minimp3 is compiled here, but its state after an unwound read is its own
   // business: a callback keeps what it meets and reports a short read.
   mp3dec_io_t io{.read = [](void *buffer, size_t size, void *self) -> size_t {
-                   auto &owner = static_cast<FileCodec *>(self)->owner;
+                   auto &codec = *static_cast<FileCodec *>(self);
+                   auto &owner = codec.owner;
+                   // Decoding moves its unread input to the buffer's front
+                   // before each read, and that input begins at its offset.
+                   codec.bufferStart = codec.mp3.offset;
                    try {
                      return owner.readInput(buffer, size, false);
                    } catch (...) {
