@@ -8,6 +8,7 @@
 #include "TestHelpers.h"
 #include "minimp3/minimp3_ex.h"
 
+#include <algorithm>
 #include <fstream>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -312,6 +313,26 @@ std::vector<uint8_t> id3Trailer(size_t textBytes, bool footer) {
   }
   return tag;
 }
+
+std::vector<uint8_t> id3v1Tag() {
+  std::vector<uint8_t> tag{'T', 'A', 'G'};
+  tag.resize(127);
+  tag.push_back(0xff); // No genre, as taggers write it.
+  return tag;
+}
+
+std::vector<size_t> frameOffsets(const std::vector<uint8_t> &bytes) {
+  std::vector<size_t> offsets;
+  mp3dec_iterate_buf(
+      bytes.data(), bytes.size(),
+      [](void *offsets, const uint8_t *, int, int, size_t, uint64_t offset,
+         mp3dec_frame_info_t *) {
+        static_cast<std::vector<size_t> *>(offsets)->push_back(offset);
+        return 0;
+      },
+      &offsets);
+  return offsets;
+}
 } // namespace
 
 TEST_F(Mp3StreamDecoderTest, FinishesCbrAudioWithTrailingId3v24Metadata) {
@@ -345,6 +366,59 @@ TEST_F(Mp3StreamDecoderTest, DoesNotAcceptATruncatedTrailerAsNormalEof) {
   decoder->connectTo(std::make_shared<container_test::BytesInput>(encoded));
   EXPECT_FALSE(container_test::drain(*decoder).empty());
   EXPECT_EQ(decoder->getState().state, AudioGraphNodeState::ERROR);
+}
+
+// An interrupted copy ends partway through the last frame, at times with an
+// ID3v1 tag written after the cut. What precedes the cut must play and finish.
+TEST_F(Mp3StreamDecoderTest, FinishesAFileCutPartwayThroughItsLastFrame) {
+  const auto encoded = mp3Fixture();
+  const auto frames = frameOffsets(encoded);
+  ASSERT_GE(frames.size(), 3u);
+  const auto last = frames.back();
+  const auto lastBytes = encoded.size() - last;
+  const auto decodedUpTo = [&](size_t end) {
+    return decodeMp3(std::make_shared<container_test::BytesInput>(
+        std::vector(encoded.begin(), encoded.begin() + end)));
+  };
+  const auto beforeTheCut = decodedUpTo(last);
+  ASSERT_FALSE(beforeTheCut.empty());
+  // Cut inside a header, minimp3 refuses the complete frame before it too,
+  // as it does the last frame before an ID3v2 trailer.
+  const auto beforeTheLastWholeFrame = decodedUpTo(frames[frames.size() - 2]);
+  constexpr size_t headerBytes = 4;
+  struct Source {
+    const char *name;
+    bool knownLength;
+    bool id3v1;
+  };
+  // A broadcast carries no ID3v1, which it couldn't tell from audio anyway.
+  for (const auto &[name, knownLength, id3v1] :
+       {Source{"file", true, false}, Source{"file with ID3v1", true, true},
+        Source{"broadcast", false, false}})
+    for (const size_t kept :
+         {size_t(2), headerBytes, lastBytes / 2, lastBytes - 1}) {
+      SCOPED_TRACE(std::string(name) + ", kept " + std::to_string(kept));
+      std::vector cut(encoded.begin(), encoded.begin() + last + kept);
+      if (id3v1)
+        std::ranges::copy(id3v1Tag(), std::back_inserter(cut));
+      EXPECT_EQ(decodeMp3(std::make_shared<container_test::BytesInput>(
+                    cut, knownLength, knownLength)),
+                knownLength && kept < headerBytes ? beforeTheLastWholeFrame
+                                                  : beforeTheCut);
+    }
+}
+
+TEST_F(Mp3StreamDecoderTest, ACutLastFrameInAnotherFormatStillErrors) {
+  auto encoded = mp3Fixture();
+  const auto last = frameOffsets(encoded).back();
+  encoded.resize(last + (encoded.size() - last) / 2);
+  encoded[last + 3] |= 0xc0; // Mono after stereo, which minimp3 refuses whole.
+  decoder->connectTo(std::make_shared<container_test::BytesInput>(encoded));
+  EXPECT_FALSE(container_test::drain(*decoder).empty());
+  ASSERT_EQ(decoder->getState().state, AudioGraphNodeState::ERROR);
+  ASSERT_TRUE(decoder->getState().error);
+  EXPECT_NE(decoder->getState().error->message.find("MP3 decode failure"),
+            std::string::npos);
 }
 
 TEST_F(Mp3StreamDecoderTest, PreservesGaplessSamplesWithoutContentLength) {
