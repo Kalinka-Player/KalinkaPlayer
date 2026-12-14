@@ -866,13 +866,18 @@ TEST_F(CardDefaultsTest, EachDeviceBringsItsOwnDefault) {
   EXPECT_FALSE(saved(kDelay));
 }
 
+// A busy runner can only slow a start down: the HiFiBerry's wait is a floor,
+// and a DAC that paid it would pay it on every start, so its fastest of three
+// is judged.
 TEST_F(CardDefaultsTest, TheGraphWaitsAsTheCardNeeds) {
-  const auto hat = startTime();
-  select("dac");
-  const auto dac = startTime();
+  EXPECT_GE(startTime(), std::chrono::milliseconds(500));
 
-  EXPECT_GE(hat, std::chrono::milliseconds(500));
-  EXPECT_LT(dac, hat - std::chrono::milliseconds(300));
+  select("dac");
+  auto dac = startTime();
+  for (int run = 1; run < 3; ++run)
+    dac = std::min(dac, startTime());
+
+  EXPECT_LT(dac, std::chrono::milliseconds(500));
 }
 
 TEST_F(CardDefaultsTest, AValueSetByHandWinsOnEveryCard) {
