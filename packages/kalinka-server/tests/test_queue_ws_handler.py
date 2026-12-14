@@ -6,6 +6,7 @@ A send that fails for any other reason is an error, and says what it was.
 """
 
 import asyncio
+import json
 import logging
 from contextlib import asynccontextmanager
 
@@ -73,7 +74,10 @@ class _Socket:
 
     async def receive_json(self):
         if self._commands:
-            return self._commands.pop(0)
+            command = self._commands.pop(0)
+            if isinstance(command, Exception):
+                raise command
+            return command
         await asyncio.Event().wait()
 
     async def close(self):
@@ -211,6 +215,31 @@ async def test_a_command_that_does_not_validate_is_a_warning_and_ignored(
     assert warning.levelno == logging.WARNING
     assert warning.getMessage().startswith(f"Ignored a queue command {named} ")
     assert detail in warning.getMessage()
+
+
+@pytest.mark.parametrize(
+    "error, named",
+    [
+        (json.JSONDecodeError("Expecting value", "pause", 0), "JSONDecodeError"),
+        (KeyError("text"), "KeyError"),
+    ],
+    ids=["not JSON", "a binary frame"],
+)
+async def test_a_message_that_is_not_json_text_is_a_warning_and_ignored(
+    caplog, error, named
+):
+    socket = _Socket(commands=[error, {"command": "next"}])
+    queue = _Queue()
+
+    still_open = await _serve_until(socket, queue, lambda: queue.calls)
+
+    assert still_open
+    assert queue.calls == [("next",)]
+    [warning] = _records(caplog, logging.INFO)
+    assert warning.levelno == logging.WARNING
+    assert warning.getMessage().startswith(
+        f"Ignored a queue message that is not JSON text: {named}"
+    )
 
 
 async def test_a_valid_command_still_reaches_the_queue(caplog):

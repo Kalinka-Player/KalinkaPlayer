@@ -130,7 +130,15 @@ async def handle_websocket_connection(
         """Receive and process control commands from the client."""
         try:
             while True:
-                data = await websocket.receive_json()
+                try:
+                    data = await websocket.receive_json()
+                except (ValueError, KeyError) as e:
+                    # A binary frame has no "text" for Starlette to decode.
+                    logger.warning(
+                        f"Ignored a queue message that is not JSON text: "
+                        f"{type(e).__name__}: {e}"
+                    )
+                    continue
 
                 try:
                     cmd = command_adapter.validate_python(data)
