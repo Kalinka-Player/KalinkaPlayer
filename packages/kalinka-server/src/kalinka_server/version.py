@@ -393,6 +393,10 @@ def get_version() -> str:
 # them only where its module lists `fixed_track_format` among its
 # capabilities in /server/modules: a format that follows a setting is not
 # kept past the listing.
+# Also 0.30: GET /server/update carries `update_check_enabled`, the
+# `server.update_check` setting. While it is off the server reads no release
+# feed: every latest version is null, every update_available false, and PUT
+# /server/upgrade and POST /renderer/{id}/upgrade answer 409.
 REST_API_VERSION = "0.30"
 
 

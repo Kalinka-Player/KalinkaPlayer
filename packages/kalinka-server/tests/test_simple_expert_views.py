@@ -32,7 +32,7 @@ from kalinka_server.config_schema_processor import (
     build_presentation,
     readonly_paths,
 )
-from kalinka_server.presentation_schema import Banner, Importance
+from kalinka_server.presentation_schema import Apply, Banner, Importance
 
 
 # ---------------------------------------------------------------------------
@@ -209,6 +209,29 @@ def test_plugin_catalog_preview_is_on_by_default_and_expert_only():
     assert field.label == "Plugin catalog preview"
     assert field.setup.value == "hidden"
     assert not field.readonly
+
+
+def test_the_release_check_is_on_by_default_among_the_common_server_settings():
+    schema = build_presentation(
+        base_config=KalinkaConfig(), input_modules={}, devices={}
+    )
+    server = next(
+        section
+        for section in _general_page(schema).sections
+        if section.id == "base_config.server"
+    )
+    paths = [field.path for field in server.fields]
+    path = "base_config.server.update_check"
+    assert paths.index(path) == paths.index("base_config.server.auto_upgrade") - 1
+    field = server.fields[paths.index(path)]
+    assert field.importance is Importance.SIMPLE
+    assert field.apply is Apply.INSTANT
+    assert field.default is True
+    assert field.label == "Check for updates"
+    assert field.help == (
+        "Ask GitHub once an hour whether a new release is out. When off, the "
+        "app offers no updates and auto upgrade cannot run"
+    )
 
 
 def test_port_is_expert_only():

@@ -119,6 +119,17 @@ class ServerConfig(BaseModel):
         default=LogLevel.info,
         title="Log level",
     )
+    update_check: bool = Field(
+        default=True,
+        title="Check for updates",
+        json_schema_extra={
+            "help": (
+                "Ask GitHub once an hour whether a new release is out. When "
+                "off, the app offers no updates and auto upgrade cannot run"
+            ),
+            **_SIMPLE,
+        },
+    )
     auto_upgrade: bool = Field(
         default=False,
         title="Auto upgrade",

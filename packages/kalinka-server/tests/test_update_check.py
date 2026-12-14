@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 import pytest
@@ -35,6 +36,9 @@ def _feed(*tags):
         '<feed xmlns="http://www.w3.org/2005/Atom">'
         f"<title>Release notes</title>{entries}</feed>"
     )
+
+
+_FETCH_WEB = UpdateChecker._fetch_web
 
 
 @pytest.fixture(autouse=True)
@@ -715,3 +719,140 @@ class TestBrowserPlayerUpdates:
         assert checker.latest is None
         assert checker.latest_web == "0.21.2"
         assert not checker.web_update_available()
+
+
+@asynccontextmanager
+async def _ticking(checker, **switches):
+    task = asyncio.create_task(checker.run(**switches))
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def _until(condition):
+    async with asyncio.timeout(1):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+class TestTheSwitch:
+    """``server.update_check`` off: nothing is asked of GitHub, so nothing is
+    offered, and turned on it looks at once rather than at the hour."""
+
+    @pytest.fixture
+    def github(self, monkeypatch):
+        """The repositories whose releases feed was fetched; every train has a
+        release newer than what runs here."""
+        asked = []
+
+        async def fetch_feed(repo):
+            asked.append(repo)
+            return _feed("kalinka-v3.3.0", "kalinka-renderer-v0.2.0", "v0.21.2")
+
+        monkeypatch.setattr(update_check, "_fetch_feed", fetch_feed)
+        monkeypatch.setattr(UpdateChecker, "_fetch_web", _FETCH_WEB)
+        monkeypatch.setattr(update_check, "get_version", lambda: "3.2.0")
+        monkeypatch.setattr(update_check, "installed_renderer_version", lambda: "0.1.0")
+        monkeypatch.setattr(update_check, "installed_supervisor_version", lambda: None)
+        monkeypatch.setattr(update_check, "deb_is_newer", lambda new, old: new != old)
+        return asked
+
+    @staticmethod
+    def _ticked(checker):
+        return checker.installed_renderer == "0.1.0"
+
+    async def test_off_from_the_start_it_asks_github_nothing(self, github):
+        checker = UpdateChecker()
+        async with _ticking(checker, enabled=lambda: False):
+            await _until(lambda: self._ticked(checker))
+
+        assert github == []
+        assert checker.latest is None
+        assert not checker.update_available()
+
+    async def test_off_it_never_upgrades_by_itself(self, github, monkeypatch):
+        attempts = []
+
+        async def attempt(*_args):
+            attempts.append(True)
+
+        checker = UpdateChecker()
+        monkeypatch.setattr(checker, "maybe_auto_upgrade", attempt)
+        async with _ticking(
+            checker, enabled=lambda: False, auto_upgrade_enabled=lambda: True
+        ):
+            await _until(lambda: self._ticked(checker))
+
+        assert attempts == []
+
+    async def test_turned_on_it_looks_at_once(self, github):
+        switch = [False]
+        checker = UpdateChecker()
+        async with _ticking(checker, enabled=lambda: switch[0]):
+            await _until(lambda: self._ticked(checker))
+            switch[0] = True
+            checker.wake()
+            await _until(lambda: checker.latest == "3.3.0")
+            await asyncio.sleep(0.05)
+
+        assert sorted(github) == sorted(
+            [update_check._repo(), update_check._web_repo()]
+        )
+        assert checker.latest_web == "0.21.2"
+        assert checker.update_available()
+
+    async def test_turned_off_it_forgets_what_it_had_found(self, github):
+        switch = [True]
+        checker = UpdateChecker()
+        async with _ticking(checker, enabled=lambda: switch[0]):
+            await _until(lambda: checker.latest == "3.3.0")
+            assert checker.renderer_update_available()
+            switch[0] = False
+            checker.wake()
+            await _until(lambda: checker.latest is None)
+
+        assert len(github) == 2
+        assert checker.latest_renderer is None
+        assert checker.latest_supervisor is None
+        assert checker.latest_web is None
+        assert checker.installed_renderer == "0.1.0"
+        assert not checker.update_available()
+        assert not checker.renderer_update_available()
+        assert validate_upgrade_request(
+            "3.3.0", checker.latest, "3.2.0", checker.package_update_available()
+        ) == "No update available"
+
+    async def test_turned_off_while_the_feed_is_read_it_keeps_nothing(
+        self, github, monkeypatch
+    ):
+        switch = [True]
+        checker = UpdateChecker()
+        attempts = []
+        reads = []
+
+        async def fetch_feed(repo):
+            switch[0] = False
+            checker.wake()
+            return _feed("kalinka-v3.3.0")
+
+        async def attempt(*_args):
+            attempts.append(True)
+
+        def read_supervisor():
+            reads.append(True)
+            return None
+
+        monkeypatch.setattr(update_check, "_fetch_feed", fetch_feed)
+        monkeypatch.setattr(
+            update_check, "installed_supervisor_version", read_supervisor
+        )
+        monkeypatch.setattr(checker, "maybe_auto_upgrade", attempt)
+        async with _ticking(
+            checker, enabled=lambda: switch[0], auto_upgrade_enabled=lambda: True
+        ):
+            await _until(lambda: len(reads) >= 2)
+
+        assert checker.latest is None
+        assert attempts == []

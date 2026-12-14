@@ -779,9 +779,10 @@ async def create_app(
     )
     app.state.catalog_art_task = asyncio.create_task(app.state.catalog_art.run())
 
-    # Hourly release check backing GET /server/update; reads the auto-upgrade
-    # toggle live so a settings change applies without restart. Auto-upgrade
-    # additionally requires stopped playback (None: nothing ever played).
+    # Hourly release check backing GET /server/update; reads its own switch and
+    # the auto-upgrade toggle live so a settings change applies without restart.
+    # Auto-upgrade additionally requires stopped playback (None: nothing ever
+    # played).
     async def _playback_stopped() -> bool:
         playback = await app.state.player_context.playqueue.get_playback_state()
         return playback.state in (PlayerStateEnum.STOPPED, None)
@@ -798,12 +799,14 @@ async def create_app(
 
     app.state.update_check_task = asyncio.create_task(
         update_check.checker.run(
-            lambda: app.state.config.server.auto_upgrade
+            enabled=lambda: app.state.config.server.update_check,
+            auto_upgrade_enabled=lambda: app.state.config.server.auto_upgrade
             and not app.state.config.server.demo_mode,
-            _playback_stopped,
-            _renderers_ready,
+            playback_stopped=_playback_stopped,
+            renderers_ready=_renderers_ready,
         )
     )
+    app.state.wake_update_check = update_check.checker.wake
 
     modules.flush_overrides(app.state.overrides)
 
@@ -1357,7 +1360,10 @@ async def create_app(
         }
 
     register_upgrade_routes(
-        app, renderer_upgrades, demo_mode=lambda: app.state.config.server.demo_mode
+        app,
+        renderer_upgrades,
+        demo_mode=lambda: app.state.config.server.demo_mode,
+        update_check_enabled=lambda: app.state.config.server.update_check,
     )
 
     queueing = asyncio.Lock()
