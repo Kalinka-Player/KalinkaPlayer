@@ -3,7 +3,8 @@ import logging
 from typing import Optional, Literal, Union, Annotated
 
 from fastapi import WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from starlette.websockets import WebSocketState
 from kalinka_plugin_sdk.api import PlayQueueController
 from kalinka_eventbus import EventBus
 from kalinka_plugin_sdk.events import PlayQueueEventType
@@ -71,6 +72,32 @@ QueueCommand = Annotated[
 command_adapter = TypeAdapter(QueueCommand)
 
 
+def _client_left(websocket: WebSocket, error: Exception) -> bool:
+    """Whether a failed send means only that the client has closed the socket.
+
+    Starlette raises WebSocketDisconnect for a send the transport refuses.
+    A send after the socket closed gets a RuntimeError from Starlette or
+    uvicorn, and Starlette's state for the socket says it is closed by then.
+    """
+    if isinstance(error, WebSocketDisconnect):
+        return True
+    return isinstance(error, RuntimeError) and WebSocketState.DISCONNECTED in (
+        websocket.client_state,
+        websocket.application_state,
+    )
+
+
+def _command_name(data) -> Optional[str]:
+    return data.get("command") if isinstance(data, dict) else None
+
+
+def _validation_summary(error: ValidationError) -> str:
+    return "; ".join(
+        f"{'.'.join(map(str, detail['loc'])) or 'command'}: {detail['msg']}"
+        for detail in error.errors(include_url=False)
+    )
+
+
 async def handle_websocket_connection(
     websocket: WebSocket,
     playqueue_eventbus: EventBus,
@@ -94,7 +121,10 @@ async def handle_websocket_connection(
                     if event is not None:
                         await websocket.send_text(event.model_dump_json())
             except Exception as e:
-                logger.error(f"Error sending events: {e}")
+                if _client_left(websocket, e):
+                    logger.debug("Queue client left while an event was on its way")
+                else:
+                    logger.error(f"Error sending events: {type(e).__name__}: {e}")
 
     async def receive_commands():
         """Receive and process control commands from the client."""
@@ -103,9 +133,15 @@ async def handle_websocket_connection(
                 data = await websocket.receive_json()
 
                 try:
-                    # Pydantic automatically deserializes to the correct command type
                     cmd = command_adapter.validate_python(data)
+                except ValidationError as e:
+                    logger.warning(
+                        f"Ignored a queue command {_command_name(data)!r} "
+                        f"that does not validate: {_validation_summary(e)}"
+                    )
+                    continue
 
+                try:
                     if isinstance(cmd, PlayCommand):
                         await playqueue.play(cmd.index)
                     elif isinstance(cmd, PauseCommand):
@@ -125,13 +161,14 @@ async def handle_websocket_connection(
                     elif isinstance(cmd, MoveCommand):
                         await playqueue.move(cmd.from_index, cmd.to_index)
 
-                except ValueError as e:
-                    logger.error(f"Error validating command: {e}")
                 except Exception as e:
-                    logger.error(f"Error processing command: {e}")
+                    logger.error(
+                        f"Error processing command {cmd.command!r}: "
+                        f"{type(e).__name__}: {e}"
+                    )
 
         except WebSocketDisconnect:
-            logger.info("WebSocket client disconnected")
+            logger.debug("WebSocket client disconnected")
 
     send_task = asyncio.create_task(send_events())
     receive_task = asyncio.create_task(receive_commands())
