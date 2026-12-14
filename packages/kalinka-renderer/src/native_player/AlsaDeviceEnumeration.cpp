@@ -263,27 +263,41 @@ std::optional<std::string> pcmName(snd_ctl_t *ctl, int device,
   return std::string(snd_pcm_info_get_name(info));
 }
 
-std::optional<AlsaCard> readCard(int index) {
+Ctl openControl(const std::string &name) {
   snd_ctl_t *raw = nullptr;
-  if (snd_ctl_open(&raw, ("hw:" + std::to_string(index)).c_str(), 0) < 0) {
-    return std::nullopt;
-  }
-  Ctl ctl(raw);
+  if (snd_ctl_open(&raw, name.c_str(), 0) < 0) return Ctl(nullptr);
+  return Ctl(raw);
+}
+
+// Without its PCMs; the index is whatever the control reports.
+std::optional<AlsaCard> controlCard(snd_ctl_t *ctl) {
   snd_ctl_card_info_t *info = nullptr;
   snd_ctl_card_info_alloca(&info);
-  if (snd_ctl_card_info(ctl.get(), info) < 0) return std::nullopt;
-
+  if (snd_ctl_card_info(ctl, info) < 0) return std::nullopt;
   AlsaCard card{snd_ctl_card_info_get_id(info),
                 snd_ctl_card_info_get_name(info), {}};
   card.driver = snd_ctl_card_info_get_driver(info);
-  card.index = index;
-  card.bus = soundCardBus("/sys/class/sound/card" + std::to_string(index));
+  card.index = snd_ctl_card_info_get_card(info);
+  return card;
+}
+
+std::string cardBus(int index) {
+  return soundCardBus("/sys/class/sound/card" + std::to_string(index));
+}
+
+std::optional<AlsaCard> readCard(int index) {
+  const Ctl ctl = openControl("hw:" + std::to_string(index));
+  if (!ctl) return std::nullopt;
+  std::optional<AlsaCard> card = controlCard(ctl.get());
+  if (!card) return std::nullopt;
+  card->index = index;
+  card->bus = cardBus(index);
   int device = -1;
   while (snd_ctl_pcm_next_device(ctl.get(), &device) >= 0 && device >= 0) {
     std::optional<std::string> name =
         pcmName(ctl.get(), device, SND_PCM_STREAM_PLAYBACK);
     if (!name) continue;
-    card.playback.push_back(
+    card->playback.push_back(
         {device, std::move(*name),
          pcmName(ctl.get(), device, SND_PCM_STREAM_CAPTURE).has_value()});
   }
@@ -418,24 +432,21 @@ std::string controlDeviceOf(const std::string &pcm) {
 }
 
 std::optional<AlsaCard> cardBehind(const std::string &pcm) {
-  snd_ctl_t *raw = nullptr;
-  if (snd_ctl_open(&raw, controlDeviceOf(pcm).c_str(), 0) < 0) {
-    return std::nullopt;
-  }
-  Ctl ctl(raw);
-  snd_ctl_card_info_t *info = nullptr;
-  snd_ctl_card_info_alloca(&info);
-  if (snd_ctl_card_info(ctl.get(), info) < 0) return std::nullopt;
-  AlsaCard reported{snd_ctl_card_info_get_id(info),
-                    snd_ctl_card_info_get_name(info), {}};
-  reported.driver = snd_ctl_card_info_get_driver(info);
+  const Ctl ctl = openControl(controlDeviceOf(pcm));
+  if (!ctl) return std::nullopt;
+  std::optional<AlsaCard> card = controlCard(ctl.get());
+  if (!card || card->index < 0) return card;
   // A plugin's control may report any card number; only a card that answers
   // to it by the same id is the one behind it.
-  if (const int index = snd_ctl_card_info_get_card(info); index >= 0) {
-    std::optional<AlsaCard> card = readCard(index);
-    if (card && card->id == reported.id) return card;
+  const Ctl indexed = openControl("hw:" + std::to_string(card->index));
+  const std::optional<AlsaCard> answering =
+      indexed ? controlCard(indexed.get()) : std::nullopt;
+  if (answering && answering->id == card->id) {
+    card->bus = cardBus(card->index);
+  } else {
+    card->index = -1;
   }
-  return reported;
+  return card;
 }
 
 std::vector<AlsaPcmDevice> listAlsaPcmDevices() {
