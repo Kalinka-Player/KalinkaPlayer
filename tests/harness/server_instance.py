@@ -13,6 +13,7 @@ import fcntl
 import json
 import logging
 import os
+import re
 import signal
 import socket
 import sqlite3
@@ -29,6 +30,9 @@ logger = logging.getLogger(__name__)
 _START_TIMEOUT_S = 240.0
 _STOP_TIMEOUT_S = 60.0
 _HTTP_TIMEOUT_S = 60.0
+
+#: How a record starts in the server's full log format.
+_RECORD_START = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} ([A-Z]+) ")
 
 
 def free_port() -> int:
@@ -278,6 +282,24 @@ class KalinkaInstance:
                 return log.read().decode(errors="replace")
         except OSError:
             return ""
+
+    def log_records(self, offset: int = 0) -> list[tuple[str, str]]:
+        """What the server has logged past ``offset`` bytes, record by record,
+        as its level and its text. The lines after a record's own, such as
+        its traceback, are part of its text; lines before the first record
+        come with an empty level."""
+        records: list[tuple[str, str]] = []
+        level, lines = "", []
+        for line in self.log_since(offset).splitlines():
+            start = _RECORD_START.match(line)
+            if start:
+                if lines:
+                    records.append((level, "\n".join(lines)))
+                level, lines = start.group(1), []
+            lines.append(line)
+        if lines:
+            records.append((level, "\n".join(lines)))
+        return records
 
     def log_tail(self, lines: int = 80) -> str:
         try:
