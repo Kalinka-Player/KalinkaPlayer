@@ -223,6 +223,14 @@ class ModuleCapability(str, Enum):
             while marking sticks, as while an account is signed in: a client
             offers to mark an item only of a source that does, and the server
             asks no other.
+        FIXED_TRACK_FORMAT: SDK 3.28. The format the module's tracks state
+            (``Track.mime_type`` and the three fields beside it) is each
+            track's own, as a file's is, and holds for as long as the track
+            does, so the server keeps it with a track it queues or collects.
+            Without it a format is taken to follow the module's settings or
+            the listener's account, as a streaming service's does: the server
+            passes it on in listings and drops it from a track it keeps,
+            where it would outlive the setting that chose it.
     """
 
     AI_SEARCH = "ai_search"
@@ -230,6 +238,7 @@ class ModuleCapability(str, Enum):
     RANKED_SEARCH = "ranked_search"
     CONTINUATION = "continuation"
     FAVORITES = "favorites"
+    FIXED_TRACK_FORMAT = "fixed_track_format"
 
 
 class ContinuationRequest(BaseModel):

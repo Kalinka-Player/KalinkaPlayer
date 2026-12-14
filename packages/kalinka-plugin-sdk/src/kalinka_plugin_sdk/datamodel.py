@@ -347,6 +347,16 @@ class Track(BaseModel):
         replaygain_album_gain (Optional[float]): Album ReplayGain in dB
         playlist_track_id (Optional[str]): ID specific to playlist membership
         unavailable (bool): True when the track's source could not be retrieved and playback skipped it
+        mime_type (Optional[str]): SDK 3.28. Media type the source keeps the
+            track's audio in (e.g. "audio/flac"), where it knows before the
+            track plays. With the three fields after it, the format a client
+            may show beside the track in a listing; a module leaves out
+            whichever it does not know.
+        audio_codec (Optional[str]): SDK 3.28. Codec of that audio, in the
+            names ``TrackSource.audio_codec`` uses (e.g. "flac", "aac", "dsd")
+        sample_rate (Optional[int]): SDK 3.28. Its sampling rate in Hz
+        bits_per_sample (Optional[int]): SDK 3.28. Its bit depth: 1 for DSD,
+            and left out for a lossy codec, which keeps none
     """
 
     id: EntityId
@@ -366,6 +376,10 @@ class Track(BaseModel):
     # True when the track's source could not be retrieved and playback
     # skipped it. Surfaced to clients so they can flag the track in the queue.
     unavailable: bool = False
+    mime_type: Optional[str] = None
+    audio_codec: Optional[str] = None
+    sample_rate: Optional[int] = None
+    bits_per_sample: Optional[int] = None
 
 
 class Owner(BaseModel):

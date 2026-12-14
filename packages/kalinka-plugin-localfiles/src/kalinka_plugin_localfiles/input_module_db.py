@@ -139,12 +139,24 @@ ARTIST_COLUMNS = (
     " AS album_count"
 )
 
-#: Track row plus the album and artist fields a track card carries. Requires
-#: the row source to alias ``albums`` as ``a`` and ``artists`` as ``ar``.
+def _stream_info(field: str) -> str:
+    """One field of what the indexer read of track ``t``'s audio stream."""
+    return (
+        f"(SELECT json_extract(stream_info, '$.{field}')"
+        " FROM track_evidence WHERE track_id = t.id)"
+    )
+
+
+#: Track row plus the album and artist fields a track card carries, and the
+#: codec, rate and depth of its file's audio. Requires the row source to alias
+#: ``tracks`` as ``t``, ``albums`` as ``a`` and ``artists`` as ``ar``.
 TRACK_COLUMNS = (
     "t.*, a.title as album_title, a.genre as album_genre,"
     " a.year as album_year, a.image_url as album_image_url,"
-    " ar.name as artist_name"
+    " ar.name as artist_name,"
+    f" {_stream_info('codec')} AS audio_codec,"
+    f" {_stream_info('sample_rate')} AS source_rate,"
+    f" {_stream_info('bits_per_sample')} AS source_bits"
 )
 
 KINDS: Dict[str, _KindQuery] = {
@@ -837,13 +849,10 @@ class LocalFilesInputModuleDb:
             cursor = conn.cursor()
             cursor.execute(
                 f"""
-                SELECT {TRACK_COLUMNS},
-                       json_extract(e.stream_info, '$.bits_per_sample') AS source_bits,
-                       json_extract(e.stream_info, '$.codec') AS audio_codec
+                SELECT {TRACK_COLUMNS}
                 FROM tracks t
                 LEFT JOIN albums a ON t.album_id = a.id
                 LEFT JOIN artists ar ON t.artist_id = ar.id
-                LEFT JOIN track_evidence e ON e.track_id = t.id
                 WHERE t.id = ?
             """,
                 (track_id,),
@@ -882,12 +891,10 @@ class LocalFilesInputModuleDb:
             placeholders = ", ".join("?" for _ in track_ids)
             cursor.execute(
                 f"""
-                SELECT {TRACK_COLUMNS},
-                       json_extract(e.stream_info, '$.codec') AS audio_codec
+                SELECT {TRACK_COLUMNS}
                 FROM tracks t
                 LEFT JOIN albums a ON t.album_id = a.id
                 LEFT JOIN artists ar ON t.artist_id = ar.id
-                LEFT JOIN track_evidence e ON e.track_id = t.id
                 WHERE t.id IN ({placeholders})
             """,
                 track_ids,

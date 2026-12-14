@@ -89,6 +89,14 @@ routed to the renderer as `audio/mp4`. This also carries the indexed codec
 for other library formats, such as Vorbis in Ogg. Older library entries
 without codec evidence keep the MIME-label fallback until they are reindexed.
 
+A track says the format its file keeps it in wherever it is listed, before it
+plays: the file's media type, and its indexed codec, sampling rate and bit
+depth (`Track.mime_type`, `audio_codec`, `sample_rate`, `bits_per_sample`).
+The bit depth is 1 for DSD and left out for a lossy codec, which keeps none.
+A track cut from a cue sheet's image says the image's format. The format is
+the file's own, so the module reports `fixed_track_format` and a queued or
+collected track keeps it.
+
 A file left out for its format is not read again while it stays unchanged.
 When a new version learns to read a format it used to refuse, its first scan
 reads every such file once more.

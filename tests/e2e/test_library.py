@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from music import ALBUM, ARTIST, SOURCE, TITLES, TRACK_SECONDS
+from music import ALBUM, ARTIST, SAMPLE_RATE, SOURCE, TITLES, TRACK_SECONDS
 
 
 def _by_name(listing: dict, name: str) -> dict:
@@ -40,6 +40,33 @@ def test_browsing_from_the_top_reaches_the_album_and_its_tracks(kalinka, album):
     assert [item["track"]["title"] for item in tracks] == list(TITLES)
     assert [item["track"]["id"] for item in tracks] == [t.entity_id for t in album]
     assert [item["track"]["track_number"] for item in tracks] == [1, 2, 3]
+
+
+def test_a_track_says_its_stored_format_wherever_it_is_listed(kalinka, album):
+    stored = {
+        "mime_type": "audio/flac",
+        "audio_codec": "flac",
+        "sample_rate": SAMPLE_RATE,
+        "bits_per_sample": 16,
+    }
+    track = album[0]
+    kalinka.post("/queue/add", json=[track.entity_id])
+
+    got = kalinka.get(f"/get/{track.entity_id}")["track"]
+    album_tracks = kalinka.get(f"/browse/{got['album']['id']}", limit=50)["items"]
+    served = {
+        "got": got,
+        "browsed": album_tracks[0]["track"],
+        "found": next(
+            item["track"]
+            for item in _matches(kalinka, track.title)
+            if item["track"] and item["track"]["id"] == track.entity_id
+        ),
+        "queued": kalinka.get("/queue/list", limit=50)["items"][0],
+    }
+
+    for where, listed in served.items():
+        assert {field: listed[field] for field in stored} == stored, where
 
 
 def test_name_search_finds_each_track(kalinka, album):

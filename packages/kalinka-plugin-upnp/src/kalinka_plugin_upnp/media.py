@@ -11,6 +11,7 @@ from defusedxml.common import DefusedXmlException
 from defusedxml.ElementTree import fromstring
 from kalinka_plugin_sdk.datamodel import Album, Artist, CoverImage, EntityId, Track
 from kalinka_plugin_sdk.inputmodule import DirectUrl, TrackSource
+from kalinka_plugin_sdk.track_format import track_format
 
 DIDL = "urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"
 DC = "http://purl.org/dc/elements/1.1/"
@@ -54,6 +55,15 @@ MIME_TYPES = {
     "audio/x-mpc": "audio/x-musepack",
 }
 DSD_FORMATS = frozenset({"audio/x-dsf", "audio/x-dff", "audio/dsd"})
+#: The codec a media type alone decides. Ogg and MP4 each hold several.
+CODECS = {
+    "audio/mpeg": "mp3",
+    "audio/flac": "flac",
+    "audio/wav": "pcm",
+    "audio/aac": "aac",
+    "audio/x-musepack": "musepack",
+    **dict.fromkeys(DSD_FORMATS, "dsd"),
+}
 EXTENSION_TYPES = {
     "mp3": "audio/mpeg",
     "flac": "audio/flac",
@@ -111,6 +121,13 @@ def year_of(date: str) -> Optional[int]:
     """The year a ``dc:date`` names: ``1982`` or ``1982-05-28``."""
     year = date[:4]
     return int(year) if year.isdigit() and year != "0000" else None
+
+
+def _whole(resource: Optional[ET.Element], name: str) -> Optional[int]:
+    try:
+        return int(resource.get(name, "")) if resource is not None else None
+    except ValueError:
+        return None
 
 
 def entity(kind: str, value: str) -> EntityId:
@@ -214,17 +231,26 @@ class Media:
             artist=artist,
             image=CoverImage(small=art, thumbnail=art, large=art) if art else None,
         )
+        stored = MIME_TYPES[mime]
+        codec = CODECS.get(stored)
         track = Track(
             id=entity("track", uri),
             title=title,
             duration=duration_ms // 1000,
             performer=artist,
             album=album,
+            **track_format(
+                mime_type=stored if stored.startswith("audio/") else None,
+                audio_codec=codec,
+                sample_rate=_whole(resource, "sampleFrequency"),
+                # A depth beside Ogg or MP4 may be a decoder's, of lossy audio.
+                bits_per_sample=_whole(resource, "bitsPerSample") if codec else None,
+            ),
         )
         return cls(
             uri,
             metadata,
-            TrackSource(source=DirectUrl(url=uri), format=MIME_TYPES[mime]),
+            TrackSource(source=DirectUrl(url=uri), format=stored),
             track,
             duration_ms,
         )

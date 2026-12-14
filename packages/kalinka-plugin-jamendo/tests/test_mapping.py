@@ -89,6 +89,36 @@ def test_format_code_mapping():
     assert m.audio_mime == "audio/mpeg"
 
 
+@pytest.mark.parametrize(
+    "fmt, mime, codec",
+    [
+        (JamendoAudioFormat.MP3_VBR, "audio/mpeg", "mp3"),
+        (JamendoAudioFormat.MP3_96, "audio/mpeg", "mp3"),
+        (JamendoAudioFormat.OGG, "audio/ogg", "vorbis"),
+        (JamendoAudioFormat.FLAC, "audio/flac", "flac"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_track_says_the_format_it_is_served_in(fmt, mime, codec):
+    stated = {
+        "mime_type": mime,
+        "audio_codec": codec,
+        # Jamendo states neither, so nor does a listing.
+        "sample_rate": None,
+        "bits_per_sample": None,
+    }
+    m = make_module([TRACK], fmt=fmt)
+
+    listed = (await m.search(SearchType.track, "sunrise", offset=0, limit=50)).items
+    unlisted = jm.JamendoInputModule(
+        JamendoConfig(client_id="x", audio_format=fmt), PathClient({})
+    )
+    queued = await unlisted.get_track_info(["404"])
+
+    assert listed[0].track.model_dump(include=set(stated)) == stated
+    assert queued[0].metadata.model_dump(include=set(stated)) == stated
+
+
 @pytest.mark.asyncio
 async def test_search_tracks():
     m = make_module([TRACK])

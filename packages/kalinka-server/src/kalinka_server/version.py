@@ -385,7 +385,15 @@ def get_version() -> str:
 # none while nothing plays or for DSD played as DSD. A client that falls a
 # second behind loses the oldest Levels, never the latest text frame. GET
 # /server/version carries meter {levels: true, spectrum: true}.
-REST_API_VERSION = "0.29"
+# 0.30: a track may say the format its source keeps it in, wherever it is
+# listed and before it plays: `mime_type`, `audio_codec` (as playback state
+# names codecs), `sample_rate` in Hz and `bits_per_sample`, 1 for DSD and
+# absent for a lossy codec. Each is null where the source does not say;
+# localfiles fills them from its index. A queued or collected track keeps
+# them only where its module lists `fixed_track_format` among its
+# capabilities in /server/modules: a format that follows a setting is not
+# kept past the listing.
+REST_API_VERSION = "0.30"
 
 
 def get_rest_api_version() -> str:

@@ -38,6 +38,7 @@ from kalinka_plugin_sdk.inputmodule import ContinuationRequest, InputModule, Mod
 
 from .config_model import QueueConfig
 from .module_capabilities import capabilities_of
+from .queue_add import tracks_to_keep
 from .queue_limit import QueueLimit
 
 logger = logging.getLogger(__name__.split(".")[-1])
@@ -318,11 +319,10 @@ class KeepPlayingController:
             ]
             if not wanted:
                 return []
-            items = await module.get_all(wanted)
+            resolved = await tracks_to_keep(module, wanted)
         except Exception as e:  # noqa: BLE001 — one source failing must not stop the others
             logger.warning("%s could not continue the queue: %s", ask.source, type(e).__name__)
             return []
-        resolved = {item.id.to_string: item.track for item in items if item.track is not None}
         return [resolved[e.to_string] for e in wanted if e.to_string in resolved]
 
     async def _listen(self, subscribed: asyncio.Event) -> None:

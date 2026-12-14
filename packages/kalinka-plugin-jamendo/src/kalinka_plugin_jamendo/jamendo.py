@@ -291,6 +291,12 @@ FORMAT_MIME = {
     "ogg": "audio/ogg",
     "flac": "audio/flac",
 }
+FORMAT_CODEC = {
+    "mp31": "mp3",
+    "mp32": "mp3",
+    "ogg": "vorbis",
+    "flac": "flac",
+}
 
 
 def artist_id(id: str) -> EntityId:
@@ -722,6 +728,12 @@ class JamendoInputModule(InputModule):
         # config.audio_format is the enum *value* (use_enum_values=True).
         self.audio_format = FORMAT_CODE.get(config.audio_format, "mp32")
         self.audio_mime = FORMAT_MIME[self.audio_format]
+        # Jamendo serves every track in the format asked for, and states no
+        # sample rate or bit depth for it.
+        self._stored_format = {
+            "mime_type": self.audio_mime,
+            "audio_codec": FORMAT_CODEC[self.audio_format],
+        }
         # The /tracks/ metadata index returns nothing for many valid tracks (old
         # or freshly published), so tracks are cached as they are listed and
         # get_track_info reads metadata from here before asking /tracks/.
@@ -1202,6 +1214,7 @@ class JamendoInputModule(InputModule):
             title="",
             duration=0,
             album=Album(id=album_id(""), title=""),
+            **self._stored_format,
         )
 
     async def get(self, entity_id: EntityId) -> BrowseItem:
@@ -1300,6 +1313,7 @@ class JamendoInputModule(InputModule):
                 image=_cover(image),
                 genres=_genres_of(track),
             ),
+            **self._stored_format,
         )
 
     def _tracks_to_browse_items(
