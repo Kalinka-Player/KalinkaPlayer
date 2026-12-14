@@ -63,6 +63,7 @@ from .renderer_registry import RendererRegistry, RendererUnavailable
 from .renderer_sessions import CloseReason, SessionPool
 from .repackaged_sources import RepackagedSources
 from .tasks import detach
+from .kept_format import as_kept
 from .track_sources import NO_MODULE, TrackSources
 
 
@@ -793,7 +794,12 @@ class PlayQueueImpl(PlayQueueController):
     async def add(
         self, tracks: Sequence[Track | TrackInfo], index: Optional[int] = None
     ):
-        self._add(_metadata_of(tracks), index)
+        self._add(self._kept(tracks), index)
+
+    def _kept(self, tracks: Sequence[Track | TrackInfo]) -> list[Track]:
+        """The tracks as the queue holds them: metadata only, and a format
+        only where it is the track's own. Every add passes through here."""
+        return as_kept(_metadata_of(tracks), self._sources.keeps_format)
 
     def _add(self, tracks: list[Track], index: Optional[int] = None):
         if len(tracks) == 0:
@@ -1135,7 +1141,7 @@ class PlayQueueImpl(PlayQueueController):
     async def replace(self, tracks: Sequence[Track | TrackInfo]):
         """Clear the queue and add ``tracks`` as one command, so no other
         command finds the queue empty in between."""
-        kept = _metadata_of(tracks)
+        kept = self._kept(tracks)
         # The add reports the new first track, so the empty queue goes unreported.
         self._clear(report_stop=not kept)
         self._add(kept)

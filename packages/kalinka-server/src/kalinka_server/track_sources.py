@@ -16,6 +16,8 @@ from kalinka_plugin_sdk.inputmodule import (
     TrackSource,
 )
 
+from .kept_format import format_is_fixed
+
 logger = logging.getLogger(__name__.split(".")[-1])
 
 NO_MODULE = "This track's source is not available"
@@ -35,6 +37,11 @@ class TrackSources(Protocol):
         """Why the track cannot be played now, if that is known without asking
         anyone — nothing here could serve it — else None. Fit for the user."""
         ...
+
+    def keeps_format(self, source: str) -> bool:
+        """Whether the format a source's tracks state is each track's own, so
+        the queue keeps it with them (see :mod:`kept_format`)."""
+        return False
 
 
 class ModuleTrackSources(TrackSources):
@@ -77,3 +84,6 @@ class ModuleTrackSources(TrackSources):
         if self._module_for(track_id.source) is None:
             return NO_MODULE
         return None
+
+    def keeps_format(self, source: str) -> bool:
+        return format_is_fixed(self._module_for(source))

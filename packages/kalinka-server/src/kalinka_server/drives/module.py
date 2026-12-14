@@ -110,9 +110,12 @@ class DrivesModule(InputModule):
         return DISPLAY_NAME
 
     def capabilities(self) -> FrozenSet[ModuleCapability]:
+        # A file's format is its own, and a track on a mounted volume is
+        # looked up whether or not Drives is shown.
+        fixed = {ModuleCapability.FIXED_TRACK_FORMAT}
         if self._enabled() and self._drives():
-            return frozenset({ModuleCapability.CATALOGS, ModuleCapability.FIXED_TRACK_FORMAT})
-        return frozenset()
+            return frozenset(fixed | {ModuleCapability.CATALOGS})
+        return frozenset(fixed)
 
     def count(self) -> Optional[int]:
         """How many drives Drives lists, for a client to show on its icon."""

@@ -194,35 +194,6 @@ async def test_extend_appends_from_every_source_that_continues_and_survives_one_
     assert modules["drives"].requests == []
 
 
-async def test_a_proposed_track_keeps_a_format_only_where_it_is_the_tracks_own():
-    class _Stating(_Module):
-        def __init__(self, name, proposals, *capabilities):
-            super().__init__(name, proposals)
-            self._more = frozenset(capabilities)
-
-        def capabilities(self):
-            return super().capabilities() | self._more
-
-        async def get_all(self, entity_ids):
-            items = await super().get_all(entity_ids)
-            for item in items:
-                item.track = item.track.model_copy(update={"audio_codec": "flac", "bits_per_sample": 24})
-            return items
-
-    queue = _Queue([_track("lf", "a"), _track("qobuz", "q1")], index=1)
-    modules = {
-        "lf": _Stating("lf", ["b"], ModuleCapability.FIXED_TRACK_FORMAT),
-        "qobuz": _Stating("qobuz", ["q2"]),
-    }
-
-    assert await _controller(queue, modules, per_source=1).extend() == 2
-
-    kept = {track.id.id: (track.audio_codec, track.bits_per_sample) for track in queue.tracks}
-    assert kept["b"] == ("flac", 24)
-    # A streaming source's format follows a setting the queue would outlive.
-    assert kept["q2"] == (None, None)
-
-
 async def test_extend_adds_one_from_each_source_whichever_holds_the_last_tracks():
     queue = _Queue([_track("lf", "a"), _track("qobuz", "q1"), _track("qobuz", "q2")], index=2)
     modules = {"lf": _Module("lf", ["b", "c"]), "qobuz": _Module("qobuz", ["q3", "q4"])}
