@@ -104,11 +104,11 @@ Errors use a stable code and a safe, user-facing message, for example `{"code":"
 
 | Source | Archive entry | Journal units |
 | --- | --- | --- |
-| `server` | `server.log` | `kalinka.service`, `kalinka-upgrade.service`, `kalinka-restart.service` |
+| `server` | `server.log` | `kalinka.service`, `kalinka-upgrade.service`, `kalinka-restart.service`, `kalinka-plugins.service`, `kalinka-mounts.service`, `kalinka-media-mount@*.service`, `kalinka-server-id.service` |
 | `local_renderer` | `local-renderer.log` | `kalinka-renderer.service`, `kalinka-renderer-upgrade.service` |
 | `supervisor` | `supervisor.log` | `kalinka-supervisor.service`, `kalinka-soundcard.service`, `kalinka-soundcard-apply.service`, `kalinka-wifi@*.service`, `kalinka-reinstall.service`, `kalinka-plugin-removal.service` |
 
-The upgrade and restart units belong to the server source because a failed upgrade is the likeliest reason to ask for logs, and their output never reaches `kalinka.service`'s journal. Each line carries its unit's name, so the interleaved file reads in order: the upgrade, the restart, the server starting again. Asking the journal by unit also brings systemd's own messages about each unit — a start, an exit status, a kill — which are often the answer. A unit with no records is normal (the RPM ships no upgrade units); warn only when a whole source has none.
+The upgrade and restart units belong to the server source because a failed upgrade is the likeliest reason to ask for logs, and their output never reaches `kalinka.service`'s journal. So do the server's other root helpers, for the same reason: `kalinka-plugins.service` installs and removes plugins, `kalinka-mounts.service` and `kalinka-media-mount@*.service` mount shares and drives, and `kalinka-server-id.service` makes the server's id on a streamer's first boot, so a failed plugin install or a refused mount is told only in their journals. Each line carries its unit's name, so the interleaved file reads in order: the upgrade, the restart, the server starting again. Asking the journal by unit also brings systemd's own messages about each unit — a start, an exit status, a kill — which are often the answer. A unit with no records is normal (the RPM ships no upgrade units); warn only when a whole source has none.
 
 `local_renderer` is available when the renderer package's unit file `/usr/lib/systemd/system/kalinka-renderer.service` exists, the same check the server's postinst makes. The Flatpak renderer runs as a user unit in its user's journal and is out of scope.
 

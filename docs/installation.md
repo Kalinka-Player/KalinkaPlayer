@@ -546,7 +546,9 @@ ExecStart=/usr/bin/kalinka-renderer --server 192.168.1.50:8000
 **Logs.** While the server runs, the app can download its logs as a ZIP. Passwords and keys are removed, but file names and network addresses remain, so look through it before posting it. When the server does not start, save the logs on the streamer:
 
 ```bash
-sudo journalctl -u kalinka -u kalinka-upgrade -u kalinka-restart --since "1 day ago" > kalinka.log
+sudo journalctl -u kalinka -u kalinka-upgrade -u kalinka-restart -u kalinka-plugins \
+  -u kalinka-mounts -u 'kalinka-media-mount@*' -u kalinka-server-id \
+  --since "1 day ago" > kalinka.log
 sudo journalctl _TRANSPORT=kernel --since "1 day ago" > kernel.log
 ```
 
