@@ -54,6 +54,22 @@ def kalinka(tmp_path_factory, report_server_log) -> KalinkaInstance:
         yield instance
     finally:
         instance.stop()
+    _check_nothing_went_wrong(instance)
+
+
+def _check_nothing_went_wrong(instance: KalinkaInstance) -> None:
+    """Nothing the tests do is a fault, so a log a user could send for
+    support says none happened: no error, and no traceback at any level."""
+    records = instance.log_records()
+    assert any(level == "INFO" for level, _ in records), (
+        "the server log does not read as the server's log format"
+    )
+    wrong = [
+        text
+        for level, text in records
+        if level in ("ERROR", "CRITICAL") or "Traceback (most recent call" in text
+    ]
+    assert not wrong, "the server logged:\n" + "\n".join(wrong)
 
 
 @pytest.fixture(scope="session")
