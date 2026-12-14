@@ -225,7 +225,7 @@ bool cardDecides(const std::string &path) {
   return path == kFormatChangeDelay || path == kReopenOnFormatChange;
 }
 
-/// The help's last paragraph for a setting the card decides: where its
+/// The help's last paragraph for a setting the output decides: where its
 /// default comes from.
 std::string cardDefaultNote(const std::string &path, const CardFixups &fixups) {
   const std::string value =
@@ -935,7 +935,7 @@ std::map<std::string, std::string> NativePlayer::defaults() const {
 
 void NativePlayer::persistOverrides() const {
   auto unsaved = defaults();
-  // Saved even where this card's default agrees, as the next card's may not.
+  // Saved even where this output's default agrees, as the next one's may not.
   for (const std::string &path : handSet_) {
     unsaved.erase(path);
   }
@@ -950,8 +950,8 @@ Config NativePlayer::graphConfig() const {
   return config;
 }
 
-NativePlayer::NativePlayer(asio::io_context &ioc, CardLookup cards)
-    : ioc_(ioc), cards_(std::move(cards)) {
+NativePlayer::NativePlayer(asio::io_context &ioc, OutputLookup outputs)
+    : ioc_(ioc), outputs_(std::move(outputs)) {
   dsp_ = std::make_unique<DspSettings>([this] {
     if (player_) {
       updateRoomCorrection();
@@ -1013,14 +1013,16 @@ void NativePlayer::updateRoomCorrection() {
 
 void NativePlayer::chooseCardFixups() {
   const std::string &device = settings_.at("output.device");
-  const std::optional<AlsaCard> card = cards_(device);
-  const CardFixups chosen = cardFixups(card);
+  const std::optional<AlsaOutput> output = outputs_(device);
+  const CardFixups chosen = cardFixups(output);
   if (std::exchange(fixupsDevice_, device) != device || chosen != cardFixups_) {
+    const auto &card = output ? output->card : std::nullopt;
     spdlog::info(
         "Format changes on '{}' ({}): wait {} ms, {}, as for {}", device,
-        card ? std::format("card '{}', driver '{}', bus '{}'", card->id,
-                           card->driver, card->bus)
-             : std::string("no card found"),
+        !output ? std::string("did not open")
+        : card  ? std::format("PCM '{}' on card '{}', driver '{}', bus '{}'",
+                              output->pcm, card->id, card->driver, card->bus)
+                : std::format("PCM '{}', no card", output->pcm),
         chosen.delayMs, chosen.reopen ? "reopen" : "no reopen",
         chosen.chosenFor);
   }
@@ -1713,7 +1715,7 @@ bool NativePlayer::applySetting(const std::string &path,
   }
   const bool wasHandSet = handSet_.contains(path);
   if (cardDecides(path)) {
-    // The card's own default, written back, hands the setting to the card.
+    // The output's own default, written back, hands the setting to the output.
     if (value == cardSettings(cardFixups_).at(path)) {
       handSet_.erase(path);
     } else {

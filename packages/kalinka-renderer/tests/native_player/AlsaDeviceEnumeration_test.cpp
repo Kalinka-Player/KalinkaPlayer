@@ -197,27 +197,23 @@ TEST_F(AlsaCardPcms, ExistingPiRawSelectionsMigrateUsingTheDriverAndStableCardId
             "hw:CARD=vc4hdmi0,DEV=0");
 }
 
-TEST(AlsaControlDevice, APcmOnACardReachesThatCardsControl) {
-  EXPECT_EQ(controlDeviceOf("hw:CARD=D50s,DEV=0"), "hw:CARD=D50s");
-  EXPECT_EQ(controlDeviceOf("plughw:CARD=sndrpihifiberry,DEV=0"),
-            "hw:CARD=sndrpihifiberry");
-  EXPECT_EQ(controlDeviceOf("hdmi:CARD=vc4hdmi0,DEV=0,AES3=0x01"),
-            "hw:CARD=vc4hdmi0");
-  EXPECT_EQ(controlDeviceOf("default:CARD=vc4hdmi1"), "hw:CARD=vc4hdmi1");
-  EXPECT_EQ(controlDeviceOf("hw:1,0"), "hw:1");
-  EXPECT_EQ(controlDeviceOf("plughw:2"), "hw:2");
+// An asound.conf alias with no control of its own, as the default often is.
+TEST(AlsaOutputBehind, AnAliasAnswersForThePcmItLeadsTo) {
+  const ScopedAlsaConfig alsa{"pcm.sink { type null }\n"
+                              "pcm.!default { type plug slave.pcm \"sink\" }\n"
+                              "pcm.dac { type plug slave.pcm \"default\" }\n"};
+  for (const char *name : {"default", "dac"}) {
+    const std::optional<AlsaOutput> output = outputBehind(name);
+    ASSERT_TRUE(output) << name;
+    EXPECT_EQ(output->pcm, "sink") << name;
+    EXPECT_FALSE(output->card) << name;
+  }
 }
 
-TEST(AlsaControlDevice, ANameWithoutACardReachesTheControlOfTheSameName) {
-  EXPECT_EQ(controlDeviceOf("default"), "default");
-  EXPECT_EQ(controlDeviceOf("pipewire"), "pipewire");
-  EXPECT_EQ(controlDeviceOf(""), "default");
-}
-
-TEST(AlsaControlDevice, APcmWithNoControlHasNoCardToTell) {
-  const ScopedAlsaConfig alsa{"pcm.hat { type null }\n"};
-  EXPECT_FALSE(cardBehind("hat"));
-  EXPECT_FALSE(cardBehind("hw:CARD=Gone,DEV=0"));
+TEST(AlsaOutputBehind, APcmThatDoesNotOpenTellsNothing) {
+  const ScopedAlsaConfig alsa{"pcm.sink { type null }\n"};
+  EXPECT_FALSE(outputBehind("missing"));
+  EXPECT_FALSE(outputBehind("hw:CARD=Gone,DEV=0"));
 }
 
 // As sysfs files a USB DAC: the card's device, and the bus that device is on.

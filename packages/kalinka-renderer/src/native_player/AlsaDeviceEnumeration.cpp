@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
-#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -416,37 +415,25 @@ std::string soundCardBus(const std::filesystem::path &sysfsCard) {
   return error ? std::string() : subsystem.filename().string();
 }
 
-std::string controlDeviceOf(const std::string &pcm) {
-  const size_t card = pcm.find("CARD=");
-  if (card != std::string::npos) {
-    const std::string rest = pcm.substr(card + 5);
-    return "hw:CARD=" + rest.substr(0, rest.find(','));
+std::optional<AlsaOutput> outputBehind(const std::string &pcm) {
+  snd_pcm_t *raw = nullptr;
+  if (snd_pcm_open(&raw, pcm.c_str(), SND_PCM_STREAM_PLAYBACK,
+                   SND_PCM_NONBLOCK) < 0) {
+    return std::nullopt;
   }
-  for (const char *prefix : {"plughw:", "hw:"}) {
-    if (pcm.starts_with(prefix)) {
-      const std::string rest = pcm.substr(std::strlen(prefix));
-      return "hw:" + rest.substr(0, rest.find(','));
-    }
+  const std::unique_ptr<snd_pcm_t, decltype(&snd_pcm_close)> opened(
+      raw, snd_pcm_close);
+  snd_pcm_info_t *info = nullptr;
+  snd_pcm_info_alloca(&info);
+  if (snd_pcm_info(opened.get(), info) < 0) return std::nullopt;
+  AlsaOutput output{std::nullopt, snd_pcm_info_get_name(info)};
+  const int index = snd_pcm_info_get_card(info);
+  if (index < 0) return output;
+  if (const Ctl ctl = openControl("hw:" + std::to_string(index))) {
+    output.card = controlCard(ctl.get());
+    if (output.card) output.card->bus = cardBus(index);
   }
-  return pcm.empty() ? "default" : pcm;
-}
-
-std::optional<AlsaCard> cardBehind(const std::string &pcm) {
-  const Ctl ctl = openControl(controlDeviceOf(pcm));
-  if (!ctl) return std::nullopt;
-  std::optional<AlsaCard> card = controlCard(ctl.get());
-  if (!card || card->index < 0) return card;
-  // A plugin's control may report any card number; only a card that answers
-  // to it by the same id is the one behind it.
-  const Ctl indexed = openControl("hw:" + std::to_string(card->index));
-  const std::optional<AlsaCard> answering =
-      indexed ? controlCard(indexed.get()) : std::nullopt;
-  if (answering && answering->id == card->id) {
-    card->bus = cardBus(card->index);
-  } else {
-    card->index = -1;
-  }
-  return card;
+  return output;
 }
 
 std::vector<AlsaPcmDevice> listAlsaPcmDevices() {

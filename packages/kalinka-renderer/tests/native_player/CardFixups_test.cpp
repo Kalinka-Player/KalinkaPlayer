@@ -4,33 +4,46 @@
 
 namespace {
 
-AlsaCard card(std::string id, std::string driver, std::string bus) {
-  return {std::move(id), "", {}, std::move(driver), 0, std::move(bus)};
+AlsaOutput output(std::string pcm, std::string id, std::string driver,
+                  std::string bus) {
+  return {AlsaCard{std::move(id), "", {}, std::move(driver), 0, std::move(bus)},
+          std::move(pcm)};
 }
 
-// As /proc/asound/cards and sysfs name them on a Pi and a desktop.
-const AlsaCard kHifiberryDacPlus = card("sndrpihifiberry", "RPi-simple", "platform");
-const AlsaCard kHifiberryDigi = card("sndrpihifiberry", "RPi-WM8804", "platform");
-const AlsaCard kDacPro = card("DACPro", "RPi-simple", "platform");
-const AlsaCard kJustBoom = card("sndrpijustboomd", "JustBoomDac", "platform");
-const AlsaCard kTopping = card("D50s", "USB-Audio", "usb");
-const AlsaCard kOnboard = card("PCH", "HDA-Intel", "pci");
-const AlsaCard kPipeWire = card("pipewire", "PipeWire", "");
+// As /proc/asound and sysfs name them on a Pi and a desktop.
+const AlsaOutput kHifiberryDacPlus =
+    output("HiFiBerry DAC+ HiFi pcm512x-hifi-0", "sndrpihifiberry",
+           "RPi-simple", "platform");
+const AlsaOutput kHifiberryDigi =
+    output("HiFiBerry Digi+ Pro HiFi wm8804-spdif-0", "sndrpihifiberry",
+           "RPi-WM8804", "platform");
+const AlsaOutput kDacPro =
+    output("RPi DAC Pro HiFi pcm512x-hifi-0", "DACPro", "RPi-simple", "platform");
+const AlsaOutput kJustBoom =
+    output("JustBoom DAC HiFi pcm512x-hifi-0", "sndrpijustboomd", "JustBoomDac",
+           "platform");
+const AlsaOutput kTopping = output("USB Audio", "D50s", "USB-Audio", "usb");
+const AlsaOutput kOnboard = output("ALC3246 Analog", "PCH", "HDA-Intel", "pci");
+const AlsaOutput kOnboardHdmi = output("HDMI 0", "PCH", "HDA-Intel", "pci");
+const AlsaOutput kGraphicsHdmi = output("HDMI 2", "NVidia", "HDA-Intel", "pci");
+const AlsaOutput kPiHdmi =
+    output("MAI PCM i2s-hifi-0", "vc4hdmi0", "vc4-hdmi", "platform");
+const AlsaOutput kPipeWire{std::nullopt, "ALSA <-> PipeWire PCM I/O Plugin"};
 
 TEST(CardFixups, AHiFiBerryWaitsForItsClockWhicheverDriverItHas) {
-  for (const AlsaCard &hat : {kHifiberryDacPlus, kHifiberryDigi}) {
+  for (const AlsaOutput &hat : {kHifiberryDacPlus, kHifiberryDigi}) {
     const CardFixups fixups = cardFixups(hat);
-    EXPECT_EQ(fixups.delayMs, 500u) << hat.driver;
-    EXPECT_FALSE(fixups.reopen) << hat.driver;
-    EXPECT_EQ(fixups.chosenFor, "HiFiBerry boards") << hat.driver;
+    EXPECT_EQ(fixups.delayMs, 500u) << hat.card->driver;
+    EXPECT_FALSE(fixups.reopen) << hat.card->driver;
+    EXPECT_EQ(fixups.chosenFor, "HiFiBerry boards") << hat.card->driver;
   }
 }
 
 TEST(CardFixups, OtherPiAudioBoardsWaitToo) {
-  for (const AlsaCard &hat : {kDacPro, kJustBoom}) {
+  for (const AlsaOutput &hat : {kDacPro, kJustBoom}) {
     const CardFixups fixups = cardFixups(hat);
-    EXPECT_EQ(fixups.delayMs, 500u) << hat.id;
-    EXPECT_EQ(fixups.chosenFor, "audio boards on a Raspberry Pi") << hat.id;
+    EXPECT_EQ(fixups.delayMs, 500u) << hat.card->id;
+    EXPECT_EQ(fixups.chosenFor, "audio boards on a Raspberry Pi") << hat.card->id;
   }
 }
 
@@ -40,10 +53,24 @@ TEST(CardFixups, UsbAudioAndHdAudioStartAtOnce) {
             (CardFixups{0, false, "built-in sound cards"}));
 }
 
+// A TV or receiver locks to each new format before it plays.
+TEST(CardFixups, AnHdmiOutputKeepsTheWaitOnACardThatHasNone) {
+  const CardFixups hdmi{500, false, "HDMI outputs"};
+  EXPECT_EQ(cardFixups(kOnboardHdmi), hdmi);
+  EXPECT_EQ(cardFixups(kGraphicsHdmi), hdmi);
+  EXPECT_EQ(cardFixups(kPiHdmi), hdmi);
+  EXPECT_EQ(cardFixups(output("HDMI1 (*)", "sofhdadsp", "sof-hda-dsp", "")),
+            hdmi);
+  EXPECT_EQ(cardFixups(output("HDMI 0", "Radeon", "Radeon", "pci")), hdmi);
+}
+
 // No sysfs, as in some containers: the driver still says what the card is.
 TEST(CardFixups, TheTableNeedsNoBus) {
-  EXPECT_EQ(cardFixups(card("D50s", "USB-Audio", "")).delayMs, 0u);
-  EXPECT_EQ(cardFixups(card("PCH", "HDA-Intel", "")).delayMs, 0u);
+  EXPECT_EQ(cardFixups(output("USB Audio", "D50s", "USB-Audio", "")).delayMs,
+            0u);
+  EXPECT_EQ(cardFixups(output("ALC3246 Analog", "PCH", "HDA-Intel", ""))
+                .delayMs,
+            0u);
 }
 
 TEST(CardFixups, PipeWireIsReopenedForANewFormatAndKeepsTheWait) {
@@ -51,24 +78,32 @@ TEST(CardFixups, PipeWireIsReopenedForANewFormatAndKeepsTheWait) {
 }
 
 TEST(CardFixups, ACardTheTableLacksIsJudgedByItsBus) {
-  EXPECT_EQ(cardFixups(card("Fire", "6fire", "usb")),
+  EXPECT_EQ(cardFixups(output("USB Audio", "Fire", "6fire", "usb")),
             (CardFixups{0, false, "USB audio devices"}));
-  EXPECT_EQ(cardFixups(card("DG", "Xonar", "pci")),
+  EXPECT_EQ(cardFixups(output("Multichannel", "DG", "Xonar", "pci")),
             (CardFixups{0, false, "PCI sound cards"}));
 }
 
 TEST(CardFixups, AnythingElseKeepsTheWait) {
   const CardFixups unknown{500, false, "outputs Kalinka does not recognise"};
-  EXPECT_EQ(cardFixups(card("BossDAC", "AlloBoss", "platform")), unknown);
-  EXPECT_EQ(cardFixups(card("Headphones", "bcm2835_headpho", "platform")),
+  EXPECT_EQ(cardFixups(output("Boss DAC HiFi", "BossDAC", "AlloBoss",
+                              "platform")),
             unknown);
-  EXPECT_EQ(cardFixups(card("pulse", "PulseAudio", "")), unknown);
+  EXPECT_EQ(cardFixups(output("bcm2835 Headphones", "Headphones",
+                              "bcm2835_headpho", "platform")),
+            unknown);
+  EXPECT_EQ(cardFixups(AlsaOutput{std::nullopt,
+                                  "ALSA <-> PulseAudio PCM I/O Plugin"}),
+            unknown);
+  EXPECT_EQ(cardFixups(AlsaOutput{std::nullopt, "null"}), unknown);
   EXPECT_EQ(cardFixups(std::nullopt), unknown);
 }
 
 // A board's own entry outranks a bus that would zero the wait.
 TEST(CardFixups, TheTableComesBeforeTheBus) {
-  EXPECT_EQ(cardFixups(card("sndrpihifiberry", "RPi-simple", "pci")).delayMs,
+  EXPECT_EQ(cardFixups(output("HiFiBerry DAC+ HiFi pcm512x-hifi-0",
+                              "sndrpihifiberry", "RPi-simple", "pci"))
+                .delayMs,
             500u);
 }
 

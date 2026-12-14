@@ -744,7 +744,7 @@ TEST_F(NativePlayerSettingsTest, TheCardIsGivenTimeToSyncAfterAFormatChange) {
   EXPECT_EQ(delay->default_value(), "500");
 }
 
-// Outputs whose cards a stand-in lookup tells, each a null sink to ALSA.
+// Outputs a stand-in lookup tells, each a null sink to ALSA.
 class CardDefaultsTest : public NativePlayerStreamTest {
 protected:
   static constexpr const char *kDelay = "output.format_change_delay_ms";
@@ -760,14 +760,24 @@ protected:
   void restart() {
     player_.reset();
     player_ = std::make_shared<NativePlayer>(
-        ioc_, [](const std::string &pcm) -> std::optional<AlsaCard> {
+        ioc_, [](const std::string &pcm) -> std::optional<AlsaOutput> {
+          const AlsaCard pch{"PCH", "HDA Intel PCH", {}, "HDA-Intel", 0, "pci"};
           if (pcm == "hat")
-            return AlsaCard{"sndrpihifiberry", "snd_rpi_hifiberry_dacplus",
-                            {}, "RPi-simple", 2, "platform"};
+            return AlsaOutput{AlsaCard{"sndrpihifiberry",
+                                       "snd_rpi_hifiberry_dacplus",
+                                       {}, "RPi-simple", 2, "platform"},
+                              "HiFiBerry DAC+ HiFi pcm512x-hifi-0"};
           if (pcm == "dac")
-            return AlsaCard{"D50s", "Topping D50s", {}, "USB-Audio", 3, "usb"};
+            return AlsaOutput{
+                AlsaCard{"D50s", "Topping D50s", {}, "USB-Audio", 3, "usb"},
+                "USB Audio"};
           if (pcm == "xonar")
-            return AlsaCard{"DG", "Xonar DG", {}, "Xonar", 1, "pci"};
+            return AlsaOutput{AlsaCard{"DG", "Xonar DG", {}, "Xonar", 1, "pci"},
+                              "Multichannel"};
+          if (pcm == "speakers")
+            return AlsaOutput{pch, "ALC3246 Analog"};
+          if (pcm == "tv")
+            return AlsaOutput{pch, "HDMI 0"};
           return std::nullopt;
         });
   }
@@ -813,7 +823,8 @@ protected:
   }
 
   ScopedAlsaConfig alsa_{"pcm.null { type null }\npcm.hat { type null }\n"
-                         "pcm.dac { type null }\npcm.xonar { type null }\n"};
+                         "pcm.dac { type null }\npcm.xonar { type null }\n"
+                         "pcm.speakers { type null }\npcm.tv { type null }\n"};
   renderer_pb::ConfigSection page_;
 };
 
@@ -838,6 +849,19 @@ TEST_F(CardDefaultsTest, AHiFiBerryKeepsItsWait) {
   EXPECT_EQ(knob(kDelay).default_value(), "500");
   EXPECT_THAT(knob(kDelay).help_details(),
               ::testing::EndsWith("default is 500 ms, as for HiFiBerry boards."));
+}
+
+TEST_F(CardDefaultsTest, AnHdmiPortKeepsTheWaitItsCardsSpeakersDoNotNeed) {
+  select("speakers");
+  EXPECT_EQ(knob(kDelay).value(), "0");
+  EXPECT_THAT(knob(kDelay).help_details(),
+              ::testing::EndsWith("as for built-in sound cards."));
+
+  select("tv");
+  EXPECT_EQ(knob(kDelay).value(), "500");
+  EXPECT_EQ(knob(kDelay).default_value(), "500");
+  EXPECT_THAT(knob(kDelay).help_details(),
+              ::testing::EndsWith("default is 500 ms, as for HDMI outputs."));
 }
 
 TEST_F(CardDefaultsTest, ACardTheTableLacksIsJudgedByItsBus) {
