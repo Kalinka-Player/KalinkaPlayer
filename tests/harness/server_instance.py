@@ -301,6 +301,15 @@ class KalinkaInstance:
             records.append((level, "\n".join(lines)))
         return records
 
+    def faults(self, offset: int = 0) -> list[str]:
+        """The records past ``offset`` bytes that tell of a fault: an error,
+        or a traceback at any level."""
+        return [
+            text
+            for level, text in self.log_records(offset)
+            if level in ("ERROR", "CRITICAL") or "Traceback (most recent call" in text
+        ]
+
     def log_tail(self, lines: int = 80) -> str:
         try:
             text = self.log_path.read_text(errors="replace")
