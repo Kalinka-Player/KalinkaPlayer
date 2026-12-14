@@ -113,6 +113,25 @@ TEST(SignalTest, an_answer_given_before_the_worker_ends_is_kept) {
   EXPECT_EQ(signal.getResponse(std::stop_token()), static_cast<size_t>(-1));
 }
 
+TEST(SignalTest, an_answer_given_is_kept_for_a_caller_told_to_stop) {
+  Signal<size_t> signal;
+  signal.sendValue(42);
+  signal.respond(42);
+  std::stop_source stopped;
+  stopped.request_stop();
+
+  EXPECT_EQ(signal.getResponse(stopped.get_token()), 42u);
+}
+
+TEST(SignalTest, a_caller_told_to_stop_before_an_answer_gets_none) {
+  Signal<size_t> signal;
+  signal.sendValue(42);
+  std::stop_source stopped;
+  stopped.request_stop();
+
+  EXPECT_EQ(signal.getResponse(stopped.get_token()), 0u);
+}
+
 TEST(SignalTest, waiting_for_a_request_ends_when_closed) {
   Signal<bool> signal;
   auto waited = std::async(std::launch::async,
