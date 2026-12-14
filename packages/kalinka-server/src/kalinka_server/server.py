@@ -71,6 +71,7 @@ from .storage.routes import register_storage_routes
 from .config_secrets import secret_values
 from .content_route import register_content_route
 from .live_audio import register_live_audio_route
+from .repackaged_sources import register_repackaged_route
 from .demo_mode import (
     DEMO_QUEUE,
     DemoReadOnlyGate,
@@ -293,6 +294,8 @@ async def lifespan(app: FastAPI):
         await shutdown()
         if app.state.player_context.live_audio is not None:
             app.state.player_context.live_audio.close()
+        if app.state.player_context.repackaged is not None:
+            await app.state.player_context.repackaged.close()
 
         app.state.player_context.playqueue_eventbus.close()
         await save_state(app.state.player_context.playqueue_eventbus)
@@ -1607,6 +1610,7 @@ async def create_app(
 
     register_content_route(app, set_up_input_module)
     register_live_audio_route(app, player_context.live_audio)
+    register_repackaged_route(app, player_context.repackaged)
 
     def _configured_secrets() -> List[str]:
         configs = [app.state.config] + [

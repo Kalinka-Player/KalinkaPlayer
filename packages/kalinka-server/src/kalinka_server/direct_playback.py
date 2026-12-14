@@ -63,6 +63,7 @@ from .renderer_sessions import (
     SessionOpenFailed,
     SessionPool,
 )
+from .repackaged_sources import RepackagedSources
 from .stream_state import (
     AudioGraphNodeState,
     StateMonitor,
@@ -151,8 +152,10 @@ class HolderSession:
         device_router: OutputDeviceRouter,
         device_events: DeviceEvents,
         live_audio: LiveAudioRegistry | None = None,
+        repackaged: RepackagedSources | None = None,
     ):
         self._plugin_id = plugin_id
+        self._repackaged = repackaged
         self._control = PlaybackControl.exclusive(plugin_id, title, seekable=seekable)
         self._arbiter = arbiter
         self._router = device_router
@@ -520,6 +523,7 @@ class HolderSession:
             self._monitor,
             before_claim=self._before_claim,
             live_audio=self._live_audio,
+            repackaged=self._repackaged,
         )
         player.on_interrupted(self._replay)
         player.on_session_lost(self._on_session_lost)
@@ -711,9 +715,11 @@ class DirectPlaybackService:
         device_router: Callable[[], Optional[OutputDeviceRouter]],
         device_events: DeviceEvents,
         live_audio: LiveAudioRegistry | None = None,
+        repackaged: RepackagedSources | None = None,
     ):
         self._plugin_id = plugin_id
         self._live_audio = live_audio
+        self._repackaged = repackaged
         self._config = config
         self._registry = registry
         self._capabilities = capabilities
@@ -744,6 +750,7 @@ class DirectPlaybackService:
             device_router=router,
             device_events=self._device_events,
             live_audio=self._live_audio,
+            repackaged=self._repackaged,
         )
         await self._arbiter.acquire(session)
         # Resolved after the queue let go: its claim no longer pins the choice.

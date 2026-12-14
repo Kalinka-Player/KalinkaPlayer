@@ -18,6 +18,7 @@ from __future__ import annotations
 from typing import Optional
 
 from kalinka_plugin_sdk.direct_playback import OutputCapabilities
+from kalinka_server.media_formats import PlayableFormats
 from kalinka_server.renderer_capabilities import DspCapabilities, RendererCapabilities
 from kalinka_server.renderer_proto import renderer_pb2 as pb
 from kalinka_server.renderer_registry import RendererRegistry
@@ -111,6 +112,8 @@ class SimRenderer:
         )
         # What Hello says its DSP can do; None plays a renderer too old to say.
         self.dsp: Optional[DspCapabilities] = None
+        # What Hello says it decodes; empty plays a renderer too old to list it.
+        self.formats = PlayableFormats()
         # Whether Hello says it sends Levels, and whether it is asked to now.
         self.levels = False
         self.spectrum = False
@@ -147,6 +150,7 @@ class SimRenderer:
             dsp=self.dsp,
             levels=self.levels,
             spectrum=self.spectrum,
+            formats=self.formats,
         )
 
     # ------------------------------------------------------------------

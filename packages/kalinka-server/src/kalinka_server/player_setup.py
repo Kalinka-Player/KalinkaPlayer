@@ -56,6 +56,7 @@ from .renderer_output_device import RendererOutputPlugin
 from .renderer_prefs import RendererPreferences
 from .renderer_registry import RendererRegistry
 from .renderer_sessions import SessionPool
+from .repackaged_sources import RepackagedSources
 from .scoped_listener import ScopedListener
 from .sdk_compat import plugin_sdk_mismatch
 from .text_embedder import SharedTextEmbedder
@@ -89,6 +90,8 @@ class PlayerContext:
     direct_playback_for: "Callable[[str], DirectPlaybackService] | None" = None
     external_playback_for: "Callable[[str], ExternalPlaybackService] | None" = None
     live_audio: "LiveAudioRegistry | None" = None
+    # Sources served in a container the renderer plays, in place of their own.
+    repackaged: "RepackagedSources | None" = None
     server_name: "Callable[[], str] | None" = None
     receiver_changed: "Callable[[str], None] | None" = None
 
@@ -1144,6 +1147,7 @@ async def setup(
 
     # Create core components
     arbiter = PlaybackArbiter(playqueue_eventbus)
+    repackaged = RepackagedSources(modules.set_up_input_module)
     player_context = PlayerContext(
         playqueue_eventbus=playqueue_eventbus,
         playqueue=PlayQueueImpl(
@@ -1153,6 +1157,7 @@ async def setup(
             renderer_sessions,
             sources=ModuleTrackSources(modules.set_up_input_module),
             arbiter=arbiter,
+            repackaged=repackaged,
         ),
         ext_device_eventbus=device_eventbus,
         embedder=SharedTextEmbedder(
@@ -1178,6 +1183,7 @@ async def setup(
         plugin_id, arbiter, renderer_registry, player_context.device_router
     )
     player_context.live_audio = LiveAudioRegistry()
+    player_context.repackaged = repackaged
     player_context.direct_playback_for = lambda plugin_id: DirectPlaybackService(
         plugin_id,
         config=config,
@@ -1188,6 +1194,7 @@ async def setup(
         device_router=lambda: player_context.device_router,
         device_events=device_eventbus,
         live_audio=player_context.live_audio,
+        repackaged=repackaged,
     )
 
     # Scan and setup plugins

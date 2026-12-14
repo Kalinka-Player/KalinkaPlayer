@@ -11,6 +11,8 @@ from typing import Optional
 
 from kalinka_plugin_sdk.direct_playback import OutputCapabilities
 
+from .media_formats import PlayableFormats
+
 
 @dataclass(frozen=True)
 class DspCapabilities:
@@ -35,3 +37,4 @@ class RendererCapabilities:
     levels: bool = False
     #: The levels carry the spectrum when the session asks for that too.
     spectrum: bool = False
+    formats: PlayableFormats = PlayableFormats()
