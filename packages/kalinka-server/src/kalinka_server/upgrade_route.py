@@ -27,6 +27,7 @@ def register_upgrade_routes(
     renderer_upgrades: RendererUpgradeService,
     *,
     demo_mode: Callable[[], bool] = lambda: False,
+    update_check_enabled: Callable[[], bool] = lambda: True,
 ) -> None:
     """Mount the update report and the upgrade triggers on ``app``."""
     lock = asyncio.Lock()
@@ -79,6 +80,9 @@ def register_upgrade_routes(
         this machine up to date, and the ``renderer_*``, ``supervisor_*``
         and ``web_*`` fields say where each stands. ``latest_version``
         stays the bundle's, and is what PUT /server/upgrade expects back.
+
+        ``update_check_enabled`` is the ``server.update_check`` setting:
+        while it is off no release is known, so nothing is offered.
         """
         checker = update_check.checker
         checker.refresh_installed()
@@ -96,6 +100,7 @@ def register_upgrade_routes(
             "web_latest_version": checker.latest_web,
             "web_update_available": checker.web_update_available(),
             "upgrade_supported": not demo_mode() and update_check.upgrade_supported(),
+            "update_check_enabled": update_check_enabled(),
         }
 
     @app.put("/server/upgrade")

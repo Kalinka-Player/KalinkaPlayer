@@ -456,6 +456,8 @@ A streamer takes its network address from your router. On a network that gives o
 
 Kalinka checks for a new release every hour, and the app offers to install it. You can also let it update by itself: turn on automatic updates in the app, and it installs them between 3 and 6 in the morning, by the streamer's clock, while nothing is playing. Everything on the streamer updates together: the server, its plugins, the browser player, the supervisor and the renderer. Renderers on other machines go first, while they are connected to the server.
 
+Turn off **Check for updates** in the app and the streamer stops asking GitHub for new releases. The app then offers no updates, for the streamer or its renderers, and automatic updates stop too.
+
 A renderer that falls behind shows an upgrade button in the app. To have one update itself every night, even when the server is off, run this on its machine:
 
 ```bash

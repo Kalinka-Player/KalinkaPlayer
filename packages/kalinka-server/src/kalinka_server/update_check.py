@@ -5,7 +5,8 @@ A background task (started from the app lifecycle) reads the public
 not subject to the GitHub API rate limit. ``GET /server/update`` serves the
 cached result only and never does network I/O. With ``server.auto_upgrade``
 on, the task also fires the upgrade itself during quiet hours while playback
-is stopped.
+is stopped. With ``server.update_check`` off it reads no feed at all and
+offers nothing.
 
 Four release trains are watched, because one installer run covers all four:
 the ``kalinka-v*`` app bundle, the ``kalinka-renderer-v*`` renderer package
@@ -54,6 +55,9 @@ _WEB_TAG_PREFIX = "v"
 _WEB_PACKAGE = "kalinka-web"
 _TICK_INTERVAL = 3600  # check hourly; also guarantees ticks inside quiet hours
 _QUIET_HOURS = range(3, 6)  # local time — auto-upgrade fires in [3:00, 6:00)
+
+#: The setting, as a configuration save names it.
+SETTING = "base_config.server.update_check"
 
 # Root-side upgrade machinery shipped by the deb. Deliberately not
 # KALINKA_PREFIX-resolved: a dev fakeroot has no systemd watching its run
@@ -307,6 +311,7 @@ class UpdateChecker:
         self._web = _PackageTrain(_WEB_TAG_PREFIX, lambda: installed_web_version())
         self._dpkg_stamp: int | None = None
         self._last_auto_attempt: date | None = None
+        self._woken = asyncio.Event()
 
     @property
     def _packages(self) -> tuple[_PackageTrain, ...]:
@@ -407,20 +412,47 @@ class UpdateChecker:
         for package in self._packages:
             package.settle()
 
+    def _forget_releases(self) -> None:
+        """Know of no release, so that nothing is offered, while still
+        reporting what is installed here."""
+        self._latest = None
+        for package in self._packages:
+            package.latest = None
+        self._read_installed()
+        self._settle_packages()
+
+    def wake(self) -> None:
+        """Run the next tick now rather than at the hour: the switch moved."""
+        self._woken.set()
+
     async def run(
         self,
+        enabled: Callable[[], bool] = lambda: True,
         auto_upgrade_enabled: Callable[[], bool] = lambda: False,
         playback_stopped: Callable[[], Awaitable[bool]] | None = None,
         renderers_ready: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         """Hourly tick: refresh the release info and, when the (live-read)
         config toggle is on, fire the auto-upgrade in the quiet-hours
-        window."""
+        window.
+
+        While ``enabled`` (also live-read) is off, a tick asks GitHub nothing
+        and forgets every release it knew, so no update is offered and none
+        can be installed. :meth:`wake` brings the next tick forward.
+        """
         while True:
-            await self.check_now()
-            if auto_upgrade_enabled():
+            self._woken.clear()
+            if enabled():
+                await self.check_now()
+            # Asked again: the switch may have gone off while the feed was read.
+            if not enabled():
+                await asyncio.to_thread(self._forget_releases)
+            elif auto_upgrade_enabled():
                 await self.maybe_auto_upgrade(playback_stopped, renderers_ready)
-            await asyncio.sleep(_TICK_INTERVAL)
+            try:
+                await asyncio.wait_for(self._woken.wait(), _TICK_INTERVAL)
+            except asyncio.TimeoutError:
+                pass
 
     async def maybe_auto_upgrade(
         self,

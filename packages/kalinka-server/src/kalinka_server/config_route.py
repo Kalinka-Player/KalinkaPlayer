@@ -39,6 +39,7 @@ from .keep_playing import SETTING as KEEP_PLAYING
 from .module_timeout import PLUGIN_CALL_TIMEOUT_S
 from .player_setup import ModuleHealthState, PreparedModuleCollection
 from .tasks import detach
+from .update_check import SETTING as UPDATE_CHECK
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -403,6 +404,9 @@ def register_config_routes(
         announce_keep_playing = getattr(app.state, "announce_keep_playing", None)
         if announce_keep_playing is not None and KEEP_PLAYING in applied:
             announce_keep_playing()
+        wake_update_check = getattr(app.state, "wake_update_check", None)
+        if wake_update_check is not None and UPDATE_CHECK in applied:
+            wake_update_check()
         receivers = getattr(app.state, "receivers", None)
         if receivers is not None:
             receivers.changed()

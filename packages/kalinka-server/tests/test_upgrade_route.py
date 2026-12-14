@@ -485,6 +485,14 @@ async def test_the_demo_does_not_offer_or_start_an_upgrade(core, fired):
     assert fired == []
 
 
+async def test_the_report_says_whether_the_release_check_is_on(core, checker):
+    assert (await _report(core.app))["update_check_enabled"] is True
+
+    app = FastAPI()
+    register_upgrade_routes(app, core.service, update_check_enabled=lambda: False)
+    assert (await _report(app))["update_check_enabled"] is False
+
+
 async def test_a_speaker_test_session_is_also_closed(core, queue, fired):
     attic = _renderer(core, "attic-id", "Attic")
     session = await core.pool.open("attic-id")
