@@ -97,6 +97,10 @@ class SambaShare:
         first = int(
             _podman("inspect", "--format", "{{.State.Pid}}", self._name).split()[0]
         )
+        # A stopped container's pid is 0, which kill() takes to mean this
+        # test's own process group.
+        if first <= 0:
+            raise RuntimeError(f"{self._name} is not running:\n{self.logs()}")
         children: dict[int, list[int]] = {}
         for stat in Path("/proc").glob("[0-9]*/stat"):
             try:
