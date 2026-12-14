@@ -369,7 +369,7 @@ help:
 	@echo "  install-test      Run install-release.sh on throwaway Debian 12, Debian 13 and Ubuntu 22.04 systems in podman or docker"
 	@echo "  bench-sdd         Retrieval-quality benchmark on the Song Describer Dataset (benchmarks/sdd)"
 	@echo ""
-	@echo "  renderer-build    Build the renderer (C++), and its tests when GoogleTest is installed"
+	@echo "  renderer-build    Build the renderer (C++), and its tests when GoogleTest and GoogleMock are installed"
 	@echo "  renderer-bin      Build only the renderer binary, without its tests"
 	@echo "  renderer-clean    Remove the renderer's build directories"
 	@echo "  renderer-deb      Build the renderer deb package for this distro and architecture"

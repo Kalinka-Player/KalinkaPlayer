@@ -155,7 +155,7 @@ to the configure command and point it at the unpacked archive.
 From the repo root:
 
 ```sh
-make renderer-build   # the binary, and its tests if GoogleTest is installed
+make renderer-build   # the binary, and its tests if GoogleTest and GoogleMock are installed
 make renderer-bin     # the binary alone
 # or directly:
 cmake -S packages/kalinka-renderer -B packages/kalinka-renderer/build

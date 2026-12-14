@@ -400,9 +400,10 @@ if(KALINKA_BUILD_BENCHMARKS)
   target_sources(kalinka-dsp-bench PRIVATE bench/SimdHighway.cpp)
 endif()
 
-# --- unit tests (optional: built only when GoogleTest is installed) ----------
+# --- unit tests (optional: need GoogleTest with GoogleMock) ------------------
+# Debian ships GoogleMock's targets in a package of its own (libgmock-dev).
 find_package(GTest CONFIG)
-if(GTest_FOUND)
+if(GTest_FOUND AND TARGET GTest::gmock)
   enable_testing()
   add_executable(kalinka-renderer-tests
     src/config/RendererName.cpp
