@@ -13,7 +13,9 @@ from kalinka_plugin_sdk.datamodel import (
     EntityId,
     EntityType,
     Genre,
+    Track,
 )
+from kalinka_plugin_sdk.inputmodule import InputModule, ModuleCapability
 
 from kalinka_server.collections.route import register_collection_routes
 from kalinka_server.collections.store import CollectionStore
@@ -240,6 +242,59 @@ async def test_adding_tracks_says_how_many_landed(client):
         "kalinka:qobuz:track:t1",
         "kalinka:qobuz:track:t2",
     ]
+
+
+async def test_a_collected_track_keeps_its_format_only_where_it_is_its_own(tmp_path):
+    class Stating(FakeModule):
+        """A module whose tracks state a format, and that says, or does not,
+        that the format is each track's own."""
+
+        def __init__(self, *capabilities):
+            super().__init__()
+            self._capabilities = frozenset(capabilities)
+
+        def module_name(self):
+            return "qobuz"
+
+        def capabilities(self):
+            return self._capabilities
+
+        async def get_all(self, entity_ids):
+            items = await super().get_all(entity_ids)
+            for item in items:
+                item.track = item.track.model_copy(
+                    update={"audio_codec": "flac", "bits_per_sample": 24}
+                )
+            return items
+
+    class Fixed(Stating, InputModule):
+        pass
+
+    kept = {}
+    for name, module in (
+        ("own", Fixed(ModuleCapability.FIXED_TRACK_FORMAT)),
+        # A streaming service's format follows its quality setting.
+        ("chosen", Fixed(ModuleCapability.CATALOGS)),
+    ):
+        store = CollectionStore(str(tmp_path / f"{name}.db"))
+        await store.open()
+        app = FastAPI()
+        _mount(app, store, module)
+        with TestClient(app) as http:
+            made = http.post("/collections", json={"name": "Night Drive"}).json()
+            http.post(
+                f"/collections/{made['id']}/entries",
+                json={"items": ["kalinka:qobuz:track:t1"]},
+            )
+        rows, _ = await store.list_entries(made["id"].split(":")[-1])
+        track = Track.model_validate_json(rows[0].track_json)
+        kept[name] = (track.title, track.audio_codec, track.bits_per_sample)
+        await store.close()
+
+    assert kept == {
+        "own": ("Track t1", "flac", 24),
+        "chosen": ("Track t1", None, None),
+    }
 
 
 async def test_a_container_is_expanded_into_its_tracks(client):

@@ -186,15 +186,22 @@ async def test_each_row_names_what_to_draw_where_it_has_no_art(tmp_path, stick):
 
 
 async def test_catalogs_follow_whether_a_drive_is_mounted(tmp_path, stick):
-    assert _drives(tmp_path, [_volume(stick, "3A1F", "SANDISK")]).capabilities() == {
-        ModuleCapability.CATALOGS,
-        # A file's format is its own, so a queued track of a drive keeps it.
-        ModuleCapability.FIXED_TRACK_FORMAT,
-    }
-    internal = _volume(tmp_path, "internal", "Internal storage", VolumeKind.INTERNAL)
-    assert _drives(tmp_path, [internal]).capabilities() == frozenset()
-    gone = _volume(stick, "3A1F", "SANDISK", state=VolumeState.UNMOUNTED)
-    assert _drives(tmp_path, [gone]).capabilities() == frozenset()
+    def catalogs(volume):
+        return ModuleCapability.CATALOGS in _drives(tmp_path, [volume]).capabilities()
+
+    assert catalogs(_volume(stick, "3A1F", "SANDISK"))
+    assert not catalogs(_volume(tmp_path, "internal", "Internal storage", VolumeKind.INTERNAL))
+    assert not catalogs(_volume(stick, "3A1F", "SANDISK", state=VolumeState.UNMOUNTED))
+
+
+async def test_a_files_format_is_its_own_whether_or_not_drives_is_shown(tmp_path, stick):
+    # A collection may hold a drive's track, and it is looked up all the same.
+    hidden = _drives(tmp_path, [_volume(stick, "3A1F", "SANDISK")], enabled=False)
+    track = (await hidden.get(ids.track_id(str(stick / "Loose.flac")))).track
+
+    assert (track.audio_codec, track.sample_rate, track.bits_per_sample) == ("flac", 44100, 16)
+    for drives in (hidden, _drives(tmp_path, []), _drives(tmp_path, [_volume(stick, "3A1F", "SANDISK")])):
+        assert ModuleCapability.FIXED_TRACK_FORMAT in drives.capabilities()
 
 
 async def test_switched_off_drives_list_and_count_nothing(tmp_path, stick):
@@ -202,7 +209,7 @@ async def test_switched_off_drives_list_and_count_nothing(tmp_path, stick):
     drives = _drives(tmp_path, [internal, _volume(stick, "3A1F", "SANDISK")], enabled=False)
 
     assert (await drives.browse(ids.catalog_id(ids.ROOT))).total == 0
-    assert drives.capabilities() == frozenset()
+    assert ModuleCapability.CATALOGS not in drives.capabilities()
     assert drives.count() is None
 
 

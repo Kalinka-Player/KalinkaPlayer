@@ -19,6 +19,7 @@ from kalinka_plugin_sdk.inputmodule import InputModule
 from pydantic import BaseModel, Field
 
 from ..browse_source import BrowseSource
+from ..kept_format import as_kept, format_is_fixed
 from ..queue_add import tracks_for
 from .source import SOURCE_NAME, collection_id
 from .store import CollectionChanged, CollectionStore, NewEntry
@@ -213,7 +214,8 @@ def register_collection_routes(
             tracks = await tracks_for(items, browse_source_for, module_for)
         except ValueError as e:
             raise HTTPException(status_code=404, detail=f"Nothing to add: {e}")
-        return [_entry_of(track) for track in tracks]
+        kept = as_kept(tracks, lambda source: format_is_fixed(module_for(source)))
+        return [_entry_of(track) for track in kept]
 
     @app.post("/collections/{entity_id}/entries")
     async def add_entries(entity_id: str, payload: EntriesWrite) -> EntriesAdded:
