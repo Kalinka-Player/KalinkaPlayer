@@ -58,6 +58,7 @@ private:
 
   std::optional<SignalType> value;
   SignalType ackValue;
+  SignalType finalAck{};
   // Set once the answering thread has gone: nothing is waited for any more.
   bool closed = false;
 
@@ -69,6 +70,7 @@ public:
     {
       std::unique_lock lock(mutex);
       if (closed) {
+        ackValue = finalAck;
         return;
       }
       this->value = value;
@@ -115,6 +117,7 @@ public:
   /**
    * @brief The answering thread has ended: a request pending now, or made
    * later, gets `finalAck` at once, and a waitValue() returns without a value.
+   * An answer already given stays for its caller to read.
    * @note Call it on the answering thread's way out. Without it a request made
    * after the thread ended waits forever, since nothing is left to answer it.
    */
@@ -122,8 +125,11 @@ public:
     {
       std::unique_lock lock(mutex);
       closed = true;
-      value.reset();
-      ackValue = finalAck;
+      this->finalAck = finalAck;
+      if (value) {
+        value.reset();
+        ackValue = finalAck;
+      }
     }
     cv.notify_all();
   }

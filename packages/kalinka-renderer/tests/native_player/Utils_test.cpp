@@ -101,6 +101,18 @@ TEST(SignalTest, a_request_after_the_worker_ended_is_answered_at_once) {
   EXPECT_EQ(signal.getResponse(std::stop_token()), static_cast<size_t>(-1));
 }
 
+TEST(SignalTest, an_answer_given_before_the_worker_ends_is_kept) {
+  Signal<size_t> signal;
+  signal.sendValue(42);
+  signal.respond(42);
+
+  signal.close(static_cast<size_t>(-1));
+
+  EXPECT_EQ(signal.getResponse(std::stop_token()), 42u);
+  signal.sendValue(7);
+  EXPECT_EQ(signal.getResponse(std::stop_token()), static_cast<size_t>(-1));
+}
+
 TEST(SignalTest, waiting_for_a_request_ends_when_closed) {
   Signal<bool> signal;
   auto waited = std::async(std::launch::async,
