@@ -646,6 +646,34 @@ TEST_F(NativePlayerDsdTest, AutomaticDsdFeedsTheSubwooferAsPcm) {
   EXPECT_TRUE(opened);
 }
 
+TEST_F(NativePlayerSettingsTest, EveryContainerWithADecoderIsListed) {
+  renderer_pb::Capabilities capabilities;
+  player_->fillCapabilities(capabilities);
+  std::vector<std::string> listed;
+  for (const renderer_pb::MediaFormat &format : capabilities.formats()) {
+    std::string entry = format.media_type();
+    for (const std::string &codec : format.codecs()) {
+      entry += " " + codec;
+    }
+    listed.push_back(entry);
+  }
+  EXPECT_THAT(listed, ::testing::ElementsAre(
+                          "audio/flac", "audio/mpeg", "audio/wav",
+                          "audio/ogg vorbis", "audio/mp4 aac flac alac",
+                          "audio/aac", "audio/x-musepack",
+                          "application/dash+xml aac flac", "audio/dsd"));
+}
+
+TEST_F(NativePlayerSettingsTest, DsdIsListedOnlyWhileItIsTaken) {
+  ASSERT_TRUE(player_->applyConfig("output.dsd_mode", "disabled", error_));
+  renderer_pb::Capabilities capabilities;
+  player_->fillCapabilities(capabilities);
+  for (const renderer_pb::MediaFormat &format : capabilities.formats()) {
+    EXPECT_NE(format.media_type(), "audio/dsd");
+  }
+  EXPECT_EQ(capabilities.formats_size(), 8);
+}
+
 TEST_F(NativePlayerSettingsTest, TheDspSaysWhatItIsBuiltToDo) {
   renderer_pb::Capabilities capabilities;
   player_->fillCapabilities(capabilities);

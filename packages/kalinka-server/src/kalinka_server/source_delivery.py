@@ -1,0 +1,62 @@
+"""What a renderer is sent for a source, going by what it says it decodes."""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from kalinka_plugin_sdk.inputmodule import TrackSource
+from kalinka_plugin_sdk.live_audio import LiveAudioRef
+
+from .media_formats import (
+    DASH,
+    MP4,
+    canonical_codec,
+    canonical_media_type,
+    label,
+)
+from .renderer_registry import RendererRecord
+
+
+def unplayable_reason(source: TrackSource, renderer: RendererRecord) -> Optional[str]:
+    """Why ``renderer`` cannot play ``source``, fit for the user.
+
+    @return None when it can, and when there is no telling: a renderer too
+        old to list what it decodes, or a source in no container known by
+        name. It is then sent the source, and reports what it makes of it.
+    """
+    if isinstance(source.source, LiveAudioRef) or renderer.capabilities is None:
+        return None
+    formats = renderer.capabilities.formats
+    media_type = canonical_media_type(source.format)
+    codec = canonical_codec(source.audio_codec)
+    if not formats.listed or media_type is None or formats.plays(media_type, codec):
+        return None
+    name = renderer.friendly_name or "This renderer"
+    # A container it reads fell short on the codec; one it does not read at
+    # all is what to name, whatever is inside.
+    inside = codec if formats.lists(media_type) else None
+    return f"{name} cannot play {label(media_type, inside)}"
+
+
+def repackaged_format(source: TrackSource, renderer: RendererRecord) -> Optional[str]:
+    """The container ``source`` has to be repackaged into for ``renderer``.
+
+    That is MP4, for a DASH presentation going to a renderer that plays MP4
+    and not DASH: the audio inside is the same either way.
+
+    @return None for a source that is sent as it is, and for one that cannot
+        be sent at all.
+    """
+    if isinstance(source.source, LiveAudioRef) or renderer.capabilities is None:
+        return None
+    formats = renderer.capabilities.formats
+    codec = canonical_codec(source.audio_codec)
+    if (
+        not formats.listed
+        or source.sequential
+        or canonical_media_type(source.format) != DASH
+        or formats.plays(DASH, codec)
+        or not formats.plays(MP4, codec)
+    ):
+        return None
+    return MP4

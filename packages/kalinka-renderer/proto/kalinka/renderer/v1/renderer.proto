@@ -318,6 +318,24 @@ message Capabilities {
   bool levels = 4;
   // Levels carry the spectrum when MeterLevels asks for it.
   bool spectrum = 5;
+  // What it decodes, a container at a time. Empty from a renderer that
+  // predates the list, which a Core sends what it always has. Live PCM is
+  // `live_pcm` alone, and DSD is listed only while `dsd` is set.
+  repeated MediaFormat formats = 6;
+}
+
+// One container a renderer plays. A Core that holds a source in another one
+// may repackage it into one of these, and refuses what it cannot.
+message MediaFormat {
+  // Lower case, without parameters, and one name per container:
+  // "audio/flac", "audio/mpeg", "audio/wav", "audio/ogg", "audio/mp4",
+  // "audio/aac" (ADTS), "audio/dsd" (DSF and DFF), "audio/x-musepack",
+  // "application/dash+xml".
+  string media_type = 1;
+  // The codecs it decodes inside, for a container that holds more than one:
+  // "aac", "flac", "alac", "vorbis", "opus". Empty where the container names
+  // the codec.
+  repeated string codecs = 2;
 }
 
 message DspCapabilities {

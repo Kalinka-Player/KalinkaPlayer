@@ -61,6 +61,7 @@ from .stream_state import (
 from .module_timeout import TRACK_SOURCE_TIMEOUT_S
 from .renderer_registry import RendererRegistry, RendererUnavailable
 from .renderer_sessions import CloseReason, SessionPool
+from .repackaged_sources import RepackagedSources
 from .tasks import detach
 from .track_sources import NO_MODULE, TrackSources
 
@@ -118,6 +119,7 @@ class PlayQueueImpl(PlayQueueController):
         *,
         sources: TrackSources,
         arbiter: Optional[PlaybackArbiter] = None,
+        repackaged: Optional[RepackagedSources] = None,
     ):
         super().__init__()
         self.event_emitter = event_emitter
@@ -125,6 +127,7 @@ class PlayQueueImpl(PlayQueueController):
         self._registry = renderer_registry
         self._sessions = renderer_sessions
         self._sources = sources
+        self._repackaged = repackaged
         # Playback state goes to clients through the arbiter, which drops it
         # while a plugin plays in the queue's place.
         self._arbiter = arbiter or PlaybackArbiter(event_emitter)
@@ -162,6 +165,10 @@ class PlayQueueImpl(PlayQueueController):
         # `unavailable` flag clients see; used to emit TrackUnavailableEvent only
         # on real state changes. Kept in sync with track_list across mutations.
         self._unavailable_indices: set[int] = set()
+        # The renderer a track would go to and what it decodes, as last seen:
+        # once either changes, what was passed over is offered again.
+        self._decoding = self._renderer_decoding()
+        renderer_registry.add_observer(self._renderer_may_have_changed)
 
         # Single in-flight source resolution; see "Off-lane source resolution" below.
         self._resolution = ResolutionSlot()
@@ -364,7 +371,13 @@ class PlayQueueImpl(PlayQueueController):
         propagates out silently: no events are emitted and nothing is applied.
         """
         try:
-            result = await resolve()
+            while True:
+                judged_for = self._renderer_decoding()
+                result = await resolve()
+                # What one renderer refuses another may play: an answer for a
+                # renderer that is no longer the one is asked for again.
+                if self._renderer_decoding() == judged_for:
+                    break
             await next_step(gen, result)
         except Exception:
             # CancelledError (a superseding command or affecting mutation) is a
@@ -528,6 +541,34 @@ class PlayQueueImpl(PlayQueueController):
             if self._owned_by(index, source):
                 self._set_track_unavailable(index, False)
 
+    def _renderer_decoding(self):
+        """The renderer a track would be sent to, and what it says it decodes."""
+        renderer_id = self._track_player.renderer_id or self._registry.active_id()
+        record = self._registry.get(renderer_id) if renderer_id else None
+        capabilities = record.capabilities if record is not None else None
+        return renderer_id, capabilities.formats if capabilities is not None else None
+
+    def _renderer_may_have_changed(self) -> None:
+        decoding = self._renderer_decoding()
+        if decoding == self._decoding:
+            return
+        self._decoding = decoding
+        if self._unavailable_indices:
+            detach(self._offer_unavailable_again())
+
+    @serialised
+    async def _offer_unavailable_again(self) -> None:
+        """Offer again every track passed over that someone can still serve.
+
+        What one renderer refused another may play, and so may the same one
+        once it decodes more. Nothing says which tracks were passed over for
+        the renderer's sake, so all are offered: one that still cannot play is
+        passed over anew when its turn comes.
+        """
+        for index in sorted(self._unavailable_indices):
+            if self._sources.unavailable_reason(self.track_list[index].id) is None:
+                self._set_track_unavailable(index, False)
+
     @serialised
     async def pause(self, paused: bool):
         kind = TransportKind.PAUSE if paused else TransportKind.RESUME
@@ -590,6 +631,7 @@ class PlayQueueImpl(PlayQueueController):
             self._sessions,
             self.state_monitor,
             before_claim=lambda _renderer_id: self._arbiter.acquire(self),
+            repackaged=self._repackaged,
         )
         player.on_interrupted(self._resume_interrupted)
         player.on_session_lost(lambda reason: self._session_lost(player, reason))
@@ -676,6 +718,7 @@ class PlayQueueImpl(PlayQueueController):
         await old.release()
         await old.shutdown()
         self._track_player = player
+        self._renderer_may_have_changed()
         await player.announce()
         logger.info("Playback moved to renderer %s", target)
         if resume_at is not None:
@@ -1102,9 +1145,9 @@ class PlayQueueImpl(PlayQueueController):
 
     async def _fetch_track_source(self, index):
         """Fetch the stream source for a track as ``(source, reason)`` —
-        ``(None, reason)`` if retrieval fails, where ``reason`` is a
-        user-presentable cause when the module offered one (a
-        SourceUnavailableError) and None otherwise.
+        ``(None, reason)`` if retrieval fails or the renderer cannot play
+        what came back, where ``reason`` is a user-presentable cause when
+        there is one to give and None otherwise.
 
         The track's module is asked through the source resolver now, at play
         time, never when the track was queued. Bounded by
@@ -1123,6 +1166,12 @@ class PlayQueueImpl(PlayQueueController):
                     index,
                 )
                 return None, "This source plays only through its own plugin"
+            refusal = self._track_player.unplayable_reason(source)
+            if refusal is not None:
+                logger.warning(
+                    "Track source for index %d is refused: %s", index, refusal
+                )
+                return None, refusal
             return source, None
         except SourceUnavailableError as e:
             logger.warning(

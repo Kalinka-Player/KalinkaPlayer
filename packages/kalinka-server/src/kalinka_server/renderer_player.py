@@ -48,6 +48,8 @@ from .renderer_sessions import (
     SessionState,
 )
 from .renderer_state import StateChange
+from .repackaged_sources import RepackagedSources, repackaged_url
+from .source_delivery import repackaged_format, unplayable_reason
 from .stream_state import (
     AudioGraphNodeState,
     StateMonitor,
@@ -96,10 +98,16 @@ class RendererPlayer:
         *,
         before_claim: Optional[Callable[[str], Awaitable[None]]] = None,
         live_audio: Optional[LiveAudioRegistry] = None,
+        repackaged: Optional[RepackagedSources] = None,
     ):
         self._config = config
         self._live_audio = live_audio
         self._live_routes: dict[int, LiveRoute] = {}
+        # Without it every source goes out in the container it came in.
+        self._repackaged = repackaged
+        # By id alone: the registry drops a route nobody retired, and all
+        # that it kept of the track goes with it.
+        self._repackaged_routes: dict[int, str] = {}
         self._live_input = False
         # Awaited with the renderer id before every claim, so whoever owns
         # the output can hand it over first.
@@ -136,6 +144,15 @@ class RendererPlayer:
         if stream_id is None:
             return None
         return self._stream_uris.get(stream_id)
+
+    def unplayable_reason(self, source: TrackSource) -> Optional[str]:
+        """Why the renderer an append would go to cannot play ``source``, fit
+        for the user; None when it can, or when none is there to ask."""
+        renderer_id = self._held_renderer_id() or self._registry.active_id()
+        record = self._registry.get(renderer_id) if renderer_id else None
+        if record is None or self._repackaged_format(source, renderer_id):
+            return None
+        return unplayable_reason(source, record)
 
     def on_interrupted(self, callback: Callable[[int], Any]) -> None:
         """Called with the position when playback was cut short but the
@@ -193,7 +210,7 @@ class RendererPlayer:
 
     async def shutdown(self) -> None:
         """Drop the session and stop the sender; the monitor is the caller's."""
-        self._retire_live()
+        self._retire_routes()
         for task in (self._release_task, self._sender_task):
             if task is not None:
                 task.cancel()
@@ -270,18 +287,19 @@ class RendererPlayer:
                 route = self._live_audio.bind(source.source, source.live_policy)
                 self._live_routes[stream_id] = route
                 uri = route_url(record.server_addr, route)
+                mime_type = source.format or ""
             else:
                 session = await self._ensure_session()
-                uri = self._resolve_uri(source, session.renderer_id)
+                uri, mime_type = self._deliver(stream_id, source, session.renderer_id)
             try:
                 await session.enqueue_source(
                     uri,
-                    mime_type=source.format or "",
+                    mime_type=mime_type,
                     source_token=to_source_token(stream_id),
                     start_offset_ms=start_offset_ms,
                 )
             except BaseException:
-                self._retire_live(stream_id)
+                self._retire_routes(stream_id)
                 raise
             self._stream_uris[stream_id] = uri
             return
@@ -294,11 +312,11 @@ class RendererPlayer:
             logger.debug("Dropping %s: no renderer session", op)
             return
         if op == "remove":
-            self._retire_live(args[0])
+            self._retire_routes(args[0])
             self._stream_uris.pop(args[0], None)
             await session.remove_source(to_source_token(args[0]))
         elif op == "clear_all":
-            self._retire_live()
+            self._retire_routes()
             self._stream_uris.clear()
             await session.clear_queue()
         elif op == "pause":
@@ -331,6 +349,34 @@ class RendererPlayer:
             route = self._live_routes.pop(key, None)
             if route is not None:
                 self._live_audio.retire(route)
+
+    def _retire_routes(self, stream_id: int | None = None) -> None:
+        """Stop serving what was bound for one stream, or for all of them."""
+        self._retire_live(stream_id)
+        ids = list(self._repackaged_routes) if stream_id is None else [stream_id]
+        for key in ids:
+            route_id = self._repackaged_routes.pop(key, None)
+            if route_id is not None:
+                self._repackaged.retire(route_id)
+
+    def _repackaged_format(self, source: TrackSource, renderer_id: str) -> Optional[str]:
+        record = self._registry.get(renderer_id)
+        if self._repackaged is None or record is None or record.server_addr is None:
+            return None
+        return repackaged_format(source, record)
+
+    def _deliver(
+        self, stream_id: int, source: TrackSource, renderer_id: str
+    ) -> tuple[str, str]:
+        """Where this renderer fetches the source, and in what container: its
+        own, unless the renderer needs it in another this server can serve."""
+        container = self._repackaged_format(source, renderer_id)
+        if container is None:
+            return self._resolve_uri(source, renderer_id), source.format or ""
+        route_id = self._repackaged.bind(source).id
+        self._repackaged_routes[stream_id] = route_id
+        server_addr = self._registry.get(renderer_id).server_addr
+        return repackaged_url(server_addr, route_id), container
 
     def _resolve_uri(self, source: TrackSource, renderer_id: str) -> str:
         """The URI this renderer should fetch the source from.
@@ -373,8 +419,13 @@ class RendererPlayer:
         """Stop playback and drop the session, reporting STOPPED."""
         await self._release(synthesize_stopped=True)
 
+    def _held_renderer_id(self) -> Optional[str]:
+        if self._session is None or self._session.state is SessionState.CLOSED:
+            return None
+        return self._session.renderer_id
+
     async def _ensure_session(self) -> PlaybackSession:
-        if self._session is not None and self._session.state is not SessionState.CLOSED:
+        if self._held_renderer_id() is not None:
             return self._session
         renderer_id = self._registry.active_id()
         if renderer_id is None:
@@ -394,7 +445,7 @@ class RendererPlayer:
         return session
 
     async def _release(self, synthesize_stopped: bool) -> None:
-        self._retire_live()
+        self._retire_routes()
         self._cancel_release()
         self._stream_uris.clear()
         session, self._session = self._session, None
@@ -414,7 +465,7 @@ class RendererPlayer:
     def _on_session_closed(self, session: PlaybackSession, reason: CloseReason) -> None:
         if session is not self._session:
             return  # a close we initiated; already detached
-        self._retire_live()
+        self._retire_routes()
         self._session = None
         self._registry.session_released(session.renderer_id)
         self._cancel_release()

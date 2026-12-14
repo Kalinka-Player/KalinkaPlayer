@@ -143,6 +143,26 @@ AudioFormat formatOf(const renderer_pb::Source &source) {
   return AudioFormat::FormatUnsupported;
 }
 
+// A container formatOf() finds a decoder for, under its one protocol name.
+struct PlayedContainer {
+  const char *mediaType;
+  // The codecs decoded inside it, where it holds more than one.
+  std::vector<const char *> codecs = {};
+  bool dsd = false;
+};
+
+const std::vector<PlayedContainer> kPlayedContainers = {
+    {"audio/flac"},
+    {"audio/mpeg"},
+    {"audio/wav"},
+    {"audio/ogg", {"vorbis"}},
+    {"audio/mp4", {"aac", "flac", "alac"}},
+    {"audio/aac"},
+    {"audio/x-musepack"},
+    {"application/dash+xml", {"aac", "flac"}},
+    {"audio/dsd", {}, true},
+};
+
 // What a numeric knob accepts. A range wide enough to be typed rather than
 // dragged says so with `slider = false`.
 struct Bounds {
@@ -1917,4 +1937,14 @@ void NativePlayer::fillCapabilities(renderer_pb::Capabilities &out) const {
   dsp->set_max_output_channels(kPlanarChannels);
   out.set_levels(true);
   out.set_spectrum(true);
+  for (const PlayedContainer &container : kPlayedContainers) {
+    if (container.dsd && !out.dsd()) {
+      continue;
+    }
+    renderer_pb::MediaFormat *format = out.add_formats();
+    format->set_media_type(container.mediaType);
+    for (const char *codec : container.codecs) {
+      format->add_codecs(codec);
+    }
+  }
 }

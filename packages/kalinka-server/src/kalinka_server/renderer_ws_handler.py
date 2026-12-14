@@ -17,6 +17,7 @@ from google.protobuf.message import DecodeError
 from kalinka_plugin_sdk.direct_playback import OutputCapabilities
 
 from .config_model import KalinkaConfig
+from .media_formats import MediaFormat, PlayableFormats
 from .netutils import server_base_url
 from .renderer_capabilities import DspCapabilities, RendererCapabilities
 from .renderer_proto import renderer_pb2 as pb
@@ -101,6 +102,12 @@ def _capabilities(capabilities: pb.Capabilities) -> RendererCapabilities:
         ),
         levels=capabilities.levels,
         spectrum=capabilities.spectrum,
+        formats=PlayableFormats(
+            tuple(
+                MediaFormat(entry.media_type, tuple(entry.codecs))
+                for entry in capabilities.formats
+            )
+        ),
     )
 
 

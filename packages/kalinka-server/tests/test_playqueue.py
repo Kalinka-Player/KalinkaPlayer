@@ -32,6 +32,7 @@ from kalinka_plugin_sdk import (
 )
 from kalinka_server import renderer_player
 from kalinka_server.config_model import KalinkaConfig
+from kalinka_server.media_formats import MediaFormat, PlayableFormats
 from kalinka_server.playback_view import token_to_play_id
 from kalinka_server.playqueue import PlayQueueImpl
 from kalinka_server.stream_state import (
@@ -1583,6 +1584,108 @@ async def test_resolve_playable_refuses_a_sequential_source(
 
     assert index == 1
     assert failed == [(0, "This source plays only through its own plugin")]
+
+
+@pytest.mark.asyncio
+async def test_resolve_playable_refuses_what_the_renderer_does_not_decode(
+    event_emitter, playqueue, sources, renderer
+):
+    """A track in a container the renderer does not list is passed over for
+    the next one it plays, and says which renderer refused it."""
+
+    async def dsd():
+        return TrackSource(
+            source=DirectUrl(url="http://example.com/a.dsf"), format="audio/x-dsf"
+        )
+
+    renderer.formats = PlayableFormats((MediaFormat("audio/flac"),))
+    renderer.connect()
+    tracks = make_tracks(2)
+    sources.serve(tracks[0].id, dsd)
+    playqueue.track_list = tracks
+
+    index, _, _, failed = await playqueue._resolve_playable(0, step=1)
+
+    assert index == 1
+    assert failed == [(0, "Sim Renderer cannot play DSD")]
+
+
+@pytest.mark.asyncio
+async def test_tracks_passed_over_are_offered_again_once_the_renderer_decodes_more(
+    event_emitter, playqueue, renderer
+):
+    """A track one renderer refused must not stay refused in its name: once
+    the renderer lists more, or another takes its place, it is offered again."""
+    renderer.formats = PlayableFormats((MediaFormat("audio/flac"),))
+    renderer.connect()
+    playqueue.track_list = make_tracks(2)
+    playqueue._set_track_unavailable(0, True, "Sim Renderer cannot play DSD")
+    event_emitter.dispatch.reset_mock()
+
+    renderer.formats = PlayableFormats(
+        (MediaFormat("audio/flac"), MediaFormat("audio/dsd"))
+    )
+    renderer.announce_capabilities(renderer.capabilities)
+    await asyncio.sleep(0.05)
+
+    assert playqueue._unavailable_indices == set()
+    (event,) = [call.args[0] for call in event_emitter.dispatch.call_args_list]
+    assert (event.index, event.unavailable) == (0, False)
+
+
+@pytest.mark.asyncio
+async def test_a_scan_judged_for_a_renderer_that_changed_is_made_again(
+    event_emitter, playqueue, sources, renderer
+):
+    """A track refused while its source was being fetched must not be passed
+    over in the name of what the renderer decoded when the fetch began."""
+    fetching = asyncio.Event()
+    go_on = asyncio.Event()
+
+    async def dsd():
+        fetching.set()
+        await go_on.wait()
+        return TrackSource(
+            source=DirectUrl(url="http://example.com/a.dsf"), format="audio/x-dsf"
+        )
+
+    renderer.formats = PlayableFormats((MediaFormat("audio/flac"),))
+    renderer.announce_capabilities(renderer.capabilities)
+    tracks = make_tracks(2)
+    sources.serve(tracks[0].id, dsd)
+    await playqueue.add(tracks)
+    await playqueue.play()
+    await asyncio.wait_for(fetching.wait(), 5)
+
+    renderer.formats = PlayableFormats(
+        (MediaFormat("audio/flac"), MediaFormat("audio/dsd"))
+    )
+    renderer.announce_capabilities(renderer.capabilities)
+    go_on.set()
+    await asyncio.sleep(0.2)
+
+    assert playqueue._unavailable_indices == set()
+    assert playqueue.current_track_id == 0
+    assert [
+        c.enqueue_source.source.uri
+        for c in renderer.commands
+        if c.WhichOneof("op") == "enqueue_source"
+    ] == ["http://example.com/a.dsf"]
+
+
+@pytest.mark.asyncio
+async def test_tracks_passed_over_stay_so_while_the_renderer_decodes_the_same(
+    event_emitter, playqueue, renderer
+):
+    renderer.formats = PlayableFormats((MediaFormat("audio/flac"),))
+    renderer.connect()
+    playqueue.track_list = make_tracks(1)
+    playqueue._set_track_unavailable(0, True, "Sim Renderer cannot play DSD")
+
+    renderer.announce_capabilities(renderer.capabilities)
+    await asyncio.sleep(0.05)
+
+    assert playqueue._unavailable_indices == {0}
 
 
 @pytest.mark.asyncio

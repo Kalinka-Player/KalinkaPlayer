@@ -14,6 +14,7 @@ from fastapi import WebSocketDisconnect
 from kalinka_plugin_sdk.direct_playback import OutputCapabilities
 
 from kalinka_server.config_model import KalinkaConfig
+from kalinka_server.media_formats import MediaFormat, PlayableFormats
 from kalinka_server.renderer_capabilities import (
     DspCapabilities,
     RendererCapabilities,
@@ -246,6 +247,28 @@ async def test_what_hello_says_the_dsp_can_do_is_kept():
         steps=("dsd_to_pcm", "dsd_gain", "dither"),
         max_output_channels=2,
     )
+
+
+async def test_the_containers_hello_says_the_renderer_decodes_are_kept():
+    hello = _hello(PROTOCOL_VERSION, PROTOCOL_VERSION)
+    hello.hello.capabilities.formats.add(media_type="audio/flac")
+    hello.hello.capabilities.formats.add(
+        media_type="audio/mp4", codecs=["aac", "flac"]
+    )
+    _, registry = await _run([hello])
+    assert registry.get("old-rid").capabilities.formats == PlayableFormats(
+        (
+            MediaFormat("audio/flac"),
+            MediaFormat("audio/mp4", ("aac", "flac")),
+        )
+    )
+
+
+async def test_a_renderer_that_lists_no_containers_has_none_listed():
+    hello = _hello(PROTOCOL_VERSION, PROTOCOL_VERSION)
+    hello.hello.capabilities.dsd = True
+    _, registry = await _run([hello])
+    assert not registry.get("old-rid").capabilities.formats.listed
 
 
 async def test_a_renderer_too_old_to_describe_its_dsp_is_not_guessed_at():
