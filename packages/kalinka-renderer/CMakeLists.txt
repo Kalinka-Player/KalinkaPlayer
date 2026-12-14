@@ -139,6 +139,7 @@ add_library(kalinka_native_player STATIC
   src/native_player/AudioStreamSwitcher.cpp
   src/native_player/ByteRing.cpp
   src/native_player/BufferedStreamDecoder.cpp
+  src/native_player/CardFixups.cpp
   src/native_player/Config.cpp
   src/native_player/ContainerStreamDecoder.cpp
   src/native_player/DsdBlockKernels.cpp
@@ -461,6 +462,7 @@ if(GTest_FOUND AND TARGET GTest::gmock)
     tests/native_player/SubwooferPlayback_test.cpp
     tests/native_player/ByteRing_test.cpp
     tests/native_player/BufferedStreamDecoder_test.cpp
+    tests/native_player/CardFixups_test.cpp
     tests/native_player/ContainerStreamDecoder_test.cpp
     tests/native_player/DsdBlockKernels_test.cpp
     tests/native_player/DsdContainer_test.cpp
