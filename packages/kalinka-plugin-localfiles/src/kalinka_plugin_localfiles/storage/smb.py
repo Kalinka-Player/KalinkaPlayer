@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import io
+import logging
 import os
 import secrets
 import threading
@@ -56,7 +57,7 @@ from .locator import (
     parse,
     scheme_of,
 )
-from .smb_transport import FramedTcp
+from .smb_transport import FramedTcp, SilentServerReport
 
 #: How long a connection waits on a silent server before sending it an echo,
 #: and how long the echo then has. ``smbprotocol`` reads it as each
@@ -69,6 +70,8 @@ os.environ.setdefault(
 )
 # smbprotocol looks this name up for every connection it makes.
 smb_connection.Tcp = FramedTcp
+# Else a server gone quiet costs an ERROR and a traceback per connection.
+logging.getLogger(smb_connection.__name__).addFilter(SilentServerReport())
 
 #: Read-ahead per request where the caller leaves it to the storage. The
 #: audio embedder seeks to a few fragments, so the win is in asking for a
