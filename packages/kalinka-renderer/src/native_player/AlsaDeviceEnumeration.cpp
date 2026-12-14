@@ -268,7 +268,7 @@ Ctl openControl(const std::string &name) {
   return Ctl(raw);
 }
 
-// Without its PCMs; the index is whatever the control reports.
+// Without its PCMs.
 std::optional<AlsaCard> controlCard(snd_ctl_t *ctl) {
   snd_ctl_card_info_t *info = nullptr;
   snd_ctl_card_info_alloca(&info);
@@ -277,11 +277,8 @@ std::optional<AlsaCard> controlCard(snd_ctl_t *ctl) {
                 snd_ctl_card_info_get_name(info), {}};
   card.driver = snd_ctl_card_info_get_driver(info);
   card.index = snd_ctl_card_info_get_card(info);
+  card.bus = soundCardBus("/sys/class/sound/card" + std::to_string(card.index));
   return card;
-}
-
-std::string cardBus(int index) {
-  return soundCardBus("/sys/class/sound/card" + std::to_string(index));
 }
 
 std::optional<AlsaCard> readCard(int index) {
@@ -289,8 +286,6 @@ std::optional<AlsaCard> readCard(int index) {
   if (!ctl) return std::nullopt;
   std::optional<AlsaCard> card = controlCard(ctl.get());
   if (!card) return std::nullopt;
-  card->index = index;
-  card->bus = cardBus(index);
   int device = -1;
   while (snd_ctl_pcm_next_device(ctl.get(), &device) >= 0 && device >= 0) {
     std::optional<std::string> name =
@@ -431,7 +426,6 @@ std::optional<AlsaOutput> outputBehind(const std::string &pcm) {
   if (index < 0) return output;
   if (const Ctl ctl = openControl("hw:" + std::to_string(index))) {
     output.card = controlCard(ctl.get());
-    if (output.card) output.card->bus = cardBus(index);
   }
   return output;
 }
