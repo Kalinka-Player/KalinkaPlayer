@@ -356,6 +356,23 @@ class TestMaybeAutoUpgrade:
         self._attempt(checker, datetime(2026, 7, 27, 3, 30), renderers_ready=boom)
         assert requests == []
 
+    def test_switched_off_while_the_renderers_go_first_the_server_stays(
+        self, monkeypatch
+    ):
+        checker, requests = self._armed_checker(monkeypatch)
+        checker._enabled = lambda: False
+
+        async def switched_off_meanwhile():
+            checker.wake()
+            return True
+
+        self._attempt(
+            checker,
+            datetime(2026, 7, 27, 3, 30),
+            renderers_ready=switched_off_meanwhile,
+        )
+        assert requests == []
+
     @pytest.fixture
     def zone_at(self, monkeypatch):
         """Moves the process's zone so that the local hour is the one given."""
@@ -823,6 +840,16 @@ class TestTheSwitch:
         assert validate_upgrade_request(
             "3.3.0", checker.latest, "3.2.0", checker.package_update_available()
         ) == "No update available"
+
+    async def test_turned_off_it_offers_nothing_from_that_moment(self, github):
+        switch = [True]
+        checker = UpdateChecker()
+        async with _ticking(checker, enabled=lambda: switch[0]):
+            await _until(lambda: checker.latest == "3.3.0")
+            switch[0] = False
+            checker.wake()
+            assert checker.latest is None
+            assert not checker.update_available()
 
     async def test_turned_off_while_the_feed_is_read_it_keeps_nothing(
         self, github, monkeypatch

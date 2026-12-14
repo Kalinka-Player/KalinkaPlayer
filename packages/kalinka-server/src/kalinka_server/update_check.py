@@ -311,7 +311,9 @@ class UpdateChecker:
         self._web = _PackageTrain(_WEB_TAG_PREFIX, lambda: installed_web_version())
         self._dpkg_stamp: int | None = None
         self._last_auto_attempt: date | None = None
-        self._woken = asyncio.Event()
+        self._enabled: Callable[[], bool] = lambda: True
+        # Made by run(): an Event binds to the loop that first waits on it.
+        self._woken: asyncio.Event | None = None
 
     @property
     def _packages(self) -> tuple[_PackageTrain, ...]:
@@ -379,6 +381,8 @@ class UpdateChecker:
         """
         await asyncio.to_thread(self._read_installed)
         feed, web_feed = await asyncio.gather(self._fetch(), self._fetch_web())
+        if not self._enabled():
+            return None
         latest = None
         if feed is not None:
             latest = latest_release_version(feed, _BUNDLE_TAG_PREFIX)
@@ -413,17 +417,22 @@ class UpdateChecker:
             package.settle()
 
     def _forget_releases(self) -> None:
-        """Know of no release, so that nothing is offered, while still
-        reporting what is installed here."""
+        """Know of no release, so that nothing is offered."""
         self._latest = None
         for package in self._packages:
             package.latest = None
-        self._read_installed()
-        self._settle_packages()
+            package.behind = False
 
     def wake(self) -> None:
-        """Run the next tick now rather than at the hour: the switch moved."""
-        self._woken.set()
+        """Run the next tick now rather than at the hour: the switch moved.
+
+        Switched off, what was found is forgotten here and now, so nothing is
+        offered or installed while the tick is still busy elsewhere.
+        """
+        if not self._enabled():
+            self._forget_releases()
+        if self._woken is not None:
+            self._woken.set()
 
     async def run(
         self,
@@ -440,17 +449,20 @@ class UpdateChecker:
         and forgets every release it knew, so no update is offered and none
         can be installed. :meth:`wake` brings the next tick forward.
         """
+        self._enabled = enabled
+        self._woken = woken = asyncio.Event()
         while True:
-            self._woken.clear()
+            woken.clear()
             if enabled():
                 await self.check_now()
             # Asked again: the switch may have gone off while the feed was read.
             if not enabled():
-                await asyncio.to_thread(self._forget_releases)
+                self._forget_releases()
+                await asyncio.to_thread(self._read_installed)
             elif auto_upgrade_enabled():
                 await self.maybe_auto_upgrade(playback_stopped, renderers_ready)
             try:
-                await asyncio.wait_for(self._woken.wait(), _TICK_INTERVAL)
+                await asyncio.wait_for(woken.wait(), _TICK_INTERVAL)
             except asyncio.TimeoutError:
                 pass
 
@@ -503,6 +515,9 @@ class UpdateChecker:
             except Exception as e:  # noqa: BLE001 — don't upgrade blind
                 logger.warning("Auto-upgrade renderer check failed: %s", e)
                 return
+        # The release check may have been switched off during those awaits.
+        if not self.update_available():
+            return
         self._last_auto_attempt = now.date()
         try:
             request_upgrade()
