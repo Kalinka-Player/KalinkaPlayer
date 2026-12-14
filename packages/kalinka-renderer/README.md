@@ -3,8 +3,9 @@
 The playback end of Kalinka. A standalone C++ binary that finds Kalinka Cores
 on the network, accepts a playback session from one of them, and plays what it
 is told to play through the local sound card. Core keeps the play queue, the
-library and the UI; the audio graph — HTTP fetch, FLAC/WAV/MP3/Ogg Vorbis/AAC/Musepack decode,
-buffering, output and volume — lives here.
+library and the UI; the audio graph — HTTP and MPEG-DASH fetch,
+FLAC/WAV/ALAC/MP3/Ogg Vorbis/AAC/Musepack decode, DSD (native, DoP or
+converted to PCM), buffering, output and volume — lives here.
 
 Output is **ALSA only**, which covers any Linux sink ALSA can reach: a card's
 `hw:` device, `default`, a `dmix`/`plug` PCM, or a bridge like PulseAudio's or
@@ -139,16 +140,17 @@ explicit **DoP** selection; Automatic converts to PCM instead.
 
 Dependencies (dev headers): protobuf (+ compiler), Boost (headers only — asio
 and beast), spdlog, ALSA, FLAC++, libvorbisfile, libcurl, curlpp, OpenSSL libcrypto, libxml2, faad2, libmpcdec, libsoxr, and Highway 1.2
-or newer for the DSP's vector kernels (Debian 13 or Ubuntu 26.04; Ubuntu 24.04's is too old). GoogleTest is
-optional and only builds the test binary. mDNS is self-contained (vendored public-domain
+or newer for the DSP's vector kernels (Debian 13 or Ubuntu 26.04; Ubuntu 24.04's is too old). CMake needs
+pkg-config to find several of them. GoogleTest with GoogleMock is optional and only
+builds the test binary. mDNS is self-contained (vendored public-domain
 `third_party/mdns`), so no avahi or Bonjour daemon is needed.
 
 CMake fetches the SHA-256-pinned PFFFT v1.3.0 archive for FIR convolution.
 For an offline build, add `-DFETCHCONTENT_SOURCE_DIR_PFFFT=/path/to/pffft-1.3.0`
 to the configure command and point it at the unpacked archive.
 
-- Fedora: `sudo dnf install cmake gcc-c++ protobuf-devel protobuf-compiler protobuf-lite-devel boost-devel spdlog-devel alsa-lib-devel flac-devel libvorbis-devel openssl-devel libcurl-devel curlpp-devel libxml2-devel faad2-devel libmpcdec-devel soxr-devel highway-devel gtest-devel`
-- Debian/Ubuntu: `sudo apt install ca-certificates cmake g++ libprotobuf-dev protobuf-compiler libboost-dev libspdlog-dev libasound2-dev libflac++-dev libvorbis-dev libssl-dev libcurl4-openssl-dev libcurlpp-dev libxml2-dev libfaad-dev libmpcdec-dev libsoxr-dev libhwy-dev libgtest-dev`
+- Fedora: `sudo dnf install cmake gcc-c++ pkgconf-pkg-config protobuf-devel protobuf-compiler protobuf-lite-devel boost-devel spdlog-devel alsa-lib-devel flac-devel libvorbis-devel openssl-devel libcurl-devel curlpp-devel libxml2-devel faad2-devel libmpcdec-devel soxr-devel highway-devel gtest-devel gmock-devel`
+- Debian/Ubuntu: `sudo apt install ca-certificates cmake g++ pkg-config libprotobuf-dev protobuf-compiler libboost-dev libspdlog-dev libasound2-dev libflac++-dev libvorbis-dev libssl-dev libcurl4-openssl-dev libcurlpp-dev libxml2-dev libfaad-dev libmpcdec-dev libsoxr-dev libhwy-dev libgtest-dev libgmock-dev`
 
 From the repo root:
 
