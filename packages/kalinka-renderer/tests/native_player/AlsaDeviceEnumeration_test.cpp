@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+#include <filesystem>
+
 #include "AlsaDeviceEnumeration.h"
 #include "ScopedAlsaConfig.h"
 
@@ -192,6 +195,44 @@ TEST_F(AlsaCardPcms, ExistingPiRawSelectionsMigrateUsingTheDriverAndStableCardId
   otherDriver.driver = "HDA-Intel";
   EXPECT_EQ(playbackDeviceName("hw:CARD=vc4hdmi0,DEV=0", {otherDriver}),
             "hw:CARD=vc4hdmi0,DEV=0");
+}
+
+TEST(AlsaControlDevice, APcmOnACardReachesThatCardsControl) {
+  EXPECT_EQ(controlDeviceOf("hw:CARD=D50s,DEV=0"), "hw:CARD=D50s");
+  EXPECT_EQ(controlDeviceOf("plughw:CARD=sndrpihifiberry,DEV=0"),
+            "hw:CARD=sndrpihifiberry");
+  EXPECT_EQ(controlDeviceOf("hdmi:CARD=vc4hdmi0,DEV=0,AES3=0x01"),
+            "hw:CARD=vc4hdmi0");
+  EXPECT_EQ(controlDeviceOf("default:CARD=vc4hdmi1"), "hw:CARD=vc4hdmi1");
+  EXPECT_EQ(controlDeviceOf("hw:1,0"), "hw:1");
+  EXPECT_EQ(controlDeviceOf("plughw:2"), "hw:2");
+}
+
+TEST(AlsaControlDevice, ANameWithoutACardReachesTheControlOfTheSameName) {
+  EXPECT_EQ(controlDeviceOf("default"), "default");
+  EXPECT_EQ(controlDeviceOf("pipewire"), "pipewire");
+  EXPECT_EQ(controlDeviceOf(""), "default");
+}
+
+TEST(AlsaControlDevice, APcmWithNoControlHasNoCardToTell) {
+  const ScopedAlsaConfig alsa{"pcm.hat { type null }\n"};
+  EXPECT_FALSE(cardBehind("hat"));
+  EXPECT_FALSE(cardBehind("hw:CARD=Gone,DEV=0"));
+}
+
+// As sysfs files a USB DAC: the card's device, and the bus that device is on.
+TEST(AlsaCardBus, TheBusIsTheSubsystemOfTheCardsDevice) {
+  char pattern[] = "/tmp/kalinka-sysfs-XXXXXX";
+  const std::filesystem::path sysfs = mkdtemp(pattern);
+  std::filesystem::create_directories(sysfs / "bus" / "usb");
+  std::filesystem::create_directories(sysfs / "card1" / "device");
+  std::filesystem::create_directory_symlink(
+      sysfs / "bus" / "usb", sysfs / "card1" / "device" / "subsystem");
+  std::filesystem::create_directories(sysfs / "card2");
+
+  EXPECT_EQ(soundCardBus(sysfs / "card1"), "usb");
+  EXPECT_EQ(soundCardBus(sysfs / "card2"), "");
+  std::filesystem::remove_all(sysfs);
 }
 
 }  // namespace
