@@ -8,19 +8,25 @@ leave journalctl running.
 
 import json
 import os
+import re
+import shlex
 import socket
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from kalinka_server import journal_reader
 from kalinka_server.journal_reader import (
+    SOURCE_UNITS,
     BadRequest,
     journalctl_argv,
     parse_request,
     serve,
 )
+
+REPO = Path(__file__).resolve().parents[3]
 
 RECORD = {
     "__REALTIME_TIMESTAMP": "1700000100000000",
@@ -65,11 +71,57 @@ def test_the_command_names_only_the_source_s_own_units_across_every_boot():
         "--unit=kalinka.service",
         "--unit=kalinka-upgrade.service",
         "--unit=kalinka-restart.service",
+        "--unit=kalinka-plugins.service",
+        "--unit=kalinka-mounts.service",
+        "--unit=kalinka-media-mount@*.service",
+        "--unit=kalinka-server-id.service",
     ]
     assert "--since=@100" in argv and "--until=@200" in argv
     assert "--reverse" in argv and "--output=json" in argv
     assert not any(a in ("-b", "--boot") or a.startswith("--boot=") for a in argv)
     assert not any(a.startswith(("--directory", "--file", "--root", "-D")) for a in argv)
+
+
+def test_every_service_the_server_package_ships_is_in_its_source():
+    """A helper's failure is told only in its own journal: a plugin that
+    would not install, a share the mount helper was refused."""
+    shipped = {
+        unit.name.replace("@.", "@*.")
+        for unit in (REPO / "packages/kalinka-server/scripts").glob("*.service")
+    }
+
+    # The reader's own records are about making an export, not what it is for.
+    assert shipped - set(SOURCE_UNITS["server"]) == {"kalinka-journal-reader@*.service"}
+    assert set(SOURCE_UNITS["server"]) <= shipped
+
+
+def _units_in_command(command: str) -> set[str]:
+    words = shlex.split(command.replace("\\\n", " "))
+    return {
+        unit if "." in unit else f"{unit}.service"
+        for flag, unit in zip(words, words[1:])
+        if flag == "-u"
+    }
+
+
+@pytest.mark.parametrize(
+    "source, command",
+    [
+        ("server", r"(sudo journalctl -u kalinka (?:[^\n]*\\\n)*[^\n]*> kalinka\.log)"),
+        ("local_renderer", r"For a renderer, use `([^`]*)`"),
+    ],
+    ids=["server", "renderer"],
+)
+def test_the_install_guide_saves_the_logs_of_the_same_units(source, command):
+    """When the server will not start, the guide's journalctl stands in for
+    the export, so it reads what the export would."""
+    guide = (REPO / "docs/installation.md").read_text()
+    match = re.search(command, guide)
+    assert match, f"no journalctl command for the {source} in the guide"
+
+    shown = _units_in_command(match.group(1))
+
+    assert shown == set(SOURCE_UNITS[source])
 
 
 @pytest.fixture

@@ -28,7 +28,15 @@ from typing import BinaryIO, List, Optional, Sequence, Tuple
 #: Journal units each source covers. A unit a package does not ship simply
 #: has no records.
 SOURCE_UNITS = {
-    "server": ("kalinka.service", "kalinka-upgrade.service", "kalinka-restart.service"),
+    "server": (
+        "kalinka.service",
+        "kalinka-upgrade.service",
+        "kalinka-restart.service",
+        "kalinka-plugins.service",
+        "kalinka-mounts.service",
+        "kalinka-media-mount@*.service",
+        "kalinka-server-id.service",
+    ),
     "local_renderer": ("kalinka-renderer.service", "kalinka-renderer-upgrade.service"),
     "supervisor": (
         "kalinka-supervisor.service",
