@@ -66,8 +66,9 @@ std::string soundCardBus(const std::filesystem::path &sysfsCard);
 std::string controlDeviceOf(const std::string &pcm);
 
 /// The card PCM @p pcm plays through, as its control device reports it,
-/// without opening the PCM. For a sound server's control ("pipewire") this is
-/// the server, with no index or bus; nullopt when there is no control at all.
+/// without opening the PCM or listing the card's PCMs. For a sound server's
+/// control ("pipewire") this is the server, with no index or bus; nullopt when
+/// there is no control at all.
 std::optional<AlsaCard> cardBehind(const std::string &pcm);
 
 /// Canonical playback name; migrates the Pi's unusable raw HDMI output to framing.
