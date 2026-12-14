@@ -744,6 +744,186 @@ TEST_F(NativePlayerSettingsTest, TheCardIsGivenTimeToSyncAfterAFormatChange) {
   EXPECT_EQ(delay->default_value(), "500");
 }
 
+// Outputs whose cards a stand-in lookup tells, each a null sink to ALSA.
+class CardDefaultsTest : public NativePlayerStreamTest {
+protected:
+  static constexpr const char *kDelay = "output.format_change_delay_ms";
+  static constexpr const char *kReopen = "output.reopen_on_format_change";
+
+  void SetUp() override {
+    NativePlayerStreamTest::SetUp();
+    saveSettingsOverrides({{"output.device", "hat"}});
+    restart();
+  }
+
+  // A renderer started again over what is saved.
+  void restart() {
+    player_.reset();
+    player_ = std::make_shared<NativePlayer>(
+        ioc_, [](const std::string &pcm) -> std::optional<AlsaCard> {
+          if (pcm == "hat")
+            return AlsaCard{"sndrpihifiberry", "snd_rpi_hifiberry_dacplus",
+                            {}, "RPi-simple", 2, "platform"};
+          if (pcm == "dac")
+            return AlsaCard{"D50s", "Topping D50s", {}, "USB-Audio", 3, "usb"};
+          if (pcm == "xonar")
+            return AlsaCard{"DG", "Xonar DG", {}, "Xonar", 1, "pci"};
+          return std::nullopt;
+        });
+  }
+
+  void select(const std::string &device) {
+    ASSERT_TRUE(player_->applyConfig("output.device", device, error_))
+        << error_;
+  }
+
+  void set(const std::string &path, const std::string &value) {
+    ASSERT_TRUE(player_->applyConfig(path, value, error_)) << error_;
+  }
+
+  const renderer_pb::ConfigField &knob(const std::string &path) {
+    page_ = output();
+    return *field(page_, path);
+  }
+
+  std::optional<std::string> saved(const std::string &path) const {
+    const auto overrides = loadSettingsOverrides();
+    const auto found = overrides.find(path);
+    return found == overrides.end() ? std::nullopt
+                                    : std::optional(found->second);
+  }
+
+  /// From a track handed over to the renderer to it playing.
+  std::chrono::milliseconds startTime() {
+    std::optional<std::chrono::steady_clock::time_point> playing;
+    player_->setStateSink([&playing](renderer_pb::Envelope &env) {
+      if (!playing && env.has_playback_state_changed() &&
+          env.playback_state_changed().state() ==
+              renderer_pb::PLAYBACK_STATE_PLAYING)
+        playing = std::chrono::steady_clock::now();
+    });
+    const auto handed = std::chrono::steady_clock::now();
+    player_->setSource(sourceAt("/held"));
+    EXPECT_TRUE(runUntil([&playing] { return playing.has_value(); }));
+    player_->setStateSink({});
+    player_->stop();
+    ioc_.poll();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        playing.value_or(handed) - handed);
+  }
+
+  ScopedAlsaConfig alsa_{"pcm.null { type null }\npcm.hat { type null }\n"
+                         "pcm.dac { type null }\npcm.xonar { type null }\n"};
+  renderer_pb::ConfigSection page_;
+};
+
+TEST_F(CardDefaultsTest, AUsbDacStartsAtOnceAndTheSettingsPageSaysWhy) {
+  select("dac");
+
+  EXPECT_EQ(knob(kDelay).value(), "0");
+  EXPECT_EQ(knob(kDelay).default_value(), "0");
+  EXPECT_THAT(knob(kDelay).help_details(),
+              ::testing::EndsWith(
+                  "\n\nThis output’s default is 0 ms, as for USB audio "
+                  "devices."));
+  EXPECT_EQ(knob(kReopen).value(), "false");
+  EXPECT_EQ(knob(kReopen).default_value(), "false");
+  EXPECT_THAT(knob(kReopen).help_details(),
+              ::testing::EndsWith("default is off, as for USB audio devices."));
+  EXPECT_FALSE(saved(kDelay));
+}
+
+TEST_F(CardDefaultsTest, AHiFiBerryKeepsItsWait) {
+  EXPECT_EQ(knob(kDelay).value(), "500");
+  EXPECT_EQ(knob(kDelay).default_value(), "500");
+  EXPECT_THAT(knob(kDelay).help_details(),
+              ::testing::EndsWith("default is 500 ms, as for HiFiBerry boards."));
+}
+
+TEST_F(CardDefaultsTest, ACardTheTableLacksIsJudgedByItsBus) {
+  select("xonar");
+
+  EXPECT_EQ(knob(kDelay).default_value(), "0");
+  EXPECT_THAT(knob(kDelay).help_details(),
+              ::testing::EndsWith("as for PCI sound cards."));
+}
+
+TEST_F(CardDefaultsTest, AnOutputWithNoCardToTellKeepsTheWait) {
+  select("null");
+
+  EXPECT_EQ(knob(kDelay).value(), "500");
+  EXPECT_EQ(knob(kDelay).default_value(), "500");
+  EXPECT_THAT(knob(kDelay).help_details(),
+              ::testing::EndsWith("as for outputs Kalinka does not recognise."));
+}
+
+TEST_F(CardDefaultsTest, EachDeviceBringsItsOwnDefault) {
+  select("dac");
+  ASSERT_EQ(knob(kDelay).value(), "0");
+  select("hat");
+  EXPECT_EQ(knob(kDelay).value(), "500");
+  EXPECT_EQ(knob(kDelay).default_value(), "500");
+  EXPECT_FALSE(saved(kDelay));
+}
+
+TEST_F(CardDefaultsTest, TheGraphWaitsAsTheCardNeeds) {
+  const auto hat = startTime();
+  select("dac");
+  const auto dac = startTime();
+
+  EXPECT_GE(hat, std::chrono::milliseconds(500));
+  EXPECT_LT(dac, hat - std::chrono::milliseconds(300));
+}
+
+TEST_F(CardDefaultsTest, AValueSetByHandWinsOnEveryCard) {
+  select("dac");
+  set(kDelay, "300");
+  set(kReopen, "true");
+
+  for (const char *device : {"dac", "hat", "null"}) {
+    SCOPED_TRACE(device);
+    select(device);
+    EXPECT_EQ(knob(kDelay).value(), "300");
+    EXPECT_EQ(knob(kReopen).value(), "true");
+    EXPECT_EQ(saved(kDelay), "300");
+    EXPECT_EQ(saved(kReopen), "true");
+  }
+  EXPECT_EQ(knob(kDelay).default_value(), "500");
+  restart();
+  EXPECT_EQ(knob(kDelay).value(), "300");
+}
+
+// Equal on this card, but not on the next: the value stays the one set.
+TEST_F(CardDefaultsTest, AValueSetByHandIsKeptWhereTheCardAgrees) {
+  select("dac");
+  set(kDelay, "500");
+  select("hat");
+  set("output.latency_ms", "200");
+  EXPECT_EQ(saved(kDelay), "500");
+
+  restart();
+  select("dac");
+
+  EXPECT_EQ(knob(kDelay).value(), "500");
+  EXPECT_EQ(knob(kDelay).default_value(), "0");
+}
+
+TEST_F(CardDefaultsTest, TheCardsOwnDefaultWrittenBackHandsTheValueToTheCard) {
+  set(kDelay, "200");
+  set(kDelay, "500");
+  EXPECT_FALSE(saved(kDelay));
+  select("dac");
+  EXPECT_EQ(knob(kDelay).value(), "0");
+
+  set(kDelay, "500");
+  select("hat");
+  ASSERT_EQ(saved(kDelay), "500");
+  set(kDelay, "500");
+  EXPECT_FALSE(saved(kDelay));
+  select("dac");
+  EXPECT_EQ(knob(kDelay).value(), "0");
+}
+
 TEST_F(NativePlayerSettingsTest, RepeatedSnapshotsAdvanceAndPauseFreezesPosition) {
   SKIP_UNLESS_PLAYED_IN_REAL_TIME();
   ASSERT_TRUE(player_->applyConfig("output.device", testDevice(), error_)) << error_;

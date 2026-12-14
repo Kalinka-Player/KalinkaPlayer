@@ -7,6 +7,7 @@
 #include <cctype>
 #include <chrono>
 #include <condition_variable>
+#include <format>
 #include <mutex>
 #include <span>
 #include <sstream>
@@ -211,6 +212,28 @@ const char *const kFirOff = "off";
 const char *const kDirect = "output.direct_mode";
 constexpr const char *kDirectRefusal =
     "Direct output plays the samples as decoded; turn it off first";
+const char *const kFormatChangeDelay = "output.format_change_delay_ms";
+const char *const kReopenOnFormatChange = "output.reopen_on_format_change";
+
+/// The settings @p fixups decide, as the settings map holds them.
+std::map<std::string, std::string> cardSettings(const CardFixups &fixups) {
+  return {{kFormatChangeDelay, std::to_string(fixups.delayMs)},
+          {kReopenOnFormatChange, fixups.reopen ? "true" : "false"}};
+}
+
+bool cardDecides(const std::string &path) {
+  return path == kFormatChangeDelay || path == kReopenOnFormatChange;
+}
+
+/// The help's last paragraph for a setting the card decides: where its
+/// default comes from.
+std::string cardDefaultNote(const std::string &path, const CardFixups &fixups) {
+  const std::string value =
+      path == kReopenOnFormatChange ? (fixups.reopen ? "on" : "off")
+                                    : std::to_string(fixups.delayMs) + " ms";
+  return std::format("\n\nThis output’s default is {}, as for {}.", value,
+                     fixups.chosenFor);
+}
 
 std::vector<std::string> firProfiles() {
   const auto dir = dsp_profiles::directory() / "fir";
@@ -328,7 +351,7 @@ const Knob kOutputKnobs[] = {
      renderer_pb::CONFIG_FIELD_TYPE_INT,
      "ms",
      {5, 200, 5, true}},
-    {"output.format_change_delay_ms",
+    {kFormatChangeDelay,
      "Pause after a format change",
      "Wait after the audio format changes. Increase if track beginnings are "
      "cut "
@@ -337,7 +360,7 @@ const Knob kOutputKnobs[] = {
      "ms",
      {0, 2000, 50, true},
      kFormatChangeHelp},
-    {"output.reopen_on_format_change",
+    {kReopenOnFormatChange,
      "Reopen on a format change",
      "Close and reopen the sound card when the audio format changes. Some DACs "
      "need this.",
@@ -610,10 +633,8 @@ const std::map<std::string, std::string> &graphKeys() {
       {"output.dsd_gain_db", "dsd.gain_db"},
       {"output.latency_ms", "output.alsa.latency_ms"},
       {"output.period_ms", "output.alsa.period_ms"},
-      {"output.format_change_delay_ms",
-       "fixups.alsa_sleep_after_format_setup_ms"},
-      {"output.reopen_on_format_change",
-       "fixups.alsa_reopen_device_with_new_format"},
+      {kFormatChangeDelay, "fixups.alsa_sleep_after_format_setup_ms"},
+      {kReopenOnFormatChange, "fixups.alsa_reopen_device_with_new_format"},
       {"buffers.network_stream", "input.http.buffer_size"},
       {"buffers.network_request", "input.http.chunk_size"},
       {"buffers.network_dsd", "input.http.dsd_buffer_size"},
@@ -746,9 +767,6 @@ const std::map<std::string, std::string> &NativePlayer::defaultSettings() {
       // sink's own 100/25.
       {"output.latency_ms", "160"},
       {"output.period_ms", "40"},
-      // A HiFiBerry on a Pi can stay silent when audio starts before I2S syncs.
-      {"output.format_change_delay_ms", "500"},
-      {"output.reopen_on_format_change", "false"},
       {"buffers.network_stream", "768000"},
       {"buffers.network_request", "384000"},
       {"buffers.network_dsd", "4096000"},
@@ -776,8 +794,9 @@ public:
     out.set_path(section_.path);
     out.set_title(section_.title);
     out.set_description(section_.description);
+    const auto defaults = player_->defaults();
     for (const Knob &knob : section_.knobs) {
-      declare(out, knob, player_->settings_, defaultSettings());
+      declare(out, knob, player_->settings_, defaults);
     }
     if (player_->direct())
       restrictToDirect(out);
@@ -908,8 +927,19 @@ std::shared_ptr<ConfigContributor> NativePlayer::dspSettings() {
   return std::make_shared<RoomCorrectionSection>(shared_from_this());
 }
 
+std::map<std::string, std::string> NativePlayer::defaults() const {
+  auto all = defaultSettings();
+  all.merge(cardSettings(cardFixups_));
+  return all;
+}
+
 void NativePlayer::persistOverrides() const {
-  updateSettingsOverrides(settings_, defaultSettings());
+  auto unsaved = defaults();
+  // Saved even where this card's default agrees, as the next card's may not.
+  for (const std::string &path : handSet_) {
+    unsaved.erase(path);
+  }
+  updateSettingsOverrides(settings_, unsaved);
 }
 
 Config NativePlayer::graphConfig() const {
@@ -920,7 +950,8 @@ Config NativePlayer::graphConfig() const {
   return config;
 }
 
-NativePlayer::NativePlayer(asio::io_context &ioc) : ioc_(ioc) {
+NativePlayer::NativePlayer(asio::io_context &ioc, CardLookup cards)
+    : ioc_(ioc), cards_(std::move(cards)) {
   dsp_ = std::make_unique<DspSettings>([this] {
     if (player_) {
       updateRoomCorrection();
@@ -949,6 +980,9 @@ NativePlayer::NativePlayer(asio::io_context &ioc) : ioc_(ioc) {
       }
     }
     setting->second = value;
+    if (cardDecides(key)) {
+      handSet_.insert(key);
+    }
     spdlog::info("Config override {} = '{}'", key, value);
   }
   const auto &dsdMode = settings_.at("output.dsd_mode");
@@ -977,10 +1011,32 @@ void NativePlayer::updateRoomCorrection() {
   player_->setRoomEq(direct() ? peq::Settings{} : dsp_->current(), fir);
 }
 
+void NativePlayer::chooseCardFixups() {
+  const std::string &device = settings_.at("output.device");
+  const std::optional<AlsaCard> card = cards_(device);
+  const CardFixups chosen = cardFixups(card);
+  if (std::exchange(fixupsDevice_, device) != device || chosen != cardFixups_) {
+    spdlog::info(
+        "Format changes on '{}' ({}): wait {} ms, {}, as for {}", device,
+        card ? std::format("card '{}', driver '{}', bus '{}'", card->id,
+                           card->driver, card->bus)
+             : std::string("no card found"),
+        chosen.delayMs, chosen.reopen ? "reopen" : "no reopen",
+        chosen.chosenFor);
+  }
+  cardFixups_ = chosen;
+  for (const auto &[path, value] : cardSettings(chosen)) {
+    if (!handSet_.contains(path)) {
+      settings_.at(path) = value;
+    }
+  }
+}
+
 bool NativePlayer::ensurePlayer() {
   if (player_) {
     return true;
   }
+  chooseCardFixups();
   try {
     liveFir_ = std::make_shared<LiveFir>();
     const auto build = [&] {
@@ -1539,7 +1595,8 @@ void NativePlayer::fillConfig(renderer_pb::ConfigSection &out) const {
     addCapability("output.channel_counts", "PCM channel counts", widths.str());
   }
 
-  declare(out, *findKnob(kDirect), settings_, defaultSettings());
+  const auto defaults = this->defaults();
+  declare(out, *findKnob(kDirect), settings_, defaults);
 
   renderer_pb::ConfigField *mode = out.add_fields();
   mode->set_path("output.volume_mode");
@@ -1582,7 +1639,10 @@ void NativePlayer::fillConfig(renderer_pb::ConfigSection &out) const {
   for (const Knob &knob : kOutputKnobs) {
     if (std::string_view(knob.path) == kDirect)
       continue;
-    auto &field = declare(out, knob, settings_, defaultSettings());
+    auto &field = declare(out, knob, settings_, defaults);
+    if (cardDecides(knob.path))
+      field.set_help_details(field.help_details() +
+                             cardDefaultNote(knob.path, cardFixups_));
     if (std::string_view(knob.path) == kSubwooferEnabled &&
         field.value() == "false" && lacksSubwooferOutputs()) {
       field.set_read_only(true);
@@ -1651,7 +1711,19 @@ bool NativePlayer::applySetting(const std::string &path,
       !knobTakes(path, value, error)) {
     return false;
   }
+  const bool wasHandSet = handSet_.contains(path);
+  if (cardDecides(path)) {
+    // The card's own default, written back, hands the setting to the card.
+    if (value == cardSettings(cardFixups_).at(path)) {
+      handSet_.erase(path);
+    } else {
+      handSet_.insert(path);
+    }
+  }
   if (setting->second == value) {
+    if (handSet_.contains(path) != wasHandSet) {
+      persistOverrides();
+    }
     return true;  // nothing to do, and nothing to interrupt
   }
   if (path == "output.volume_mode" && value == "hardware" &&

@@ -129,7 +129,7 @@ Show an `(i)` button for these settings. The popup text is separate from the sho
 | Session start volume ceiling | When playback starts, a volume above the ceiling is lowered to it and a lower volume stays as it is. The check runs when playback starts from a stop or a long pause, not between tracks. |
 | DSD output | Plays DSF and DSDIFF files, either as DSD, which the DAC must support in the selected mode and at the track’s DSD rate, or converted to PCM. Automatic chooses for each track. Unsupported tracks fail to play. |
 | ReplayGain | The volume adjusts for each track and returns to its previous level when playback stops. Fixed output does not support ReplayGain unless a connected device controls the volume. A card mixer must report its volume in dB. |
-| Pause / reopen after format changes | Some DACs need extra time or must be reopened after a format change. Adjust these settings if tracks fail to start correctly. |
+| Pause / reopen after format changes | Some DACs need extra time or must be reopened after a format change. Adjust these settings if tracks fail to start correctly. A second paragraph gives the selected output’s default and the cards it was chosen for, such as “This output’s default is 0 ms, as for USB audio devices.” |
 | Network buffer | A larger buffer can help with an unreliable connection, but uses more memory. |
 | Daily rescan | The rescan runs between 3 and 6 in the morning, and is skipped on a night that follows another full scan. When this is off, the library is still scanned at startup, when you rescan it and when files change. |
 | File watching | Network shares may not report every change, but the nightly rescan or a manual one picks up missed changes. |
