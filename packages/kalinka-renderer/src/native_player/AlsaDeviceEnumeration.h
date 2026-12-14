@@ -52,7 +52,7 @@ struct AlsaCard {
   std::string driver;
   int index = -1;
   /// The kernel bus the card sits on: "usb", "pci", "platform"; empty when
-  /// it cannot be told, or for a sound server's control.
+  /// sysfs does not say.
   std::string bus;
 };
 
@@ -60,16 +60,20 @@ struct AlsaCard {
 /// empty when sysfs does not say.
 std::string soundCardBus(const std::filesystem::path &sysfsCard);
 
-/// The control device that goes with PCM @p pcm: its card's ("hw:CARD=D50s"
-/// for "plughw:CARD=D50s,DEV=0", "hw:1" for "hw:1,0"), else one of the same
-/// name, as "default" and "pipewire" have.
-std::string controlDeviceOf(const std::string &pcm);
+/// What a playback PCM plays through, as the PCM itself reports it.
+struct AlsaOutput {
+  /// The card its plugins lead to, without its PCMs; nullopt for one that
+  /// reaches no card, such as PipeWire's.
+  std::optional<AlsaCard> card;
+  /// The name of the PCM it reaches: the card's own ("HDMI 0", "USB Audio"),
+  /// or a plugin's ("ALSA <-> PipeWire PCM I/O Plugin").
+  std::string pcm;
+};
 
-/// The card PCM @p pcm plays through, as its control device reports it,
-/// without opening the PCM or listing the card's PCMs. For a sound server's
-/// control ("pipewire") this is the server, with no index or bus; nullopt when
-/// there is no control at all.
-std::optional<AlsaCard> cardBehind(const std::string &pcm);
+/// Opens @p pcm for a moment, without waiting for a busy device, and asks it
+/// what it plays through: an alias, `plug` or `dmix` answers for what it
+/// leads to. nullopt when it does not open.
+std::optional<AlsaOutput> outputBehind(const std::string &pcm);
 
 /// Canonical playback name; migrates the Pi's unusable raw HDMI output to framing.
 /// Unknown or disconnected cards keep their existing selection.

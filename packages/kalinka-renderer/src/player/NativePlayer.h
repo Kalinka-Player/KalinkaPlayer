@@ -53,9 +53,9 @@ struct FirFilterBank;
  * file in one step.
  *
  * The format-change wait and reopen default per output (see CardFixups): the
- * card behind the device is told each time the graph is built, so a new device
- * brings its own. Written by hand, they keep their value on every device until
- * the selected card's own default is written back.
+ * device is asked what it plays through each time the graph is built, so a new
+ * device brings its own. Written by hand, they keep their value on every device
+ * until the selected output's own default is written back.
  *
  * The config plane's paths are the renderer's own; the keys the graph is built
  * with are the backend's, and stay behind them.
@@ -73,14 +73,14 @@ class NativePlayer : public Player,
                      public CapabilitySource,
                      public std::enable_shared_from_this<NativePlayer> {
 public:
-  /// Which card a PCM plays through, if any can be told.
-  using CardLookup =
-      std::function<std::optional<AlsaCard>(const std::string &pcm)>;
+  /// What a PCM plays through, if it can be told.
+  using OutputLookup =
+      std::function<std::optional<AlsaOutput>(const std::string &pcm)>;
 
-  /// @param cards Tells the card behind the configured device; ALSA's own
-  /// unless a test stands in.
+  /// @param outputs Tells what the configured device plays through; ALSA's
+  /// own unless a test stands in.
   explicit NativePlayer(boost::asio::io_context &ioc,
-                        CardLookup cards = cardBehind);
+                        OutputLookup outputs = outputBehind);
   ~NativePlayer() override;
 
   void setStateSink(StateSink sink) override;
@@ -131,7 +131,8 @@ private:
   };
 
   bool ensurePlayer();
-  /// Tells the configured device's card and takes its fixups as the defaults.
+  /// Tells what the configured device plays through and takes its fixups as
+  /// the defaults.
   void chooseCardFixups();
   bool lacksSubwooferOutputs() const;
   void rebuildPlayer();
@@ -165,9 +166,9 @@ private:
   /// Ids rise with append order, so becoming current retires earlier streams.
   void forgetSourcesBefore(StreamId streamId);
 
-  /// The defaults no card decides.
+  /// The defaults no output decides.
   static const std::map<std::string, std::string> &defaultSettings();
-  /// Every setting's default, the selected card's fixups among them.
+  /// Every setting's default, the selected output's fixups among them.
   std::map<std::string, std::string> defaults() const;
   void persistOverrides() const;
   /// Whatever section declared the path, the values live here.
@@ -193,11 +194,11 @@ private:
   std::unique_ptr<DspSettings> dsp_;
   std::shared_ptr<FirFilterBank> firFilter_;
   std::shared_ptr<LiveFir> liveFir_;
-  const CardLookup cards_;
+  const OutputLookup outputs_;
   CardFixups cardFixups_ = cardFixups(std::nullopt);
   /// The device cardFixups_ were chosen for.
   std::string fixupsDevice_;
-  /// Settings a card decides that were written by hand.
+  /// Settings an output decides that were written by hand.
   std::set<std::string> handSet_;
   std::map<std::string, std::string> settings_ = defaults();
   // Never merged into settings_: that is the configured value, which the

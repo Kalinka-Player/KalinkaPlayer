@@ -279,16 +279,19 @@ and leave the one playing alone. The schema says so per field, so the settings
 page can warn first.
 
 `output.format_change_delay_ms` and `output.reopen_on_format_change` default
-per output. Each time the graph is built, the renderer asks the ALSA control of
-`output.device` which card it is and looks it up by card id and driver.
+per output. Each time the graph is built, the renderer opens `output.device`
+for a moment and asks it which PCM and card it plays through, so an alias or
+`pcm.!default` in asound.conf answers for the device it leads to. The PCM's name
+and the card's id and driver are then looked up. HDMI outputs wait 500 ms, as
+a TV or receiver locks to each new format, whatever card they are on.
 HiFiBerry and other Raspberry Pi audio boards wait 500 ms for their clock. USB
 audio devices and built-in HD Audio cards wait 0 ms. PipeWire is reopened for
 a new format and keeps the wait. A card not in the list waits 0 ms on a USB or
-PCI bus and 500 ms on any other. An output whose card cannot be told waits
-500 ms too. The log names the card and what was chosen, and the field's help
-says which default applies. A value written by hand stays on every device,
-saved even where a card's default matches it, until the selected card's own
-default is written back.
+PCI bus and 500 ms on any other. An output that does not open, or reaches no
+card, waits 500 ms too. The log names the PCM, the card and what was chosen,
+and the field's help says which default applies. A value written by hand stays
+on every device, saved even where an output's default matches it, until the
+selected output's own default is written back.
 
 The Core also adds **ReplayGain** (`core.output.replaygain`) to each renderer's
 settings: **Disabled** (default), **Album level**, or **Track level**. It works

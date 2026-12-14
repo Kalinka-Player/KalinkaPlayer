@@ -1,5 +1,4 @@
 #include "AlsaVolumeControl.h"
-#include "AlsaDeviceEnumeration.h"
 #include "Log.h"
 #include "PlaybackPcm.h"
 
@@ -60,6 +59,33 @@ bool playbackVolumeAmong(const std::string &element,
 }
 
 namespace {
+
+// Derive the ALSA *mixer* card name from a PCM device name. The mixer attaches
+// to a control device (e.g. "hw:CARD=foo" or "default"), not to the PCM string.
+std::string deriveMixerCard(const std::string &pcm) {
+  auto cardPos = pcm.find("CARD=");
+  if (cardPos != std::string::npos) {
+    std::string rest = pcm.substr(cardPos + 5);
+    auto comma = rest.find(',');
+    if (comma != std::string::npos) {
+      rest = rest.substr(0, comma);
+    }
+    return "hw:CARD=" + rest;
+  }
+  // Index forms like "hw:0,0" / "plughw:0,0" → "hw:0".
+  for (const std::string &prefix : {std::string("plughw:"), std::string("hw:")}) {
+    if (pcm.rfind(prefix, 0) == 0) {
+      std::string rest = pcm.substr(prefix.size());
+      auto comma = rest.find(',');
+      if (comma != std::string::npos) {
+        rest = rest.substr(0, comma);
+      }
+      return "hw:" + rest;
+    }
+  }
+  // "default", "pulse", "pipewire", … — hand to the mixer as-is.
+  return pcm.empty() ? "default" : pcm;
+}
 
 bool soundServerCard(snd_mixer_t *mixer, const std::string &card) {
   snd_hctl_t *hctl = nullptr;
@@ -148,8 +174,7 @@ AlsaVolumeControl::~AlsaVolumeControl() {
 
 bool AlsaVolumeControl::openMixer(const std::string &deviceName,
                                   const std::string &controlName) {
-  // The mixer attaches to a control device, not to the PCM.
-  const std::string card = controlDeviceOf(deviceName);
+  const std::string card = deriveMixerCard(deviceName);
 
   int err = snd_mixer_open(&mixer_, 0);
   if (err < 0) {
