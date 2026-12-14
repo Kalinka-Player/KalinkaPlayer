@@ -130,6 +130,32 @@ async def test_tracks_carry_their_tags_and_covers(tmp_path, stick):
     assert freddie.album.title == "Kind of Blue"
 
 
+async def test_a_track_says_the_format_its_file_keeps(tmp_path, stick):
+    soundfile.write(str(stick / "Studio.flac"), np.zeros(9600, dtype="int32"), 96000, subtype="PCM_24")
+    soundfile.write(
+        str(stick / "Small.ogg"), np.zeros(4410, dtype="float32"), 44100, format="OGG", subtype="VORBIS"
+    )
+    (stick / "Torn.mp3").write_bytes(b"not an mp3")
+    drives = _drives(tmp_path, [_volume(stick, "3A1F", "SANDISK")])
+
+    listing = await drives.browse(ids.catalog_id(ids.ROOT))
+
+    stored = {
+        item.name: (t.mime_type, t.audio_codec, t.sample_rate, t.bits_per_sample)
+        for item in listing.items
+        if (t := item.track)
+    }
+    assert stored == {
+        "Loose": ("audio/flac", "flac", 44100, 16),
+        "Small": ("audio/ogg", "vorbis", 44100, None),
+        "Studio": ("audio/flac", "flac", 96000, 24),
+        # Its name is all a file that will not parse says of itself.
+        "Torn": ("audio/mpeg", None, None, None),
+    }
+    queued = (await drives.get(ids.track_id(str(stick / "Studio.flac")))).track
+    assert (queued.sample_rate, queued.bits_per_sample) == (96000, 24)
+
+
 async def test_several_drives_are_listed_one_each(tmp_path, stick):
     other = tmp_path / "other"
     other.mkdir()
@@ -160,7 +186,11 @@ async def test_each_row_names_what_to_draw_where_it_has_no_art(tmp_path, stick):
 
 
 async def test_catalogs_follow_whether_a_drive_is_mounted(tmp_path, stick):
-    assert _drives(tmp_path, [_volume(stick, "3A1F", "SANDISK")]).capabilities() == {ModuleCapability.CATALOGS}
+    assert _drives(tmp_path, [_volume(stick, "3A1F", "SANDISK")]).capabilities() == {
+        ModuleCapability.CATALOGS,
+        # A file's format is its own, so a queued track of a drive keeps it.
+        ModuleCapability.FIXED_TRACK_FORMAT,
+    }
     internal = _volume(tmp_path, "internal", "Internal storage", VolumeKind.INTERNAL)
     assert _drives(tmp_path, [internal]).capabilities() == frozenset()
     gone = _volume(stick, "3A1F", "SANDISK", state=VolumeState.UNMOUNTED)

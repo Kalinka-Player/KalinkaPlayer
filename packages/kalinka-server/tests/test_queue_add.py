@@ -14,6 +14,9 @@ from kalinka_plugin_sdk.datamodel import (
     Track,
 )
 
+from kalinka_plugin_sdk.inputmodule import InputModule, ModuleCapability
+from kalinka_plugin_sdk.track_format import FIELDS as FORMAT_FIELDS
+
 from kalinka_server.queue_add import CONTAINER_LIMIT, tracks_for
 
 
@@ -220,3 +223,49 @@ async def test_what_a_container_adds_is_held_to_the_limit():
     )
 
     assert len(tracks) == CONTAINER_LIMIT
+
+
+FORMAT = {
+    "mime_type": "audio/flac",
+    "audio_codec": "flac",
+    "sample_rate": 96000,
+    "bits_per_sample": 24,
+}
+
+
+class _FormatModule(InputModule):
+    """A source whose every track states a format, and that says, or does
+    not, that the format is the track's own."""
+
+    def __init__(self, name, capabilities=()):
+        self._name = name
+        self._capabilities = frozenset(capabilities)
+
+    def module_name(self):
+        return self._name
+
+    def capabilities(self):
+        return self._capabilities
+
+    async def get_all(self, entity_ids):
+        items = [_track_item(self._name, entity_id.id) for entity_id in entity_ids]
+        for item in items:
+            item.track = item.track.model_copy(update=FORMAT)
+        return items
+
+
+async def test_a_kept_track_keeps_its_format_only_where_it_is_the_tracks_own():
+    container = _Container([_track_item("localfiles", "l1"), _track_item("qobuz", "q1")])
+    modules = {
+        "localfiles": _FormatModule("localfiles", {ModuleCapability.FIXED_TRACK_FORMAT}),
+        # A streaming source's format follows its quality setting.
+        "qobuz": _FormatModule("qobuz", {ModuleCapability.CATALOGS}),
+    }
+
+    own, chosen = await tracks_for(
+        ["kalinka:collections:playlist:c1"], *_resolvers(container, modules)
+    )
+
+    assert own.model_dump(include=set(FORMAT_FIELDS)) == FORMAT
+    assert chosen.model_dump(include=set(FORMAT_FIELDS)) == dict.fromkeys(FORMAT)
+    assert chosen.title == "q1"

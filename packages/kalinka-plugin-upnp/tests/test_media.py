@@ -157,6 +157,64 @@ def test_missing_metadata_uses_url_path(extension, format):
     assert media.duration_ms == 0
 
 
+def _stored(track):
+    return (track.mime_type, track.audio_codec, track.sample_rate, track.bits_per_sample)
+
+
+@pytest.mark.parametrize(
+    "declared, attributes, stored",
+    [
+        (
+            "audio/x-flac",
+            'sampleFrequency="96000" bitsPerSample="24"',
+            ("audio/flac", "flac", 96000, 24),
+        ),
+        ("audio/wav", 'sampleFrequency="44100"', ("audio/wav", "pcm", 44100, None)),
+        (
+            "audio/mpeg",
+            'sampleFrequency="44100" bitsPerSample="16"',
+            ("audio/mpeg", "mp3", 44100, None),
+        ),
+        # Ogg and MP4 name no codec, so a depth beside them may be a decoder's.
+        (
+            "audio/ogg",
+            'sampleFrequency="48000" bitsPerSample="16"',
+            ("audio/ogg", None, 48000, None),
+        ),
+        (
+            "audio/mp4",
+            'sampleFrequency="44100" bitsPerSample="16"',
+            ("audio/mp4", None, 44100, None),
+        ),
+        (
+            "audio/dsf",
+            'sampleFrequency="2822400" bitsPerSample="8"',
+            ("audio/x-dsf", "dsd", 2822400, 1),
+        ),
+        ("application/dash+xml", "", (None, None, None, None)),
+        (
+            "audio/flac",
+            'sampleFrequency="96k" bitsPerSample="-24"',
+            ("audio/flac", "flac", None, None),
+        ),
+    ],
+)
+def test_a_track_says_the_format_its_resource_declares(declared, attributes, stored):
+    uri = "http://media.test/stream"
+    metadata = DIDL.replace(
+        '<res protocolInfo="http-get:*:audio/mpeg:*" duration="0:01:00">http://media.test/other.mp3</res>',
+        f'<res protocolInfo="http-get:*:{declared}:*" {attributes}>{uri}</res>',
+    )
+
+    assert _stored(Media.parse(uri, metadata).track) == stored
+
+
+def test_a_track_without_metadata_says_what_its_name_does():
+    track = Media.parse("https://media.test/A%20song.flac", "").track
+
+    assert _stored(track) == ("audio/flac", "flac", None, None)
+
+
 @pytest.mark.parametrize(
     "uri",
     [

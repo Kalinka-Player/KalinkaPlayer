@@ -20,7 +20,8 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-    "kalinka-plugin-sdk>=3.18,<4",
+    # >=3.28: track_format says what a listing may state of a track's format.
+    "kalinka-plugin-sdk>=3.28,<4",
     "aiohttp>=3.10,<4",
     "defusedxml>=0.7,<1",
 ]

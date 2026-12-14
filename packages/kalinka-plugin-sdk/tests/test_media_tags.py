@@ -35,6 +35,18 @@ def _png(width=300, height=300, colour=(200, 30, 50)) -> bytes:
     return out.getvalue()
 
 
+def _dsf(bit_order: int) -> bytes:
+    """A stereo DSD64 file of one block, its samples all silence."""
+    block = 4096
+    data = bytes([0x69]) * (block * 2)
+    fmt = b"fmt " + struct.pack(
+        "<QIIIIIIQII", 52, 1, 0, 2, 2, 2822400, bit_order, block * 8, block, 0
+    )
+    body = b"data" + struct.pack("<Q", 12 + len(data)) + data
+    size = 28 + len(fmt) + len(body)
+    return b"DSD " + struct.pack("<QQQ", 28, size, 0) + fmt + body
+
+
 def _flac(path, cover=None, **tags):
     soundfile.write(str(path), np.zeros(44100, dtype="int16"), 44100, format="FLAC")
     flac = FLAC(str(path))
@@ -74,6 +86,8 @@ def test_a_tagged_flac_is_summarised(tmp_path):
         duration_s=pytest.approx(1.0, abs=0.01),
         codec="flac",
         has_cover=True,
+        sample_rate=44100,
+        bits_per_sample=16,
     )
     assert read_cover(str(path)) == _png()
 
@@ -108,6 +122,7 @@ def test_a_tagged_musepack_is_summarised(tmp_path):
         duration_s=pytest.approx(6.0, abs=0.01),
         codec="musepack",
         has_cover=True,
+        sample_rate=44100,
     )
     assert read_cover(str(path)) == _png()
 
@@ -153,6 +168,53 @@ def test_an_untagged_file_has_an_empty_summary(tmp_path):
 
     assert summary.title is None and summary.codec == "pcm" and not summary.has_cover
     assert read_cover(str(path)) is None
+
+
+@pytest.mark.parametrize(
+    "name, subtype, rate, bits",
+    [
+        ("take.flac", "PCM_24", 96000, 24),
+        ("take.wav", "PCM_24", 192000, 24),
+        ("take.wav", "PCM_16", 48000, 16),
+    ],
+)
+def test_a_summary_says_the_rate_and_depth_a_file_keeps(
+    tmp_path, name, subtype, rate, bits
+):
+    path = tmp_path / name
+    soundfile.write(str(path), np.zeros(rate // 10, dtype="int32"), rate, subtype=subtype)
+
+    summary = read_summary(str(path))
+
+    assert (summary.sample_rate, summary.bits_per_sample) == (rate, bits)
+
+
+def test_a_lossy_file_has_a_rate_and_no_depth(tmp_path):
+    path = tmp_path / "take.ogg"
+    soundfile.write(
+        str(path), np.zeros(4410, dtype="float32"), 44100, format="OGG", subtype="VORBIS"
+    )
+
+    summary = read_summary(str(path))
+
+    assert (summary.codec, summary.sample_rate, summary.bits_per_sample) == (
+        "vorbis",
+        44100,
+        None,
+    )
+
+
+def test_a_dsf_file_is_one_bit_whatever_its_bit_order(tmp_path):
+    path = tmp_path / "take.dsf"
+    path.write_bytes(_dsf(bit_order=8))
+
+    summary = read_summary(str(path))
+
+    assert (summary.codec, summary.sample_rate, summary.bits_per_sample) == (
+        "dsd",
+        2822400,
+        1,
+    )
 
 
 def test_a_file_that_is_not_what_its_name_says_is_skipped(tmp_path):

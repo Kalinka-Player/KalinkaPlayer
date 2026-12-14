@@ -10,6 +10,11 @@ ask one source for another's ids.
 
 Only metadata is looked up here; the queue asks a track's module for its
 source when the track plays.
+
+A kept track outlives the listing it came from. It keeps its format only
+where the module says the format is the track's own: one that follows a
+setting, as a streaming service's does, would go on being shown after the
+setting changed.
 """
 
 from __future__ import annotations
@@ -19,9 +24,11 @@ from collections import defaultdict
 from typing import Callable, Dict, List, Optional, Sequence
 
 from kalinka_plugin_sdk.datamodel import EntityId, EntityType, Track
-from kalinka_plugin_sdk.inputmodule import InputModule
+from kalinka_plugin_sdk.inputmodule import InputModule, ModuleCapability
+from kalinka_plugin_sdk.track_format import FIELDS as FORMAT_FIELDS
 
 from .browse_source import BrowseSource
+from .module_capabilities import capabilities_of
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -68,9 +75,9 @@ async def tracks_for(
 
     resolved: Dict[str, Track] = {}
     for source, distinct in by_source.items():
-        for item in await module_for(source).get_all(list(distinct.values())):
-            if item.track is not None:
-                resolved[item.id.to_string] = item.track
+        resolved.update(
+            await tracks_to_keep(module_for(source), list(distinct.values()))
+        )
 
     tracks = [
         resolved[entity_id.to_string]
@@ -84,6 +91,27 @@ async def tracks_for(
             len(wanted),
         )
     return tracks
+
+
+async def tracks_to_keep(
+    module: InputModule, wanted: Sequence[EntityId]
+) -> Dict[str, Track]:
+    """A module's tracks as a queue or a collection keeps them.
+
+    @param module The module that owns every id in ``wanted``.
+    @param wanted The track ids to look up, through ``get_all``.
+    @return Each track the module returned, by its id as a string, without
+        its format unless the module reports ``FIXED_TRACK_FORMAT``.
+    """
+    fixed = ModuleCapability.FIXED_TRACK_FORMAT.value in capabilities_of(module)
+    without_format = dict.fromkeys(FORMAT_FIELDS)
+    return {
+        item.id.to_string: (
+            item.track if fixed else item.track.model_copy(update=without_format)
+        )
+        for item in await module.get_all(list(wanted))
+        if item.track is not None
+    }
 
 
 async def _contents(source: BrowseSource, container: EntityId) -> List[EntityId]:

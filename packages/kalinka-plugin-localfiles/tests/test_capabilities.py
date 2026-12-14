@@ -1,12 +1,17 @@
-"""My Library always has catalogs and keeps favourites; AI search and
-continuation are reported only while the setting gave the module a searcher."""
+"""My Library always has catalogs, keeps favourites and states a file's own
+format; AI search and continuation are reported only while the setting gave
+the module a searcher."""
 
 from kalinka_plugin_sdk.inputmodule import ModuleCapability
 
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.localfiles import LocalFilesInputModule
 
-ALWAYS = {ModuleCapability.CATALOGS, ModuleCapability.FAVORITES}
+ALWAYS = {
+    ModuleCapability.CATALOGS,
+    ModuleCapability.FAVORITES,
+    ModuleCapability.FIXED_TRACK_FORMAT,
+}
 
 
 def _module(tmp_path, queues):

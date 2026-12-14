@@ -15,6 +15,10 @@ streams the renderer plays. Extensionless URLs need a
 supported MIME type in the matching DIDL `res` element. The URL must be
 reachable from the renderer and support byte ranges for seeking.
 
+The track says the format its `res` element declares: the media type, the
+codec where the type names one, `sampleFrequency`, and `bitsPerSample` for a
+codec that keeps a bit depth.
+
 DSD playback follows the renderer's DSD output setting, and is limited to
 mono/stereo DSF and uncompressed DSDIFF; DST-compressed `.dff` is refused. See the
 [renderer settings](../kalinka-renderer/README.md#settings).

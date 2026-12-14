@@ -21,6 +21,7 @@ from mutagen.flac import FLAC, Picture
 from mutagen.id3 import PictureType
 from mutagen.mp3 import MP3
 
+from ..track_format import track_format
 from .adts import AdtsFile
 from .formats import media_type_of
 from .mp4 import open_mp4_audio
@@ -148,6 +149,10 @@ class TagSummary:
     duration_s: Optional[float] = None
     codec: Optional[str] = None
     has_cover: bool = False
+    #: SDK 3.28. Hz, and the depth the audio is kept at: 1 for DSD, None for
+    #: a lossy codec.
+    sample_rate: Optional[int] = None
+    bits_per_sample: Optional[int] = None
 
 
 _ID3_FIELDS = {
@@ -291,6 +296,12 @@ def read_summary(path: str) -> Optional[TagSummary]:
             return None
     info = getattr(parsed, "info", None)
     length = getattr(info, "length", None)
+    codec = reader.codec(parsed)
+    stored = track_format(
+        audio_codec=codec,
+        sample_rate=getattr(info, "sample_rate", None),
+        bits_per_sample=getattr(info, "bits_per_sample", None),
+    )
     return TagSummary(
         title=values.get("title"),
         artist=values.get("artist"),
@@ -300,8 +311,10 @@ def read_summary(path: str) -> Optional[TagSummary]:
         disc_number=_number(values.get("disc")),
         year=_year(values.get("date")),
         duration_s=float(length) if length else None,
-        codec=reader.codec(parsed),
+        codec=codec,
         has_cover=reader.cover(parsed) is not None,
+        sample_rate=stored["sample_rate"],
+        bits_per_sample=stored["bits_per_sample"],
     )
 
 

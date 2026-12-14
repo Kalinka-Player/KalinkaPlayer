@@ -85,6 +85,7 @@ from .storage import (
 from .ipc import RequestChannel
 from .vouched_tracks import VouchedTrack, VouchedTracks
 from .scan_control import ScanControl
+from .track_format import stored_format
 from .input_module_db import (
     FolderSummary,
     ListingFilter,
@@ -495,9 +496,13 @@ class LocalFilesInputModule(InputModule):
         return DISPLAY_NAME
 
     def capabilities(self) -> FrozenSet[ModuleCapability]:
-        """Catalogs and favourites always; AI search and continuation only
-        while the setting gave this module a searcher."""
-        always = {ModuleCapability.CATALOGS, ModuleCapability.FAVORITES}
+        """Catalogs, favourites and a file's own format always; AI search
+        and continuation only while the setting gave this module a searcher."""
+        always = {
+            ModuleCapability.CATALOGS,
+            ModuleCapability.FAVORITES,
+            ModuleCapability.FIXED_TRACK_FORMAT,
+        }
         if self._has_searcher():
             return frozenset(
                 always | {ModuleCapability.AI_SEARCH, ModuleCapability.CONTINUATION}
@@ -1945,6 +1950,7 @@ class LocalFilesInputModule(InputModule):
             disc_number=track.get("disc_number"),
             album=album,
             image=own_cover or album_cover,
+            **stored_format(track),
         )
 
         # Add performer if available

@@ -111,7 +111,7 @@ class DrivesModule(InputModule):
 
     def capabilities(self) -> FrozenSet[ModuleCapability]:
         if self._enabled() and self._drives():
-            return frozenset({ModuleCapability.CATALOGS})
+            return frozenset({ModuleCapability.CATALOGS, ModuleCapability.FIXED_TRACK_FORMAT})
         return frozenset()
 
     def count(self) -> Optional[int]:
@@ -277,6 +277,10 @@ class DrivesModule(InputModule):
             disc_number=summary.disc_number,
             performer=Artist(id=ids.artist_id(summary.artist), name=summary.artist) if summary.artist else None,
             album=album,
+            mime_type=media_type_of(entry.path),
+            audio_codec=summary.codec,
+            sample_rate=summary.sample_rate,
+            bits_per_sample=summary.bits_per_sample,
         )
 
     def _track_item(self, entry: FileEntry, summary: Optional[TagSummary], folder_has_images: bool) -> BrowseItem:

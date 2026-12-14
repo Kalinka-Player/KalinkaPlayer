@@ -65,7 +65,8 @@ dependencies = [
     # >=3.24: ContinuationRequest, InputModule.continue_queue and KeepPlayingChangedEvent for Keep playing.
     # >=3.25: SignalStep.bit_perfect for the signal path trace.
     # >=3.26: downloads.download_file fetches the text model.
-    "kalinka-plugin-sdk[media]>=3.26,<4",
+    # >=3.28: TagSummary says a file's sample rate and bit depth.
+    "kalinka-plugin-sdk[media]>=3.28,<4",
 ]
 dynamic = ["version"]
 
