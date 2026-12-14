@@ -123,18 +123,12 @@ def test_playback_waits_out_a_share_that_stops_answering(
             if level == "WARNING" and f" smb_transport: {location} sent nothing" in text
         ]
 
-    def wrong() -> list[str]:
-        return [
-            text
-            for level, text in kalinka.log_records(log_from)
-            if level in ("ERROR", "CRITICAL") or "Traceback (most recent call" in text
-        ]
-
     wait_until(
-        lambda: silences() or wrong(),
+        lambda: silences() or kalinka.faults(log_from),
         timeout=LOG_TIMEOUT_S,
         what="the server to log the share's silence",
     )
-    assert not wrong(), "the server logged:\n" + "\n".join(wrong())
+    wrong = kalinka.faults(log_from)
+    assert not wrong, "the server logged:\n" + "\n".join(wrong)
     assert silences(), f"no warning names {location}"
     logger.info("the server warned:\n%s", "\n".join(silences()))
