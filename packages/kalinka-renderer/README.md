@@ -278,6 +278,18 @@ the network settings apply to each track handed to the renderer after the change
 and leave the one playing alone. The schema says so per field, so the settings
 page can warn first.
 
+`output.format_change_delay_ms` and `output.reopen_on_format_change` default
+per output. Each time the graph is built, the renderer asks the ALSA control of
+`output.device` which card it is and looks it up by card id and driver.
+HiFiBerry and other Raspberry Pi audio boards wait 500 ms for their clock. USB
+audio devices and built-in HD Audio cards wait 0 ms. PipeWire is reopened for
+a new format and keeps the wait. A card not in the list waits 0 ms on a USB or
+PCI bus and 500 ms on any other. An output whose card cannot be told waits
+500 ms too. The log names the card and what was chosen, and the field's help
+says which default applies. A value written by hand stays on every device,
+saved even where a card's default matches it, until the selected card's own
+default is written back.
+
 The Core also adds **ReplayGain** (`core.output.replaygain`) to each renderer's
 settings: **Disabled** (default), **Album level**, or **Track level**. It works
 with every volume control except Fixed output, and with a connected device such
@@ -310,7 +322,7 @@ Under `$KALINKA_PREFIX/var/lib/kalinka-renderer` (`KALINKA_PREFIX` defaults to
 - `renderer_id` — stable identity, minted on first run. Cores tell renderers
   apart by it, so losing it makes this renderer look new.
 - `config_overrides` — `key=value` lines, only for settings that differ from
-  the defaults.
+  the defaults, and the format-change settings written by hand.
 
 If the directory is not writable the renderer still runs, with an ephemeral id
 and settings that last only for the run.
