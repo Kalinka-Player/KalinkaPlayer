@@ -7,10 +7,14 @@ the test writes files into that directory and the server sees them at once.
 
 from __future__ import annotations
 
+import os
+import signal
 import socket
 import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 _CONTEXT = Path(__file__).with_name("smb")
 _IMAGE = "localhost/kalinka-system-test-smb"
@@ -64,8 +68,48 @@ class SambaShare:
     def stop(self) -> None:
         _podman("rm", "-f", self._name, check=False)
 
+    @contextmanager
+    def stalled(self) -> Iterator[None]:
+        """Samba held where it stands, as a NAS that hangs: connections to it
+        stay open and nothing on them is answered. It carries on from there
+        once the block ends.
+
+        ``podman pause`` needs cgroups a rootless container may not have, so
+        each of the container's processes is stopped instead. A process forked
+        while they were being listed is found by listing them again.
+        """
+        stopped: set[int] = set()
+        try:
+            while new := self._processes() - stopped:
+                for pid in new:
+                    _signal(pid, signal.SIGSTOP)
+                stopped |= new
+            yield
+        finally:
+            for pid in stopped:
+                _signal(pid, signal.SIGCONT)
+
     def logs(self) -> str:
         return _podman("logs", self._name, check=False)
+
+    def _processes(self) -> set[int]:
+        """The container's first process on this host and all it descends to."""
+        first = int(
+            _podman("inspect", "--format", "{{.State.Pid}}", self._name).split()[0]
+        )
+        children: dict[int, list[int]] = {}
+        for stat in Path("/proc").glob("[0-9]*/stat"):
+            try:
+                fields = stat.read_text().rpartition(")")[2].split()
+            except OSError:
+                continue
+            children.setdefault(int(fields[1]), []).append(int(stat.parent.name))
+        found, waiting = set(), [first]
+        while waiting:
+            pid = waiting.pop()
+            found.add(pid)
+            waiting.extend(children.get(pid, ()))
+        return found
 
 
 def _podman(*args: str, check: bool = True) -> str:
@@ -78,6 +122,13 @@ def _podman(*args: str, check: bool = True) -> str:
             f"{result.stdout}{result.stderr}"
         )
     return result.stdout + result.stderr
+
+
+def _signal(pid: int, sig: signal.Signals) -> None:
+    try:
+        os.kill(pid, sig)
+    except ProcessLookupError:
+        pass
 
 
 def _accepting(port: int) -> bool:

@@ -1,6 +1,6 @@
 # System test
 
-A full-stack check of the localfiles module: a Kalinka server of its own in a throwaway fakeroot, a Samba server in a rootless podman container, and ten public-domain recordings split between a local folder and the share. It waits for the real indexer, enricher and CLAP embedder to finish, then checks name search, AI search, the content route, the URL a renderer is handed, and that removing and restoring a track is seen through inotify (local folder) or the startup scan after an in-app restart (share).
+A full-stack check of the localfiles module: a Kalinka server of its own in a throwaway fakeroot, a Samba server in a rootless podman container, and ten public-domain recordings split between a local folder and the share. It waits for the real indexer, enricher and CLAP embedder to finish, then checks name search, AI search, the content route, the URL a renderer is handed, and that removing and restoring a track is seen through inotify (local folder) or the startup scan after an in-app restart (share). Last, it plays a track from the share range by range, as a renderer does, while Samba is held for a minute with its connections open: playback has to carry on once the share answers, and the server's log for that minute may hold warnings but no error and no traceback.
 
 It is opt-in because it is slow and needs the outside world: podman, network access to archive.org, MusicBrainz and the model release, a few minutes of CPU for embedding, and on the first run roughly 800 MB of models.
 
