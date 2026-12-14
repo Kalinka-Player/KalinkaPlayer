@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -276,6 +277,7 @@ std::optional<AlsaCard> readCard(int index) {
                 snd_ctl_card_info_get_name(info), {}};
   card.driver = snd_ctl_card_info_get_driver(info);
   card.index = index;
+  card.bus = soundCardBus("/sys/class/sound/card" + std::to_string(index));
   int device = -1;
   while (snd_ctl_pcm_next_device(ctl.get(), &device) >= 0 && device >= 0) {
     std::optional<std::string> name =
@@ -391,6 +393,49 @@ std::string playbackDeviceName(const std::string &name) {
   if (!name.starts_with("hw:"))
     return playbackDeviceName(name, {});
   return playbackDeviceName(name, listAlsaCards());
+}
+
+std::string soundCardBus(const std::filesystem::path &sysfsCard) {
+  std::error_code error;
+  const auto subsystem =
+      std::filesystem::read_symlink(sysfsCard / "device" / "subsystem", error);
+  return error ? std::string() : subsystem.filename().string();
+}
+
+std::string controlDeviceOf(const std::string &pcm) {
+  const size_t card = pcm.find("CARD=");
+  if (card != std::string::npos) {
+    const std::string rest = pcm.substr(card + 5);
+    return "hw:CARD=" + rest.substr(0, rest.find(','));
+  }
+  for (const char *prefix : {"plughw:", "hw:"}) {
+    if (pcm.starts_with(prefix)) {
+      const std::string rest = pcm.substr(std::strlen(prefix));
+      return "hw:" + rest.substr(0, rest.find(','));
+    }
+  }
+  return pcm.empty() ? "default" : pcm;
+}
+
+std::optional<AlsaCard> cardBehind(const std::string &pcm) {
+  snd_ctl_t *raw = nullptr;
+  if (snd_ctl_open(&raw, controlDeviceOf(pcm).c_str(), 0) < 0) {
+    return std::nullopt;
+  }
+  Ctl ctl(raw);
+  snd_ctl_card_info_t *info = nullptr;
+  snd_ctl_card_info_alloca(&info);
+  if (snd_ctl_card_info(ctl.get(), info) < 0) return std::nullopt;
+  AlsaCard reported{snd_ctl_card_info_get_id(info),
+                    snd_ctl_card_info_get_name(info), {}};
+  reported.driver = snd_ctl_card_info_get_driver(info);
+  // A plugin's control may report any card number; only a card that answers
+  // to it by the same id is the one behind it.
+  if (const int index = snd_ctl_card_info_get_card(info); index >= 0) {
+    std::optional<AlsaCard> card = readCard(index);
+    if (card && card->id == reported.id) return card;
+  }
+  return reported;
 }
 
 std::vector<AlsaPcmDevice> listAlsaPcmDevices() {
