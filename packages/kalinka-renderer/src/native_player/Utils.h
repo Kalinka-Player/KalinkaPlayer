@@ -50,6 +50,11 @@ CombinedStopToken<sizeof...(Tokens)> combineStopTokens(Tokens... tokens) {
   return CombinedStopToken<sizeof...(Tokens)>(tokens...);
 }
 
+/**
+ * @brief Carries one request at a time from the thread that asks to the thread
+ * that answers. There is one slot for the answer, so a second requester's
+ * sendValue() overwrites an answer the first has not read yet.
+ */
 template <typename SignalType> class Signal {
 private:
   std::stop_source signalStopSource;
@@ -57,7 +62,7 @@ private:
   mutable std::mutex mutex;
 
   std::optional<SignalType> value;
-  SignalType ackValue;
+  SignalType ackValue{};
   SignalType finalAck{};
   // Set once the answering thread has gone: nothing is waited for any more.
   bool closed = false;
@@ -87,8 +92,8 @@ public:
 
   SignalType getResponse(std::stop_token stopToken) {
     std::unique_lock lock(mutex);
-    cv.wait(lock, stopToken, [this] { return closed || !value.has_value(); });
-    if (stopToken.stop_requested()) {
+    if (!cv.wait(lock, stopToken,
+                 [this] { return closed || !value.has_value(); })) {
       return SignalType();
     }
     return ackValue;
