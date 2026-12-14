@@ -4,9 +4,8 @@ One server from this checkout for the whole run, started through
 scripts/dev_run.sh in a throwaway prefix on a free port on lo, with an album
 of short FLAC files the tests write as its library. Nothing optional is on, so
 a venv fresh from ``make dev-setup`` is all it needs, and nothing it depends
-on is past the machine: the library's online lookups, the plugin catalog and
-Jamendo are off, and the release check, which has no switch, only logs a
-warning when GitHub is out of reach.
+on is past the machine: the library's online lookups, the plugin catalog,
+Jamendo and the release check are off.
 """
 
 from __future__ import annotations
@@ -41,6 +40,7 @@ def kalinka(tmp_path_factory, report_server_log) -> KalinkaInstance:
     instance.configure(
         {
             "base_config.server.plugin_catalog_enabled": False,
+            "base_config.server.update_check": False,
             "base_config.queue.keep_playing": False,
             "input_modules.localfiles.music_folders": [str(instance.music_dir)],
             "input_modules.localfiles.ai_search.enabled": False,
