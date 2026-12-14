@@ -779,12 +779,10 @@ async def create_app(
     )
     app.state.catalog_art_task = asyncio.create_task(app.state.catalog_art.run())
 
-    # Hourly release check backing GET /server/update; reads its own switch and
-    # the auto-upgrade toggle live so a settings change applies without restart.
-    # Auto-upgrade additionally requires stopped playback (None: nothing ever
-    # played).
+    # Switches are read live, so a settings change applies without restart.
     async def _playback_stopped() -> bool:
         playback = await app.state.player_context.playqueue.get_playback_state()
+        # None: nothing has played yet.
         return playback.state in (PlayerStateEnum.STOPPED, None)
 
     async def _renderers_ready() -> bool:
