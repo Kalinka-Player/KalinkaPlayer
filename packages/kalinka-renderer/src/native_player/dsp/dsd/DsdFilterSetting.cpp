@@ -1,4 +1,5 @@
 #include "dsp/dsd/DsdFilterSetting.h"
+#include "dsp/dsd/DsdPcmRate.h"
 
 #include <stdexcept>
 
@@ -12,6 +13,11 @@ std::optional<DsdFilter> dsdFilterSetting(const std::string &setting) {
   if (setting == "wide")
     return DsdFilter::Wide;
   throw std::invalid_argument("unknown DSD filter '" + setting + "'");
+}
+
+DsdFilter automaticDsdFilter(unsigned dsdRate) {
+  return dsdRate / dsdBaseRate(dsdRate) > 64 ? DsdFilter::Cut50k
+                                             : DsdFilter::Cut30k;
 }
 
 std::string dsdFilterText(DsdFilter filter) {

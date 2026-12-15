@@ -128,6 +128,7 @@ tmp/
 
 # Renderer package build artifacts
 build-release/
+build-wasm/
 build-rpm/
 build-fuzz/
 redhat-linux-build/

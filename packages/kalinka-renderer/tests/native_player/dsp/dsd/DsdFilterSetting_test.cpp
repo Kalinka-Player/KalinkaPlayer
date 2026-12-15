@@ -18,3 +18,10 @@ TEST(DsdFilterSetting, EachFilterIsNamedForAListener) {
   EXPECT_EQ(dsdFilterText(DsdFilter::Cut50k), "50 kHz filter");
   EXPECT_EQ(dsdFilterText(DsdFilter::Wide), "wide filter");
 }
+
+TEST(DsdFilterSetting, AutomaticCutsAt30kHzForDsd64Only) {
+  EXPECT_EQ(automaticDsdFilter(2822400), DsdFilter::Cut30k);
+  EXPECT_EQ(automaticDsdFilter(3072000), DsdFilter::Cut30k);
+  EXPECT_EQ(automaticDsdFilter(5644800), DsdFilter::Cut50k);
+  EXPECT_EQ(automaticDsdFilter(12288000), DsdFilter::Cut50k);
+}

@@ -31,8 +31,7 @@ DsdToPcmProcessor::spec(const StreamAudioFormat &format) const {
     return std::nullopt;
   return DsdToPcm::Spec{
       dsdRate, *pcmRate, format.channels,
-      filter.value_or(dsdRate / dsdBaseRate(dsdRate) > 64 ? DsdFilter::Cut50k
-                                                          : DsdFilter::Cut30k),
+      filter.value_or(automaticDsdFilter(dsdRate)),
       DsdBitOrder::MsbFirst};
 }
 

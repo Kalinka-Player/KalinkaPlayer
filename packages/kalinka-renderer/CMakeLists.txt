@@ -144,6 +144,7 @@ add_library(kalinka_native_player STATIC
   src/native_player/DsdBlockKernels.cpp
   src/native_player/DsdContainer.cpp
   src/native_player/DsdFormat.cpp
+  src/native_player/DsdTransport.cpp
   src/native_player/DashStreamDecoder.cpp
   src/native_player/DashManifest.cpp
   src/native_player/FragmentedMp4.cpp
@@ -245,6 +246,18 @@ int main() {
 if(NOT KALINKA_ATOMICS_INLINE)
   target_link_libraries(kalinka_native_player PUBLIC atomic)
 endif()
+
+# --- kalinka_browser: what a browser renderer runs as WebAssembly ------------
+# Built here only for its tests; wasm/CMakeLists.txt builds it for browsers.
+add_library(kalinka_browser STATIC EXCLUDE_FROM_ALL
+  src/browser/DsdPcmStream.cpp
+  src/browser/FlacFragments.cpp
+)
+target_include_directories(kalinka_browser PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/native_player
+)
+target_link_libraries(kalinka_browser PUBLIC kalinka_native_player)
 
 # --- kalinka_renderer_core: everything that decides --------------------------
 # The session, config, upgrade, capability and protocol planes — no live
@@ -497,8 +510,11 @@ if(GTest_FOUND)
     tests/native_player/PlaybackEvents_test.cpp
     tests/native_player/dsp/output/TpdfDither_test.cpp
     tests/dsp/Harness_test.cpp
+    tests/browser/DsdPcmStream_test.cpp
+    tests/browser/FlacFragments_test.cpp
   )
   target_link_libraries(kalinka-renderer-tests PRIVATE
+    kalinka_browser
     kalinka_renderer_core
     kalinka_native_player
     kalinka_dsp_harness
