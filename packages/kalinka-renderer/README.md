@@ -201,6 +201,20 @@ capture, is asked again without a range and read from the start to its end. It
 cannot be sought unless that answer offers ranges after all. Any other 416, to a
 resume, a seek, or once a request has succeeded, fails the track.
 
+### The browser's DSD converter
+
+A browser renderer converts DSD with this renderer's own reader, converter and
+quantiser, built to WebAssembly from [wasm/](wasm/) with Emscripten. The app
+keeps the built module and rebuilds it from a checkout of this repo:
+
+```sh
+source /path/to/emsdk/emsdk_env.sh
+./scripts/build_wasm.sh   # build-wasm/kalinka_dsd.js and kalinka_dsd.wasm
+```
+
+CMake fetches Highway 1.3.0's SHA-256-pinned source for that build; the code
+it compiles is also built natively, with the tests in `tests/browser/`.
+
 ## Run
 
 Paths below are relative to this package directory.

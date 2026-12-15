@@ -11,5 +11,9 @@
  */
 std::optional<DsdFilter> dsdFilterSetting(const std::string &setting);
 
+/// The filter `auto` picks for DSD at @p dsdRate: 30 kHz for DSD64, 50 kHz
+/// above.
+DsdFilter automaticDsdFilter(unsigned dsdRate);
+
 /// @p filter for a listener: "30 kHz filter".
 std::string dsdFilterText(DsdFilter filter);
