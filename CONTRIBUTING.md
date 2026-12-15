@@ -2,7 +2,7 @@
 
 ## Issues
 
-Issues are welcome: bug reports, hardware that misbehaves, features you miss. Reports from hardware the maintainer doesn't have — Apple devices, for instance — are especially useful. Use the [bug report form](https://github.com/Kalinka-Player/KalinkaPlayer/issues/new/choose); problems with the phone or desktop app go to [KalinkaAI](https://github.com/Kalinka-Player/KalinkaAI/issues/new/choose).
+Issues are welcome: bug reports, hardware that misbehaves, features you miss. Reports from hardware the maintainer doesn't have — Apple devices, for instance — are especially useful. Use the [issue forms](https://github.com/Kalinka-Player/KalinkaPlayer/issues/new/choose); problems with the phone or desktop app, and ideas for it, go to [KalinkaAI](https://github.com/Kalinka-Player/KalinkaAI/issues/new/choose).
 
 ## Code
 

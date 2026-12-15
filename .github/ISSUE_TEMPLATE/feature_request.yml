@@ -1,0 +1,37 @@
+name: 💡 Feature request
+description: An idea for the Kalinka server — playback, sound, library, AI search, plugins and streaming services
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Ideas about the sound itself (playback, DSP, DAC output), library indexing, tag repair,
+        AI mood search results, plugins or a new streaming service go here. Ideas about what you
+        see and do on a screen (layouts, controls, navigation) belong to the app: file those on
+        [KalinkaAI](https://github.com/Kalinka-Player/KalinkaAI/issues/new/choose).
+        Not sure which? File it here.
+  - type: textarea
+    attributes:
+      label: What are you trying to do?
+      description: The situation and what gets in the way today. A real example helps more than a general description.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What would you like the server to do?
+      description: How it could work, and what you would expect to hear or see.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: How do you get by now?
+      description: Any workaround you use, or another player that does this well.
+    validations:
+      required: false
+  - type: input
+    attributes:
+      label: Your setup
+      description: If the idea depends on your hardware, storage or streaming services.
+      placeholder: e.g. Raspberry Pi 5, Topping E30 DAC over USB, library on a NAS, TIDAL
+    validations:
+      required: false
