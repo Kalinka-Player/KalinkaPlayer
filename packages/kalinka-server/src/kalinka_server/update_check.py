@@ -462,8 +462,9 @@ class UpdateChecker:
             elif auto_upgrade_enabled():
                 await self.maybe_auto_upgrade(playback_stopped, renderers_ready)
             try:
-                await asyncio.wait_for(woken.wait(), _TICK_INTERVAL)
-            except asyncio.TimeoutError:
+                async with asyncio.timeout(_TICK_INTERVAL):
+                    await woken.wait()
+            except TimeoutError:
                 pass
 
     async def maybe_auto_upgrade(
