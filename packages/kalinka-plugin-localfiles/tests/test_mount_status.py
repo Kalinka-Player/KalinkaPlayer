@@ -194,6 +194,24 @@ def test_format_root_status_leaves_a_share_s_changes_to_a_rescan_without_daily_r
     assert "when you rescan the library" in text
 
 
+def test_format_root_status_says_how_many_missing_tracks_it_keeps():
+    from kalinka_plugin_localfiles.module_setup import _format_root_status
+
+    status = RootStatus(
+        root="/mnt/nas/music",
+        available=True,
+        reason="",
+        fs_type="cifs",
+        is_network=True,
+        is_autofs=False,
+    )
+    assert "kept" not in _format_root_status(status, None, True)
+    text = _format_root_status(status, None, True, held_tracks=20)
+    assert "**Available**" in text
+    assert "20 missing track(s) kept" in text
+    assert "Rebuild library" in text
+
+
 def test_format_root_status_names_the_reason_when_unavailable():
     from kalinka_plugin_localfiles.module_setup import _format_root_status
 

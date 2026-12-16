@@ -11,7 +11,7 @@ import functools
 import itertools
 import multiprocessing
 import signal
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import (
     AbstractSet,
     Any,
@@ -195,7 +195,6 @@ def rearm_needs_rescan(
     unmount_seen: bool,
     status: RootStatus,
     stored_signature: Optional[str],
-    stored_folder: Optional[str] = None,
 ) -> bool:
     """Whether a re-armed root owes a rescan, or was just an autofs bounce.
 
@@ -205,18 +204,13 @@ def rearm_needs_rescan(
     bounce-triggered rescan adds nothing. ``unmount_seen`` is False when a
     rescan is owed unconditionally (startup deferral, deleted root).
 
-    A root back as another folder owes one too: FAT numbers folders afresh
-    on every mount, and until a scan records the new number the purge guard
-    keeps every track under it (:meth:`FileIndexer._blocked_reason`).
+    The folder ID is not compared: FAT numbers folders afresh on every
+    mount, which would make every bounce a rescan. The purge guard settles
+    a changed folder ID itself (:meth:`FileIndexer._vouched_for`).
     """
     if not unmount_seen:
         return True
-    return not (
-        stored_signature
-        and status.identity
-        and status.matches(stored_signature)
-        and status.same_folder(stored_folder)
-    )
+    return not (stored_signature and status.identity and status.matches(stored_signature))
 
 
 # Configure logger for watchfiles.main only to WARNING level
@@ -430,21 +424,29 @@ def _indexed_as(
 #: Fewest missing tracks of one source that can make a cleanup hold back.
 HELD_REMOVAL_MIN_TRACKS = 20
 
-#: Folders an incremental cleanup asks about beyond its own paths before
-#: trusting that the rest of the source is still there.
-SPOT_CHECKED_FOLDERS = 8
+#: Tracks of a source asked about, spread across it, to judge the rest of it.
+SPOT_CHECKED_TRACKS = 8
 
 
-def _too_much_to_lose(gone: int, indexed: int) -> bool:
-    """Whether a source that reports ``gone`` of its ``indexed`` tracks
-    missing at once more likely has storage trouble than a deleted library.
+def _too_much_to_lose(gone: int, expected: int) -> bool:
+    """Whether a source that reports ``gone`` of the ``expected`` tracks it
+    should hold missing at once more likely has storage trouble than a
+    deleted library.
 
     A share whose drive drops out under its server can go on answering for
     the share while reporting every file in it missing, which no check of
     the root can tell from a library emptied on purpose. Rebuilding the
     library is how someone who did empty it says so.
     """
-    return gone >= HELD_REMOVAL_MIN_TRACKS and gone * 2 > indexed
+    return gone >= HELD_REMOVAL_MIN_TRACKS and gone * 2 > expected
+
+
+def _spread(paths: Iterable[str]) -> List[str]:
+    """Up to :data:`SPOT_CHECKED_TRACKS` of ``paths``, evenly spaced in path
+    order and so across the folders they fill."""
+    ordered = sorted(paths)
+    step = max(1, len(ordered) // SPOT_CHECKED_TRACKS)
+    return ordered[::step][:SPOT_CHECKED_TRACKS]
 
 
 @dataclass(frozen=True)
@@ -1403,22 +1405,54 @@ class FileIndexer:
         return await asyncio.to_thread(storage.is_gone, path)
 
     async def _missing_elsewhere(self, paths: List[str]) -> int:
-        """How many of ``paths``, a source's tracks an incremental cleanup
-        was not asked about, are gone as well.
+        """About how many of ``paths``, a source's tracks an incremental
+        cleanup was not asked about, are gone as well: as large a share of
+        them as of a few spread across them (:func:`_spread`).
 
-        A few folders spread across the source are asked first, so a source
-        that is all there costs a handful of checks rather than one a track.
         An outage a server reports folder by folder is otherwise purged one
-        batch at a time, each too small to hold back.
+        batch at a time, each too small to hold back. Estimated rather than
+        counted, since a count costs a check a track, which a source of tens
+        of thousands would pay on every notification.
         """
-        first_in_folder: Dict[str, str] = {}
-        for path in sorted(paths):
-            first_in_folder.setdefault(os.path.dirname(path), path)
-        spread = list(first_in_folder.values())
-        step = max(1, len(spread) // SPOT_CHECKED_FOLDERS)
-        if not await self._missing_paths(spread[::step][:SPOT_CHECKED_FOLDERS]):
+        sample = _spread(paths)
+        if not sample:
             return 0
-        return len(await self._missing_paths(paths))
+        return len(paths) * len(await self._missing_paths(sample)) // len(sample)
+
+    async def _too_much_missing(
+        self, root: str, gone: int, expected: int, elsewhere: List[str]
+    ) -> bool:
+        """Whether a source whose cleanup found ``gone`` of the ``expected``
+        tracks it should hold missing, and did not ask about ``elsewhere``,
+        reports most of its music missing at once (:func:`_too_much_to_lose`).
+
+        Tracks held back before are in neither count: they weighed once, and
+        would otherwise hold every later removal back with them.
+        """
+        if not gone:
+            return False
+        lost = gone
+        if not _too_much_to_lose(lost, expected) and _too_much_to_lose(
+            lost + len(elsewhere), expected
+        ):
+            lost += await self._missing_elsewhere(elsewhere)
+        if not _too_much_to_lose(lost, expected):
+            return False
+        logger.warning(
+            f"Music folder {root} reports about {lost} of its {expected} "
+            f"track(s) missing at once; keeping the {gone} found missing, as "
+            "storage trouble is likelier than a deleted library. If they were "
+            "removed on purpose, switch on Rebuild library"
+        )
+        return True
+
+    async def _any_there(self, paths: List[str]) -> bool:
+        """Whether storage answers that one of ``paths`` is there. One it
+        cannot answer for is not."""
+        def found() -> bool:
+            return any(self.storage.for_path(path).is_file(path) for path in paths)
+
+        return await asyncio.to_thread(found)
 
     async def _missing_paths(
         self, paths: Iterable[str], listed: AbstractSet[str] = frozenset()
@@ -3167,6 +3201,33 @@ class FileIndexer:
             await self.db_manager.get_root_folder(root),
         )
 
+    async def _vouched_for(
+        self, status: RootStatus, indexed_from: _IndexedFrom, tracks: List[str]
+    ) -> _IndexedFrom:
+        """``indexed_from``, with the folder now at the root in place of the
+        recorded one when the root's own ``tracks`` are found in it.
+
+        FAT numbers a folder afresh on every mount, as do some network
+        filesystems, so the same music comes back under a new folder ID; the
+        bare folder a share's server leaves in place of a lost drive holds
+        none of it. The new ID is recorded, so the check is paid once.
+        """
+        if (
+            not status.available
+            or not status.folder_id
+            or not status.matches(indexed_from.signature)
+            or status.same_folder(indexed_from.folder)
+            or not await self._any_there(_spread(tracks))
+        ):
+            return indexed_from
+        logger.info(
+            "Music folder %s answers from another folder ID (%s, recorded %s) "
+            "holding its music; recording the new one",
+            status.root, status.folder_id, indexed_from.folder,
+        )
+        await self.db_manager.set_root_folder(status.root, status.folder_id)
+        return replace(indexed_from, folder=status.folder_id)
+
     async def _holds_nothing(self, root: str) -> bool:
         """Whether the root offers nothing to index, or will not say.
 
@@ -3203,9 +3264,9 @@ class FileIndexer:
         :meth:`_blocked_reason` rejects are never purged, and each
         candidate's root is re-probed right before deletion so a share going
         offline mid-sweep cannot masquerade as a deleted library. A source
-        that reports most of its music missing at once keeps it too
-        (:func:`_too_much_to_lose`), counting for an incremental cleanup
-        what is gone beyond its paths (:meth:`_missing_elsewhere`).
+        that reports most of its music missing at once keeps it too, until
+        the files return or the library is rebuilt
+        (:meth:`_too_much_missing`).
 
         @param listed Files a walk has just found, which are known to be
             there without asking again. Any other row costs a check of its
@@ -3239,7 +3300,21 @@ class FileIndexer:
             root: self.storage.for_path(root).unavailable(root, "waiting for source recovery")
             for root in suspended
         })
-        indexed_from = {root: await self._indexed_from(root) for root in roots}
+        rooted = [
+            (track, self.storage.root_of(track["file_path"], configured_roots))
+            for track in await self.db_manager.get_all_tracks()
+        ]
+        tracks_per_root: Dict[Optional[str], List[str]] = {}
+        for track, root in rooted:
+            tracks_per_root.setdefault(root, []).append(track["file_path"])
+        indexed_from = {
+            root: await self._vouched_for(
+                root_status[root],
+                await self._indexed_from(root),
+                tracks_per_root.get(root, []),
+            )
+            for root in roots
+        }
         blocked_reasons = {}
         for root, status in root_status.items():
             reason = await self._blocked_reason(status, indexed_from[root])
@@ -3247,19 +3322,17 @@ class FileIndexer:
                 blocked_reasons[root] = reason
         blocked = set(blocked_reasons)
 
-        all_tracks = await self.db_manager.get_all_tracks()
+        held = await self.db_manager.get_held_removals()
         candidates: List[Tuple[Dict[str, Any], Optional[str]]] = []
         under_live_root: List[Tuple[Dict[str, Any], str]] = []
         housekeeping: List[Dict[str, Any]] = []
         kept_per_root: Dict[str, int] = {}
-        indexed_per_root: collections.Counter[Optional[str]] = collections.Counter()
         unaffected_per_root: Dict[Optional[str], List[str]] = {}
-        for track in all_tracks:
+        for track, root in rooted:
             file_path = track["file_path"]
-            root = self.storage.root_of(file_path, configured_roots)
-            indexed_per_root[root] += 1
             if not affected(file_path):
-                unaffected_per_root.setdefault(root, []).append(file_path)
+                if file_path not in held:
+                    unaffected_per_root.setdefault(root, []).append(file_path)
                 continue
             if root is not None and in_housekeeping(file_path, root):
                 housekeeping.append(track)
@@ -3281,6 +3354,11 @@ class FileIndexer:
             for track, root in under_live_root
             if track["file_path"] in gone
         )
+        returned = {
+            track["file_path"]
+            for track, _ in under_live_root
+            if track["file_path"] in held and track["file_path"] not in gone
+        }
 
         for root, count in kept_per_root.items():
             logger.warning(
@@ -3329,25 +3407,27 @@ class FileIndexer:
                 gone_per_root.setdefault(root, []).append(track)
 
         for root, missing in gone_per_root.items():
-            lost = len(missing) + await self._missing_elsewhere(
-                unaffected_per_root.get(root, [])
-            )
-            if _too_much_to_lose(lost, indexed_per_root[root]):
-                logger.warning(
-                    f"Music folder {root} reports {lost} of its "
-                    f"{indexed_per_root[root]} track(s) missing at once; keeping "
-                    "them, as storage trouble is likelier than a deleted library. "
-                    "If they were removed on purpose, switch on Rebuild library"
+            fresh = [track for track in missing if track["file_path"] not in held]
+            expected = sum(path not in held for path in tracks_per_root[root])
+            if await self._too_much_missing(
+                root, len(fresh), expected, unaffected_per_root.get(root, [])
+            ):
+                await self.db_manager.hold_removals(
+                    root, [track["file_path"] for track in fresh]
                 )
+                fresh = []
+            if len(fresh) < len(missing):
+                # Its failure-cache rows stay with the tracks kept.
                 blocked.add(root)
-                continue
-            for track in missing:
+            for track in fresh:
                 logger.info(
                     "File no longer exists, removing from database: "
                     f"{track['file_path']}"
                 )
                 await self.db_manager.delete_track(track["id"])
                 removed_tracks += 1
+        if held:
+            await self.db_manager.release_held_removals(returned)
 
         # Drop failure-cache rows for files that have since been deleted or
         # moved out of the configured folders, so the cache doesn't accumulate
@@ -3521,14 +3601,13 @@ async def _rearm_lost_roots(
                 logger.debug("Music folder is back but still unwatchable: %s", root)
                 continue
             stored = await db.get_root_signature(root)
-            stored_folder = await db.get_root_folder(root)
         except Exception:
             # Keep this root retryable without discarding reconciliation
             # already owed by earlier roots in this pass.
             logger.exception("Could not finish rearming music folder: %s", root)
             continue
         unmount_seen = lost_roots.pop(root)
-        if not rearm_needs_rescan(unmount_seen, status, stored, stored_folder):
+        if not rearm_needs_rescan(unmount_seen, status, stored):
             logger.info(
                 f"Music folder is back (same storage), watching it again: {root}"
             )

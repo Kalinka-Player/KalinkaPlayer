@@ -179,8 +179,13 @@ def _format_root_status(
     stored_signature: Optional[str],
     daily_rescan: bool,
     file_watch_enabled: bool = True,
+    held_tracks: int = 0,
 ) -> str:
-    """Render one music folder's mount status as the markdown the UI displays."""
+    """Render one music folder's mount status as the markdown the UI displays.
+
+    @param held_tracks Tracks kept although their files are missing, as the
+        folder reported most of its music missing at once.
+    """
     if _mount_mismatch(status, stored_signature):
         text = (
             f"**Not available** — `{status.root}`: the filesystem the library "
@@ -195,6 +200,13 @@ def _format_root_status(
         text = f"**Available** — `{status.root}` ({kind})."
     else:
         text = f"**Not available** — `{status.root}`: {status.reason}."
+    if held_tracks:
+        text += (
+            f"\n**{held_tracks} missing track(s) kept** — the folder reported "
+            "most of its music missing at once, which a failing drive or server "
+            "causes more often than deleting it. They stay in the library until "
+            "their files return. If you deleted them, switch on Rebuild library."
+        )
     notes = []
     if status.is_autofs:
         notes.append(
@@ -865,6 +877,14 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             self._folder_check = _FolderCheck(tuple(locations), started, found)
         return found
 
+    def _held_removals(self) -> dict[str, int]:
+        """Missing tracks the indexer keeps under each music root; a read of
+        the library, cheap enough for every health poll."""
+        module = self._inputmodule
+        if module is None or not module.db_manager.is_good():
+            return {}
+        return module.db_manager.held_removal_counts()
+
     def _known_folder_statuses(self) -> list[tuple[RootStatus, Optional[str]]]:
         """The last check of the music folders, without probing any.
 
@@ -928,7 +948,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             for status, stored in self._known_folder_statuses()
             if not status.available or _mount_mismatch(status, stored)
         ]
-        if unavailable_roots:
+        if unavailable_roots or any(self._held_removals().values()):
             degraded_titles.append("Music folder access")
 
         if any_required_error:
@@ -965,9 +985,14 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             if not statuses or self._context is None:
                 return "No music folders configured."
             config = LocalFilesConfig(**self._context.config.model_dump())
+            held = self._held_removals()
             return "\n\n".join(
                 _format_root_status(
-                    status, stored, config.daily_rescan, config.file_watch_enabled
+                    status,
+                    stored,
+                    config.daily_rescan,
+                    config.file_watch_enabled,
+                    held.get(status.root, 0),
                 )
                 for status, stored in statuses
             )

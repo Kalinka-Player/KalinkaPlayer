@@ -30,7 +30,7 @@ from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_schema import init_db
 from kalinka_plugin_localfiles.indexer.indexer import (
     TAG_READ_AHEAD_BYTES,
-    SPOT_CHECKED_FOLDERS,
+    SPOT_CHECKED_TRACKS,
     FileIndexer,
 )
 from kalinka_plugin_localfiles.indexer.indexer_db import AsyncIndexerDb
@@ -1050,8 +1050,8 @@ class TestIncrementalRemoteChanges:
 
     @pytest.mark.asyncio
     async def test_removing_a_directory_checks_few_tracks_beyond_it(self, library, tmp_path):
-        """Beyond its descendants, one track in each of a few other folders,
-        to see that the rest of the source is still there."""
+        """Beyond its descendants, a few tracks spread across the rest of
+        the source, to see that it is still there."""
         indexer, vault, _ = library
         removed = vault.add(f"{ROOT}/Album/a.flac", _flac(tmp_path, {"title": "A"}))
         kept = [
@@ -1067,8 +1067,7 @@ class TestIncrementalRemoteChanges:
 
         assert sorted(t["file_path"] for t in await indexer.db_manager.get_all_tracks()) == kept
         asked = set(_audio_trips(vault, "stat", "open")) & set(kept)
-        assert len(asked) <= SPOT_CHECKED_FOLDERS
-        assert len({path.rsplit("/", 1)[0] for path in asked}) == len(asked)
+        assert len(asked) <= SPOT_CHECKED_TRACKS
         assert not set(_audio_trips(vault, "open")) & set(kept)
 
     @pytest.mark.asyncio

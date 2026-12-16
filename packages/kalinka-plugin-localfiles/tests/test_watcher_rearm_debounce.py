@@ -3,8 +3,8 @@
 identity the library was indexed from re-arms its watches without the full
 rescan — however long it was gone, since remote changes are invisible to
 inotify anyway and the periodic scan covers them. A changed identity (media
-swap), another folder, a missing recorded identity, a deleted root, or
-startup deferral still owes a rescan.
+swap), a missing recorded identity, a deleted root, or startup deferral
+still owes a rescan.
 """
 
 from dataclasses import replace
@@ -52,11 +52,9 @@ def test_a_library_recorded_before_uuids_still_matches():
     assert rearm_needs_rescan(True, same_node, "vfat /dev/sda1") is False
 
 
-def test_a_folder_numbered_afresh_rescans():
-    """FAT numbers a folder anew on every mount: the rescan records the new
-    number before the purge guard compares it."""
-    replugged = replace(_status("vfat uuid:3A1F-9C2B"), folder_id="7")
+def test_a_folder_numbered_afresh_is_still_a_bounce():
+    """FAT numbers a folder anew on every mount, so an automounted stick
+    would otherwise be rescanned after every idle timeout."""
+    remounted = replace(_status("vfat uuid:3A1F-9C2B"), folder_id="7")
 
-    assert rearm_needs_rescan(True, replugged, "vfat uuid:3A1F-9C2B", "3") is True
-    assert rearm_needs_rescan(True, replugged, "vfat uuid:3A1F-9C2B", "7") is False
-    assert rearm_needs_rescan(True, replugged, "vfat uuid:3A1F-9C2B", None) is False
+    assert rearm_needs_rescan(True, remounted, "vfat uuid:3A1F-9C2B") is False

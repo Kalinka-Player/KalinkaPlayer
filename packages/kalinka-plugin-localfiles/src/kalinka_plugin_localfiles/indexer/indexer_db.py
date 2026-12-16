@@ -12,6 +12,7 @@ from typing import (
     Mapping,
     NamedTuple,
     Optional,
+    Set,
     Tuple,
 )
 
@@ -887,9 +888,47 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
             )
             await conn.commit()
 
+    async def set_root_folder(self, root: str, folder_id: str) -> None:
+        """Record the folder a music root now answers from, on the storage
+        :meth:`set_root_signature` recorded."""
+        await self.set_indexer_state(f"root_folder:{root}", folder_id)
+
     async def get_root_folder(self, root: str) -> Optional[str]:
         """The folder ID stored by :meth:`set_root_signature`, or None."""
         return await self.get_indexer_state(f"root_folder:{root}")
+
+    async def get_held_removals(self) -> Set[str]:
+        """Files of tracks a cleanup found missing and kept (see
+        :meth:`hold_removals`)."""
+        async with self._open() as conn:
+            cursor = await conn.execute("SELECT file_path FROM held_removals")
+            return {row[0] for row in await cursor.fetchall()}
+
+    async def hold_removals(self, root: str, paths: Iterable[str]) -> None:
+        """Keep the tracks of ``paths``, under music root ``root``, which a
+        cleanup found missing along with most of their source's music: the
+        storage is likelier in trouble than the music deleted. Later
+        cleanups leave them out of what they weigh."""
+        async with self._open() as conn:
+            await conn.executemany(
+                "INSERT OR IGNORE INTO held_removals (file_path, root) VALUES (?, ?)",
+                [(path, root) for path in paths],
+            )
+            await conn.commit()
+
+    async def release_held_removals(self, paths: Iterable[str]) -> None:
+        """Stop holding ``paths``, whose files are back, and any held track
+        that has left the library since."""
+        async with self._open() as conn:
+            await conn.executemany(
+                "DELETE FROM held_removals WHERE file_path = ?",
+                [(path,) for path in paths],
+            )
+            await conn.execute(
+                "DELETE FROM held_removals WHERE file_path NOT IN "
+                "(SELECT file_path FROM tracks)"
+            )
+            await conn.commit()
 
     async def get_root_signature(self, root: str) -> Optional[str]:
         """The identity stored by :meth:`set_root_signature`, or None."""

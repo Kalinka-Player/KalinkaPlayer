@@ -58,10 +58,12 @@ while it answers from another folder or filesystem than the one it was indexed
 from, as a share does when the drive behind it did not mount on the server.
 Nor when a source reports most of its music missing at once (at least 20
 tracks and more than half of it), which is how a server can behave when that
-drive drops out under it. If you did delete that much, switch on
-**Rebuild library**. When a change notification finds files gone, a few of
-the source's other folders are checked too, so an outage reported one folder
-at a time is caught as well.
+drive drops out under it. The folder's status in the settings then says how
+many missing tracks are kept; they stay until their files return, and later
+deletions in that folder are weighed without them. If you did delete that
+much, switch on **Rebuild library**. When a change notification finds files
+gone, a few tracks across the rest of the source are checked too, so an
+outage reported one folder at a time is caught as well.
 
 Keep the daily rescan on as a fallback. It runs once a night, between 3 and 6
 in the morning. Some servers do not support notifications, and a recursive

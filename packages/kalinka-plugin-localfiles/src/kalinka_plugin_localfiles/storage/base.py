@@ -165,9 +165,10 @@ class RootStatus:
     behind it keeps its identity — Samba derives a volume serial from the
     share and server names alone — and goes on answering from the bare
     directory left in the drive's place, which has another ID. Only the
-    purge guard compares it (:meth:`same_folder`): some filesystems number
-    a folder afresh on every mount, which should hold back a purge until
-    the next scan, not refuse playback.
+    purge guard compares it (:meth:`same_folder`), and it takes a new ID
+    that holds the library's tracks: some filesystems number a folder
+    afresh on every mount, which must neither hold back a purge for good
+    nor refuse playback.
     """
 
     root: str
