@@ -20,33 +20,27 @@ from pathlib import Path
 
 
 def load_results(path: str) -> tuple[dict, str]:
-    """Return (results_doc, schema) where schema is 'raw' (evaluate.py) or 'endpoint'."""
-    doc = json.loads(Path(path).read_text())
-    sample_cat = next(iter(doc["categories"].values()))
-    sample_q = sample_cat["per_query"][0]
-    if "indexes" in sample_q:
-        return doc, "raw"
-    if "topk_relevant" in sample_q:
-        return doc, "endpoint"
-    raise ValueError(f"Unrecognised results schema in {path}")
+    """Return (results_doc, schema): 'raw' from evaluate.py, 'endpoint' from
+    evaluate_endpoint.py."""
+    doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    return doc, ("endpoint" if "run" in doc else "raw")
 
 
 def iter_query_records(doc: dict, schema: str, index_name: str = "audio"):
-    """Yield (category, query, total_relevant, n_rel_in_topk, p_at_k) per query."""
-    k = doc.get("k", 10)
+    """Yield (category, query, total_relevant, n_rel_in_topk, p_at_k, k) for
+    every scored query. A failed query, or one with no metadata rule, has
+    nothing to analyse."""
+    k = doc["run"]["k"] if schema == "endpoint" else doc.get("k", 10)
     for cat_name, cat in doc["categories"].items():
         for entry in cat["per_query"]:
-            q = entry["query"]
             if schema == "raw":
                 payload = entry["indexes"][index_name]
-                total_rel = payload["total_relevant"]
-                n_rel = sum(1 for h in payload["topk"] if h["relevant"])
-                p = payload["precision_at_k"]
+            elif entry.get("scored"):
+                payload = entry
             else:
-                total_rel = entry["total_relevant"]
-                n_rel = sum(entry["topk_relevant"])
-                p = entry["precision_at_k"]
-            yield cat_name, q, total_rel, n_rel, p, k
+                continue
+            n_rel = sum(1 for hit in payload["topk"] if hit["relevant"])
+            yield cat_name, entry["query"], payload["total_relevant"], n_rel, payload["precision_at_k"], k
 
 
 def main() -> int:

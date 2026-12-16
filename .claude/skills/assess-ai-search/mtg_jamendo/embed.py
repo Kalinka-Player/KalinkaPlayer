@@ -8,7 +8,7 @@ Artifacts go to $MTG_BENCH_DIR (default <repo>/tmp/mtg_jamendo_eval).
 Model files from $KALINKA_MODEL_DIR (default ~/kalinka/models).
 """
 from __future__ import annotations
-import importlib.util, json, os, subprocess, sys
+import json, os, subprocess, sys
 from pathlib import Path
 import numpy as np, sqlite_vec, sqlite3
 
@@ -17,14 +17,12 @@ WORK = Path(os.environ.get("MTG_BENCH_DIR", REPO / "tmp" / "mtg_jamendo_eval"))
 CLIPS = WORK / "clips"
 DB = WORK / "mtg_bench.db"
 MODEL_DIR = os.path.expanduser(os.environ.get("KALINKA_MODEL_DIR", "~/kalinka/models"))
-CLAP_SRC = REPO / "packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/embedder/clap_onnx.py"
 SECS = 12
 
 
 def load_clap():
-    spec = importlib.util.spec_from_file_location("clap_onnx_standalone", CLAP_SRC)
-    m = importlib.util.module_from_spec(spec); sys.modules["clap_onnx_standalone"] = m; spec.loader.exec_module(m)
-    model = m.ClapOnnxModel(model_dir=MODEL_DIR); model.load()
+    from kalinka_plugin_localfiles.embedder.clap_onnx import ClapOnnxModel
+    model = ClapOnnxModel(model_dir=MODEL_DIR); model.load()
     assert model.is_loaded, f"ONNX CLAP failed to load from {MODEL_DIR}"
     return model
 

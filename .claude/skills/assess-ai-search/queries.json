@@ -1,19 +1,15 @@
 {
   "_schema": {
-    "description": "Benchmark queries + relevance rules for Kalinka AI search evaluation.",
+    "description": "Benchmark queries + metadata relevance rules for the per-library AI search evaluation. Relevance comes from metadata only, never from a model's predictions.",
     "rule_fields": {
-      "pred_top_genre_in":   "track is relevant if any predicted top-level genre is in this set",
-      "pred_subgenre_in":    "track is relevant if any predicted subgenre is in this set (substring match, case-insensitive)",
       "album_genre_contains":"track is relevant if albums.genre (lowercased) contains any of these substrings",
       "artist_label_in":     "track is relevant if any of its curated artist_labels is in this set",
       "artist_in":           "track is relevant if its artist name (case-insensitive exact match) is in this set",
-      "mood_cluster_in":     "track is relevant if tags_predicted.mood_cluster is in this set",
-      "danceability_min":    "track is relevant if tags_predicted.danceability >= this",
-      "danceability_max":    "track is relevant if tags_predicted.danceability <= this",
-      "year_min":            "track is relevant if year >= this",
-      "year_max":            "track is relevant if year <= this",
-      "_combine":            "default OR across all rule fields in a query; set _combine='AND' to require all"
-    }
+      "year_min":            "with year_max, one check: the release year (original release, else recording, else edition) is within the bounds",
+      "year_max":            "see year_min",
+      "_combine":            "default OR across the rule's checks; set _combine='AND' to require all"
+    },
+    "rule": "null when no metadata can say what fits the query (moods, energy, activities): those are judged by hand with benchmarks/smart-search/relevance-review"
   },
 
   "artist_labels": {
@@ -60,141 +56,141 @@
     {
       "name": "genre",
       "queries": [
-        {"q": "rock music",                     "rule": {"pred_top_genre_in":["rock"], "album_genre_contains":["rock"], "artist_label_in":["rock"]}},
-        {"q": "jazz",                           "rule": {"pred_top_genre_in":["jazz"], "album_genre_contains":["jazz"], "artist_label_in":["jazz"]}},
-        {"q": "electronic music",               "rule": {"pred_top_genre_in":["electronic"], "album_genre_contains":["electro","electronic"], "artist_label_in":["electronic"]}},
-        {"q": "classical music",                "rule": {"pred_top_genre_in":["classical"], "album_genre_contains":["classical"], "artist_label_in":["classical"]}},
-        {"q": "pop music",                      "rule": {"pred_top_genre_in":["pop"], "album_genre_contains":["pop"], "artist_label_in":["pop"]}},
-        {"q": "hip hop",                        "rule": {"pred_top_genre_in":["hip-hop","rap"], "album_genre_contains":["hip","rap"], "artist_label_in":["hip hop","rap"]}},
-        {"q": "reggae",                         "rule": {"pred_top_genre_in":["reggae"], "album_genre_contains":["reggae","ska"], "artist_label_in":["reggae","ska"]}},
-        {"q": "country music",                  "rule": {"pred_top_genre_in":["country"], "album_genre_contains":["country"], "artist_label_in":["country"]}},
-        {"q": "blues",                          "rule": {"pred_top_genre_in":["blues"], "album_genre_contains":["blues"], "artist_label_in":["blues"]}},
-        {"q": "heavy metal",                    "rule": {"pred_top_genre_in":["metal"], "album_genre_contains":["metal"], "pred_subgenre_in":["metal"], "artist_label_in":["metal","heavy metal"]}},
-        {"q": "ambient music",                  "rule": {"pred_subgenre_in":["ambient"], "album_genre_contains":["ambient"], "artist_label_in":["ambient"]}},
-        {"q": "folk music",                     "rule": {"pred_top_genre_in":["folk"], "album_genre_contains":["folk"], "artist_label_in":["folk rock"]}},
-        {"q": "movie soundtrack",               "rule": {"pred_top_genre_in":["stage & screen"], "pred_subgenre_in":["soundtrack","score"], "album_genre_contains":["soundtrack","score","ost"], "artist_label_in":["soundtrack"]}},
-        {"q": "rhythm and blues",               "rule": {"pred_top_genre_in":["rnb","r&b","soul"], "album_genre_contains":["r&b","rnb","soul"], "artist_label_in":["rnb","soul"]}},
-        {"q": "world music",                    "rule": {"pred_top_genre_in":["world"], "album_genre_contains":["world","ethnic"], "artist_label_in":["world"]}}
+        {"q": "rock music",                       "rule": {"album_genre_contains":["rock"], "artist_label_in":["rock"]}},
+        {"q": "jazz",                             "rule": {"album_genre_contains":["jazz"], "artist_label_in":["jazz"]}},
+        {"q": "electronic music",                 "rule": {"album_genre_contains":["electro", "electronic"], "artist_label_in":["electronic"]}},
+        {"q": "classical music",                  "rule": {"album_genre_contains":["classical"], "artist_label_in":["classical"]}},
+        {"q": "pop music",                        "rule": {"album_genre_contains":["pop"], "artist_label_in":["pop"]}},
+        {"q": "hip hop",                          "rule": {"album_genre_contains":["hip", "rap"], "artist_label_in":["hip hop", "rap"]}},
+        {"q": "reggae",                           "rule": {"album_genre_contains":["reggae", "ska"], "artist_label_in":["reggae", "ska"]}},
+        {"q": "country music",                    "rule": {"album_genre_contains":["country"], "artist_label_in":["country"]}},
+        {"q": "blues",                            "rule": {"album_genre_contains":["blues"], "artist_label_in":["blues"]}},
+        {"q": "heavy metal",                      "rule": {"album_genre_contains":["metal"], "artist_label_in":["metal", "heavy metal"]}},
+        {"q": "ambient music",                    "rule": {"album_genre_contains":["ambient"], "artist_label_in":["ambient"]}},
+        {"q": "folk music",                       "rule": {"album_genre_contains":["folk"], "artist_label_in":["folk rock"]}},
+        {"q": "movie soundtrack",                 "rule": {"album_genre_contains":["soundtrack", "score", "ost"], "artist_label_in":["soundtrack"]}},
+        {"q": "rhythm and blues",                 "rule": {"album_genre_contains":["r&b", "rnb", "soul"], "artist_label_in":["rnb", "soul"]}},
+        {"q": "world music",                      "rule": {"album_genre_contains":["world", "ethnic"], "artist_label_in":["world"]}}
       ]
     },
     {
       "name": "subgenre",
       "queries": [
-        {"q": "progressive rock",               "rule": {"pred_subgenre_in":["prog rock","progressive rock"], "album_genre_contains":["prog","progressive"], "artist_label_in":["prog rock"]}},
-        {"q": "psychedelic rock",               "rule": {"pred_subgenre_in":["psychedelic"], "album_genre_contains":["psychedelic"], "artist_label_in":["psychedelic rock"]}},
-        {"q": "synthwave",                      "rule": {"pred_subgenre_in":["synth","synth-pop","synthwave","new wave"], "album_genre_contains":["synth","new wave"], "artist_label_in":["synthwave","synth"]}},
-        {"q": "futurepop",                      "rule": {"artist_label_in":["futurepop","ebm"], "pred_subgenre_in":["futurepop","ebm","synth-pop"]}},
-        {"q": "ebm electronic body music",      "rule": {"artist_label_in":["ebm","industrial"], "pred_subgenre_in":["ebm","industrial"]}},
-        {"q": "darkwave",                       "rule": {"pred_subgenre_in":["darkwave","dark wave","gothic"], "album_genre_contains":["darkwave","gothic"], "artist_label_in":["darksynth"]}},
-        {"q": "dungeon synth",                  "rule": {"pred_subgenre_in":["dungeon synth","dark ambient"], "album_genre_contains":["dungeon"], "artist_label_in":["dungeon synth"]}},
-        {"q": "eurodance",                      "rule": {"pred_subgenre_in":["eurodance","dance","euro"], "album_genre_contains":["dance","euro"], "artist_label_in":["eurodance","dance"]}},
-        {"q": "trance music",                   "rule": {"pred_subgenre_in":["trance","psytrance"], "album_genre_contains":["trance"], "artist_label_in":["trance","psytrance"]}},
-        {"q": "house music",                    "rule": {"pred_subgenre_in":["house","deep house","french house"], "album_genre_contains":["house"], "artist_label_in":["house","french house"]}},
-        {"q": "drum and bass",                  "rule": {"pred_subgenre_in":["drum and bass","dnb","jungle"], "album_genre_contains":["drum","dnb"], "artist_label_in":["drum and bass","dnb","jungle"]}},
-        {"q": "dub reggae",                     "rule": {"pred_subgenre_in":["dub","reggae"], "album_genre_contains":["dub","reggae"], "artist_label_in":["dub","reggae"]}},
-        {"q": "ska music",                      "rule": {"pred_subgenre_in":["ska"], "album_genre_contains":["ska"], "artist_label_in":["ska"]}},
-        {"q": "post rock instrumental",         "rule": {"pred_subgenre_in":["post-rock","post rock","math rock"], "album_genre_contains":["post-rock","post rock"], "artist_label_in":["post-rock","post rock"]}},
-        {"q": "hard rock",                      "rule": {"pred_subgenre_in":["hard rock","arena rock"], "album_genre_contains":["hard rock"], "artist_label_in":["classic rock","glam rock"]}},
-        {"q": "glam rock",                      "rule": {"pred_subgenre_in":["glam","glam rock"], "album_genre_contains":["glam"], "artist_label_in":["glam rock"]}},
-        {"q": "new wave",                       "rule": {"pred_subgenre_in":["new wave","post-punk"], "album_genre_contains":["new wave"], "artist_label_in":["post-punk","new wave"]}},
-        {"q": "lo-fi hip hop beats",            "rule": {"pred_subgenre_in":["lo-fi","lofi","downtempo","trip hop"], "album_genre_contains":["lo-fi","lofi","downtempo"], "artist_label_in":["lo-fi","lofi","trip hop"]}},
-        {"q": "baroque",                        "rule": {"pred_subgenre_in":["baroque"], "album_genre_contains":["baroque"], "artist_label_in":["baroque"]}},
-        {"q": "romantic era classical music",   "rule": {"pred_subgenre_in":["romantic","modern"], "album_genre_contains":["romantic","classical"], "artist_label_in":["romantic","classical"]}}
+        {"q": "progressive rock",                 "rule": {"album_genre_contains":["prog", "progressive"], "artist_label_in":["prog rock"]}},
+        {"q": "psychedelic rock",                 "rule": {"album_genre_contains":["psychedelic"], "artist_label_in":["psychedelic rock"]}},
+        {"q": "synthwave",                        "rule": {"album_genre_contains":["synth", "new wave"], "artist_label_in":["synthwave", "synth"]}},
+        {"q": "futurepop",                        "rule": {"artist_label_in":["futurepop", "ebm"]}},
+        {"q": "ebm electronic body music",        "rule": {"artist_label_in":["ebm", "industrial"]}},
+        {"q": "darkwave",                         "rule": {"album_genre_contains":["darkwave", "gothic"], "artist_label_in":["darksynth"]}},
+        {"q": "dungeon synth",                    "rule": {"album_genre_contains":["dungeon"], "artist_label_in":["dungeon synth"]}},
+        {"q": "eurodance",                        "rule": {"album_genre_contains":["dance", "euro"], "artist_label_in":["eurodance", "dance"]}},
+        {"q": "trance music",                     "rule": {"album_genre_contains":["trance"], "artist_label_in":["trance", "psytrance"]}},
+        {"q": "house music",                      "rule": {"album_genre_contains":["house"], "artist_label_in":["house", "french house"]}},
+        {"q": "drum and bass",                    "rule": {"album_genre_contains":["drum", "dnb"], "artist_label_in":["drum and bass", "dnb", "jungle"]}},
+        {"q": "dub reggae",                       "rule": {"album_genre_contains":["dub", "reggae"], "artist_label_in":["dub", "reggae"]}},
+        {"q": "ska music",                        "rule": {"album_genre_contains":["ska"], "artist_label_in":["ska"]}},
+        {"q": "post rock instrumental",           "rule": {"album_genre_contains":["post-rock", "post rock"], "artist_label_in":["post-rock", "post rock"]}},
+        {"q": "hard rock",                        "rule": {"album_genre_contains":["hard rock"], "artist_label_in":["classic rock", "glam rock"]}},
+        {"q": "glam rock",                        "rule": {"album_genre_contains":["glam"], "artist_label_in":["glam rock"]}},
+        {"q": "new wave",                         "rule": {"album_genre_contains":["new wave"], "artist_label_in":["post-punk", "new wave"]}},
+        {"q": "lo-fi hip hop beats",              "rule": {"album_genre_contains":["lo-fi", "lofi", "downtempo"], "artist_label_in":["lo-fi", "lofi", "trip hop"]}},
+        {"q": "baroque",                          "rule": {"album_genre_contains":["baroque"], "artist_label_in":["baroque"]}},
+        {"q": "romantic era classical music",     "rule": {"album_genre_contains":["romantic", "classical"], "artist_label_in":["romantic", "classical"]}}
       ]
     },
     {
       "name": "mood",
       "queries": [
-        {"q": "melancholic and sad",            "rule": {"mood_cluster_in":[0,1], "danceability_max":0.3}},
-        {"q": "uplifting and inspiring",        "rule": {"mood_cluster_in":[2,3], "danceability_min":0.5}},
-        {"q": "dark and brooding",              "rule": {"mood_cluster_in":[0,1], "pred_subgenre_in":["dark ambient","industrial","darkwave","dungeon synth"], "artist_label_in":["industrial","darksynth","dark ambient"]}},
-        {"q": "euphoric and energetic",         "rule": {"mood_cluster_in":[2,3], "danceability_min":0.6}},
-        {"q": "nostalgic and warm",             "rule": {"year_max":1990, "pred_top_genre_in":["rock","pop"], "artist_label_in":["classic rock","60s","70s","80s"]}},
-        {"q": "tense and anxious",              "rule": {"mood_cluster_in":[0,1], "pred_subgenre_in":["industrial","dark ambient"]}},
-        {"q": "peaceful and calm",              "rule": {"pred_subgenre_in":["ambient","new age","chant"], "artist_label_in":["ambient","new age","sacred"], "danceability_max":0.25}},
-        {"q": "romantic love song",             "rule": {"album_genre_contains":["ballad","love"], "danceability_max":0.4, "mood_cluster_in":[1,2]}},
-        {"q": "aggressive and heavy",           "rule": {"pred_subgenre_in":["metal","industrial","punk","ebm"], "album_genre_contains":["metal","punk","industrial"], "artist_label_in":["industrial","ebm","punk"]}},
-        {"q": "dreamy and ethereal",            "rule": {"pred_subgenre_in":["ambient","dream pop","shoegaze"], "artist_label_in":["ambient","new age"]}},
-        {"q": "mysterious and atmospheric",     "rule": {"pred_subgenre_in":["ambient","dark ambient","soundtrack"], "artist_label_in":["soundtrack","ambient","new age"]}},
-        {"q": "triumphant and epic",            "rule": {"pred_subgenre_in":["soundtrack","score","epic"], "album_genre_contains":["soundtrack","score"], "artist_label_in":["soundtrack","classical"]}},
-        {"q": "sad ballad",                     "rule": {"mood_cluster_in":[0,1], "danceability_max":0.3}},
-        {"q": "joyful and happy",               "rule": {"mood_cluster_in":[2,3], "danceability_min":0.5, "pred_top_genre_in":["pop","dance"]}},
-        {"q": "contemplative and introspective","rule": {"pred_subgenre_in":["ambient","new age","post-rock","piano"], "artist_label_in":["new age","piano","ambient"]}}
+        {"q": "melancholic and sad",              "rule": null},
+        {"q": "uplifting and inspiring",          "rule": null},
+        {"q": "dark and brooding",                "rule": {"artist_label_in":["industrial", "darksynth", "dark ambient"]}},
+        {"q": "euphoric and energetic",           "rule": null},
+        {"q": "nostalgic and warm",               "rule": null},
+        {"q": "tense and anxious",                "rule": null},
+        {"q": "peaceful and calm",                "rule": {"artist_label_in":["ambient", "new age", "sacred"]}},
+        {"q": "romantic love song",               "rule": {"album_genre_contains":["ballad", "love"]}},
+        {"q": "aggressive and heavy",             "rule": {"album_genre_contains":["metal", "punk", "industrial"], "artist_label_in":["industrial", "ebm", "punk"]}},
+        {"q": "dreamy and ethereal",              "rule": {"artist_label_in":["ambient", "new age"]}},
+        {"q": "mysterious and atmospheric",       "rule": {"artist_label_in":["soundtrack", "ambient", "new age"]}},
+        {"q": "triumphant and epic",              "rule": {"album_genre_contains":["soundtrack", "score"], "artist_label_in":["soundtrack", "classical"]}},
+        {"q": "sad ballad",                       "rule": null},
+        {"q": "joyful and happy",                 "rule": null},
+        {"q": "contemplative and introspective",  "rule": {"artist_label_in":["new age", "piano", "ambient"]}}
       ]
     },
     {
       "name": "energy",
       "queries": [
-        {"q": "high energy music",              "rule": {"danceability_min":0.6, "mood_cluster_in":[2,3]}},
-        {"q": "calm and slow",                  "rule": {"danceability_max":0.25}},
-        {"q": "upbeat dance",                   "rule": {"danceability_min":0.55, "pred_top_genre_in":["electronic","pop","dance"], "artist_label_in":["dance","eurodance","house"]}},
-        {"q": "mellow groove",                  "rule": {"danceability_min":0.3, "danceability_max":0.55}},
-        {"q": "fast and frantic",               "rule": {"danceability_min":0.7}},
-        {"q": "slow ballad",                    "rule": {"danceability_max":0.25, "mood_cluster_in":[0,1]}},
-        {"q": "driving rhythm",                 "rule": {"danceability_min":0.5, "pred_top_genre_in":["rock","electronic"]}},
-        {"q": "sparse minimalist",              "rule": {"pred_subgenre_in":["ambient","minimalism","minimal","drone"], "danceability_max":0.2}},
-        {"q": "energetic workout music",        "rule": {"danceability_min":0.6, "pred_top_genre_in":["electronic","pop","dance"]}},
-        {"q": "low tempo chill",                "rule": {"danceability_max":0.35, "pred_subgenre_in":["ambient","chillout","downtempo","lo-fi"]}}
+        {"q": "high energy music",                "rule": null},
+        {"q": "calm and slow",                    "rule": null},
+        {"q": "upbeat dance",                     "rule": {"artist_label_in":["dance", "eurodance", "house"]}},
+        {"q": "mellow groove",                    "rule": null},
+        {"q": "fast and frantic",                 "rule": null},
+        {"q": "slow ballad",                      "rule": null},
+        {"q": "driving rhythm",                   "rule": null},
+        {"q": "sparse minimalist",                "rule": null},
+        {"q": "energetic workout music",          "rule": null},
+        {"q": "low tempo chill",                  "rule": null}
       ]
     },
     {
       "name": "instrument",
       "queries": [
-        {"q": "piano solo",                     "rule": {"artist_label_in":["piano"], "pred_subgenre_in":["piano","classical"], "album_genre_contains":["piano"]}},
-        {"q": "acoustic guitar",                "rule": {"pred_subgenre_in":["folk","acoustic","singer-songwriter"], "album_genre_contains":["folk","acoustic"]}},
-        {"q": "heavy guitar riffs",             "rule": {"pred_subgenre_in":["metal","hard rock","punk"], "album_genre_contains":["metal","hard rock","punk"]}},
-        {"q": "synthesizer pads",               "rule": {"pred_top_genre_in":["electronic"], "pred_subgenre_in":["ambient","synth","synth-pop","new age"], "artist_label_in":["synth","ambient","new age"]}},
-        {"q": "orchestral strings",             "rule": {"pred_top_genre_in":["classical","stage & screen"], "pred_subgenre_in":["soundtrack","score","classical","orchestral"], "artist_label_in":["classical","soundtrack","orchestral"]}},
-        {"q": "electronic drums",               "rule": {"pred_top_genre_in":["electronic"], "pred_subgenre_in":["techno","house","drum and bass","industrial"], "artist_label_in":["electronic","house","industrial"]}},
-        {"q": "vocal harmonies",                "rule": {"pred_subgenre_in":["choral","chant","pop","gospel"], "artist_label_in":["sacred","choral","pop"]}},
-        {"q": "saxophone lead",                 "rule": {"pred_top_genre_in":["jazz"], "pred_subgenre_in":["jazz","sax"], "album_genre_contains":["jazz"]}},
-        {"q": "choir vocals",                   "rule": {"pred_subgenre_in":["choral","chant","sacred"], "artist_label_in":["choral","sacred","chant"]}},
-        {"q": "layered synthesizers",           "rule": {"pred_top_genre_in":["electronic"], "artist_label_in":["synth","electronic","ambient"]}}
+        {"q": "piano solo",                       "rule": {"artist_label_in":["piano"], "album_genre_contains":["piano"]}},
+        {"q": "acoustic guitar",                  "rule": {"album_genre_contains":["folk", "acoustic"]}},
+        {"q": "heavy guitar riffs",               "rule": {"album_genre_contains":["metal", "hard rock", "punk"]}},
+        {"q": "synthesizer pads",                 "rule": {"artist_label_in":["synth", "ambient", "new age"]}},
+        {"q": "orchestral strings",               "rule": {"artist_label_in":["classical", "soundtrack", "orchestral"]}},
+        {"q": "electronic drums",                 "rule": {"artist_label_in":["electronic", "house", "industrial"]}},
+        {"q": "vocal harmonies",                  "rule": {"artist_label_in":["sacred", "choral", "pop"]}},
+        {"q": "saxophone lead",                   "rule": {"album_genre_contains":["jazz"]}},
+        {"q": "choir vocals",                     "rule": {"artist_label_in":["choral", "sacred", "chant"]}},
+        {"q": "layered synthesizers",             "rule": {"artist_label_in":["synth", "electronic", "ambient"]}}
       ]
     },
     {
       "name": "activity",
       "queries": [
-        {"q": "music for studying",             "rule": {"danceability_max":0.35, "pred_subgenre_in":["ambient","piano","classical","post-rock"], "artist_label_in":["piano","classical","ambient","new age"]}},
-        {"q": "workout energy",                 "rule": {"danceability_min":0.6, "pred_top_genre_in":["electronic","pop","dance","rock"]}},
-        {"q": "late night drive",               "rule": {"pred_subgenre_in":["synthwave","synth-pop","ambient","new wave","trip hop"], "artist_label_in":["synthwave","synth","new wave"]}},
-        {"q": "morning coffee",                 "rule": {"danceability_max":0.4, "pred_subgenre_in":["jazz","acoustic","folk","singer-songwriter"]}},
-        {"q": "rainy day vibes",                "rule": {"danceability_max":0.4, "pred_subgenre_in":["ambient","piano","jazz","post-rock"], "mood_cluster_in":[0,1]}},
-        {"q": "party anthem",                   "rule": {"danceability_min":0.6, "pred_top_genre_in":["pop","dance","electronic"], "artist_label_in":["pop","dance","eurodance"]}},
-        {"q": "meditation music",               "rule": {"pred_subgenre_in":["ambient","new age","chant","drone"], "artist_label_in":["sacred","new age","ambient"], "danceability_max":0.2}},
-        {"q": "road trip rock",                 "rule": {"pred_top_genre_in":["rock"], "artist_label_in":["classic rock","rock"]}},
-        {"q": "cinematic background",           "rule": {"pred_subgenre_in":["soundtrack","score","ambient"], "artist_label_in":["soundtrack","classical","ambient"]}},
-        {"q": "focus instrumental",             "rule": {"danceability_max":0.35, "pred_subgenre_in":["ambient","piano","classical","post-rock"], "artist_label_in":["piano","classical","instrumental","ambient"]}}
+        {"q": "music for studying",               "rule": {"artist_label_in":["piano", "classical", "ambient", "new age"]}},
+        {"q": "workout energy",                   "rule": null},
+        {"q": "late night drive",                 "rule": {"artist_label_in":["synthwave", "synth", "new wave"]}},
+        {"q": "morning coffee",                   "rule": null},
+        {"q": "rainy day vibes",                  "rule": null},
+        {"q": "party anthem",                     "rule": {"artist_label_in":["pop", "dance", "eurodance"]}},
+        {"q": "meditation music",                 "rule": {"artist_label_in":["sacred", "new age", "ambient"]}},
+        {"q": "road trip rock",                   "rule": {"artist_label_in":["classic rock", "rock"]}},
+        {"q": "cinematic background",             "rule": {"artist_label_in":["soundtrack", "classical", "ambient"]}},
+        {"q": "focus instrumental",               "rule": {"artist_label_in":["piano", "classical", "instrumental", "ambient"]}}
       ]
     },
     {
       "name": "era",
       "queries": [
-        {"q": "80s synth pop",                  "rule": {"year_min":1980, "year_max":1989, "pred_subgenre_in":["synth","synth-pop","new wave"], "artist_label_in":["80s","synth","new wave","post-punk"]}},
-        {"q": "90s eurodance",                  "rule": {"year_min":1990, "year_max":1999, "pred_subgenre_in":["dance","eurodance","euro"], "artist_label_in":["eurodance","dance"]}},
-        {"q": "modern electronic music",        "rule": {"year_min":2010, "pred_top_genre_in":["electronic"], "artist_label_in":["electronic","synth","synthwave"]}},
-        {"q": "classic rock",                   "rule": {"year_min":1965, "year_max":1985, "pred_top_genre_in":["rock"], "artist_label_in":["classic rock","rock","prog rock","glam rock"]}},
-        {"q": "russian rock",                   "rule": {"artist_label_in":["russian rock"]}},
-        {"q": "soviet era ballads",             "rule": {"artist_label_in":["russian rock","russian pop"], "year_max":1995}},
-        {"q": "70s progressive rock",           "rule": {"year_min":1970, "year_max":1979, "pred_subgenre_in":["prog rock","progressive rock"], "artist_label_in":["prog rock","70s"]}},
-        {"q": "contemporary indie",             "rule": {"year_min":2005, "pred_top_genre_in":["rock","pop"], "pred_subgenre_in":["indie","indie rock","indie pop"]}},
-        {"q": "baroque era classical",          "rule": {"pred_subgenre_in":["baroque","classical"], "album_genre_contains":["baroque","classical"]}},
-        {"q": "60s pop",                        "rule": {"year_min":1960, "year_max":1969, "pred_top_genre_in":["pop","rock"], "artist_label_in":["60s","pop"]}}
+        {"q": "80s synth pop",                    "rule": {"year_min":1980, "year_max":1989, "artist_label_in":["80s", "synth", "new wave", "post-punk"], "_combine":"AND"}},
+        {"q": "90s eurodance",                    "rule": {"year_min":1990, "year_max":1999, "artist_label_in":["eurodance", "dance"], "_combine":"AND"}},
+        {"q": "modern electronic music",          "rule": {"year_min":2010, "artist_label_in":["electronic", "synth", "synthwave"], "_combine":"AND"}},
+        {"q": "classic rock",                     "rule": {"year_min":1965, "year_max":1985, "artist_label_in":["classic rock", "rock", "prog rock", "glam rock"], "_combine":"AND"}},
+        {"q": "russian rock",                     "rule": {"artist_label_in":["russian rock"]}},
+        {"q": "soviet era ballads",               "rule": {"artist_label_in":["russian rock", "russian pop"], "year_max":1995, "_combine":"AND"}},
+        {"q": "70s progressive rock",             "rule": {"year_min":1970, "year_max":1979, "artist_label_in":["prog rock", "70s"], "_combine":"AND"}},
+        {"q": "contemporary indie",               "rule": null},
+        {"q": "baroque era classical",            "rule": {"album_genre_contains":["baroque", "classical"]}},
+        {"q": "60s pop",                          "rule": {"year_min":1960, "year_max":1969, "artist_label_in":["60s", "pop"], "_combine":"AND"}}
       ]
     },
     {
       "name": "abstract",
       "queries": [
-        {"q": "neon city nightlife",            "rule": {"pred_subgenre_in":["synthwave","synth-pop","darksynth","new wave"], "artist_label_in":["synthwave","synth","darksynth"]}},
-        {"q": "epic orchestral score",          "rule": {"pred_subgenre_in":["soundtrack","score","orchestral"], "album_genre_contains":["soundtrack","score"], "artist_label_in":["soundtrack","classical","orchestral"]}},
-        {"q": "hauntingly beautiful",           "rule": {"pred_subgenre_in":["ambient","dark ambient","new age","choral"], "artist_label_in":["ambient","sacred","new age"]}},
-        {"q": "glitchy and weird",              "rule": {"pred_subgenre_in":["idm","glitch","experimental","industrial"], "artist_label_in":["idm","industrial"]}},
-        {"q": "warm and analog",                "rule": {"pred_subgenre_in":["folk","singer-songwriter","blues","jazz","acoustic"], "year_max":1985}},
-        {"q": "futuristic and cold",            "rule": {"pred_subgenre_in":["industrial","ebm","synth","darksynth","dark ambient"], "artist_label_in":["industrial","ebm","synth","darksynth"]}},
-        {"q": "retro arcade chiptune",          "rule": {"pred_subgenre_in":["chiptune","8bit","video game"], "artist_label_in":["chiptune"]}},
-        {"q": "sacred chant",                   "rule": {"pred_subgenre_in":["chant","sacred","choral"], "artist_label_in":["sacred","chant","choral"]}},
-        {"q": "lush ambient texture",           "rule": {"pred_subgenre_in":["ambient","new age","drone"], "artist_label_in":["ambient","new age"]}},
-        {"q": "gritty industrial",              "rule": {"pred_subgenre_in":["industrial","ebm","noise"], "artist_label_in":["industrial","ebm"]}}
+        {"q": "neon city nightlife",              "rule": {"artist_label_in":["synthwave", "synth", "darksynth"]}},
+        {"q": "epic orchestral score",            "rule": {"album_genre_contains":["soundtrack", "score"], "artist_label_in":["soundtrack", "classical", "orchestral"]}},
+        {"q": "hauntingly beautiful",             "rule": {"artist_label_in":["ambient", "sacred", "new age"]}},
+        {"q": "glitchy and weird",                "rule": {"artist_label_in":["idm", "industrial"]}},
+        {"q": "warm and analog",                  "rule": null},
+        {"q": "futuristic and cold",              "rule": {"artist_label_in":["industrial", "ebm", "synth", "darksynth"]}},
+        {"q": "retro arcade chiptune",            "rule": {"artist_label_in":["chiptune"]}},
+        {"q": "sacred chant",                     "rule": {"artist_label_in":["sacred", "chant", "choral"]}},
+        {"q": "lush ambient texture",             "rule": {"artist_label_in":["ambient", "new age"]}},
+        {"q": "gritty industrial",                "rule": {"artist_label_in":["industrial", "ebm"]}}
       ]
     }
   ]
