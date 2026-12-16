@@ -45,7 +45,7 @@ type Machine struct {
 	state, reason, stage                       byte
 	address, owner, targetSSID                 string
 	active, seen, completed, closed, resetting bool
-	enabling                                   bool
+	switchingRadio                             bool
 	offlineSince, joinedAt, setupUntil         time.Time
 	scanState                                  string
 	scanReason                                 *string
@@ -103,7 +103,7 @@ func (m *Machine) Progress() []byte { m.mu.Lock(); defer m.mu.Unlock(); return [
 func (m *Machine) ChangingNetwork() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.state == protocol.Joining || m.resetting || m.enabling
+	return m.state == protocol.Joining || m.resetting || m.switchingRadio
 }
 
 // FirstRun stays false once this player has had a usable network, including across boots.
@@ -120,27 +120,31 @@ var ErrClosed = fmt.Errorf("%w: setup has stopped", protocol.Unavailable)
 
 // EnableWiFi changes the radio only on an explicit request or an opted-in recovery.
 // Reads, opening setup, scanning and joining never imply permission to clear a block.
-func (m *Machine) EnableWiFi(parent context.Context) error {
+func (m *Machine) EnableWiFi(ctx context.Context) error {
+	return m.changeRadio(ctx, true)
+}
+
+// DisableWiFi serializes manual switch-off with the other network changes.
+func (m *Machine) DisableWiFi(ctx context.Context) error {
+	return m.changeRadio(ctx, false)
+}
+
+func (m *Machine) changeRadio(parent context.Context, enable bool) error {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		return ErrClosed
 	}
-	if m.enabling || m.state == protocol.Joining || m.scanState == "scanning" || m.resetting {
+	if m.switchingRadio || m.state == protocol.Joining || m.scanState == "scanning" || m.resetting {
 		m.mu.Unlock()
 		return protocol.Busy
 	}
-	radio, ok := m.wifi.(interface{ EnableRadio(context.Context) error })
-	if !ok {
-		m.mu.Unlock()
-		return protocol.Unavailable
-	}
-	m.enabling = true
+	m.switchingRadio = true
 	m.workers.Add(1)
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
-		m.enabling = false
+		m.switchingRadio = false
 		m.mu.Unlock()
 		m.workers.Done()
 	}()
@@ -151,7 +155,14 @@ func (m *Machine) EnableWiFi(parent context.Context) error {
 	if err := parent.Err(); err != nil {
 		return err
 	}
-	return radio.EnableRadio(ctx)
+	if enable {
+		if radio, ok := m.wifi.(interface{ EnableRadio(context.Context) error }); ok {
+			return radio.EnableRadio(ctx)
+		}
+	} else if radio, ok := m.wifi.(interface{ DisableRadio(context.Context) error }); ok {
+		return radio.DisableRadio(ctx)
+	}
+	return protocol.Unavailable
 }
 
 func (m *Machine) Identity() []byte {
@@ -196,7 +207,7 @@ func (m *Machine) Open() error {
 	if m.closed {
 		return protocol.Unavailable
 	}
-	if m.state == protocol.Joining || m.resetting || m.enabling {
+	if m.state == protocol.Joining || m.resetting || m.switchingRadio {
 		return protocol.Busy
 	}
 	m.active = true
@@ -243,7 +254,7 @@ func (m *Machine) Write(device string, data []byte) error {
 	if !m.active || m.closed {
 		return protocol.Unavailable
 	}
-	if m.owner != "" && m.owner != device || m.resetting || m.enabling {
+	if m.owner != "" && m.owner != device || m.resetting || m.switchingRadio {
 		return protocol.Busy
 	}
 	raw, err := m.frames.Feed(device, data, m.cfg.Now())
@@ -269,7 +280,7 @@ func (m *Machine) Command(device string, raw []byte) error {
 	if device == "" {
 		return protocol.Invalid
 	}
-	if m.owner != "" && m.owner != device || m.resetting || m.enabling || m.frames.Owner != "" && m.frames.Owner != device {
+	if m.owner != "" && m.owner != device || m.resetting || m.switchingRadio || m.frames.Owner != "" && m.frames.Owner != device {
 		return protocol.Busy
 	}
 	cmd, err := protocol.Decode(raw)
@@ -399,7 +410,7 @@ func (m *Machine) command(device string, cmd protocol.Command) error {
 }
 func (m *Machine) Tick(ctx context.Context) (bool, error) {
 	m.mu.Lock()
-	busy := m.state == protocol.Joining || m.scanState == "scanning" || m.resetting || m.enabling
+	busy := m.state == protocol.Joining || m.scanState == "scanning" || m.resetting || m.switchingRadio
 	active := m.active
 	m.mu.Unlock()
 	if busy {
@@ -414,7 +425,7 @@ func (m *Machine) Tick(ctx context.Context) (bool, error) {
 	if m.closed {
 		return false, nil
 	}
-	if m.state == protocol.Joining || m.scanState == "scanning" || m.resetting || m.enabling {
+	if m.state == protocol.Joining || m.scanState == "scanning" || m.resetting || m.switchingRadio {
 		return m.active, nil
 	}
 	now := m.cfg.Now()

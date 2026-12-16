@@ -23,6 +23,7 @@ type NetworkSetup interface {
 	Snapshot() map[string]any
 	Problems() map[string]string
 	EnableWiFi(context.Context) error
+	DisableWiFi(context.Context) error
 	Open() error
 	Command(string, []byte) error
 }
@@ -42,14 +43,19 @@ func (h *handler) setupStatus(w http.ResponseWriter, r *http.Request) string {
 	if h.cfg.NetworkSetup != nil {
 		result = h.cfg.NetworkSetup.Snapshot()
 	}
-	result["network"] = networkStatus(r.Context(), result["hotspot"] == true)
+	hotspot := result["hotspot"] == true
+	result["network"] = networkStatusOn(r.Context(), hotspot, h.lan, wifi.Run)
+	if h.coord != nil && h.cfg.NetworkSetup != nil {
+		result["wifi_can_disable"] = !hotspot && h.wiredDashboard(r)
+	}
 	reply(w, http.StatusOK, result, false)
 	return ""
 }
 
-func networkStatus(ctx context.Context, hotspot bool) map[string]any {
-	host := wifi.Host{Root: "/", Interfaces: net.Interfaces, Addrs: (*net.Interface).Addrs}
-	return networkStatusOn(ctx, hotspot, host, wifi.Run)
+func (h *handler) wiredDashboard(r *http.Request) bool {
+	// Use the socket's local address, never a client-supplied header.
+	addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+	return ok && h.lan.WiredAddress(addr.IP)
 }
 
 func networkStatusOn(ctx context.Context, hotspot bool, host wifi.Host, run wifi.Runner) map[string]any {
@@ -117,6 +123,15 @@ func (h *handler) setupCommand(w http.ResponseWriter, r *http.Request) string {
 	}
 	if command.Op == "enable_wifi" {
 		err = h.cfg.NetworkSetup.EnableWiFi(r.Context())
+	} else if command.Op == "disable_wifi" {
+		if h.coord == nil || !sameOrigin(r) {
+			return fail(w, "origin_not_allowed")
+		}
+		if !h.wiredDashboard(r) {
+			reply(w, http.StatusConflict, map[string]string{"error": "ethernet_required"}, false)
+			return "ethernet_required"
+		}
+		err = h.cfg.NetworkSetup.DisableWiFi(r.Context())
 	} else if command.Op == "open" {
 		err = h.cfg.NetworkSetup.Open()
 	} else {

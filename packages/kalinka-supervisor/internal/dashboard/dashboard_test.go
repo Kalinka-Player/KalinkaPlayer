@@ -177,6 +177,9 @@ func TestCPUAverages(t *testing.T) {
 	if s.Host.CPUPercent == nil || *s.Host.CPUPercent != 50 {
 		t.Fatalf("host CPU = %v", s.Host.CPUPercent)
 	}
+	if len(s.History) != 2 || s.History[0].CPUPercent != nil || s.History[1].CPUPercent == nil || *s.History[1].CPUPercent != 50 {
+		t.Fatalf("CPU history = %+v", s.History)
+	}
 	server := s.Services[0]
 	if server.CPUPercent == nil || *server.CPUPercent != 10 {
 		t.Fatalf("server CPU = %v", server.CPUPercent)
@@ -190,6 +193,26 @@ func TestCPUAverages(t *testing.T) {
 	c.Sample(start.Add(20 * time.Second))
 	if got := c.Snapshot(context.Background()).Services[0].CPUPercent; got != nil {
 		t.Fatalf("average across a restart = %v", *got)
+	}
+}
+
+func TestDashboardHistory(t *testing.T) {
+	b := stage(t)
+	c := newCollector(b)
+	start := time.Unix(10_000, 0)
+	for i := range 40 {
+		b.write("sys/class/thermal/thermal_zone0/temp", strconv.Itoa(42000+i*1000))
+		c.Sample(start.Add(time.Duration(i) * 5 * time.Second))
+	}
+	points := c.Snapshot(context.Background()).History
+	if len(points) != 36 || points[0].TemperatureC == nil || *points[0].TemperatureC != 46 ||
+		points[35].TemperatureC == nil || *points[35].TemperatureC != 81 {
+		t.Fatalf("temperature history = %+v", points)
+	}
+	b.write("sys/class/thermal/thermal_zone0/temp", "unavailable")
+	c.Sample(start.Add(200 * time.Second))
+	if c.Snapshot(context.Background()).History[35].TemperatureC != nil {
+		t.Fatal("missing temperature should leave a gap in the chart")
 	}
 }
 

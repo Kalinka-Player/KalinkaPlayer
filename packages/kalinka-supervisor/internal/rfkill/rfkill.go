@@ -1,4 +1,4 @@
-// Package rfkill clears explicitly authorized kernel soft blocks through sysfs.
+// Package rfkill reads radio state and changes kernel soft blocks through sysfs.
 package rfkill
 
 import (
@@ -125,4 +125,38 @@ func WiFiName(root, iface string) (string, error) {
 		return "", err
 	}
 	return filepath.Base(link), nil
+}
+
+// WiFiEnabled returns nil if the selected radio cannot be identified.
+func WiFiEnabled(root, iface string) *bool {
+	r, err := wifiSwitch(root, iface)
+	if err != nil {
+		return nil
+	}
+	enabled := !r.soft && !r.hard
+	return &enabled
+}
+
+func wifiSwitch(root, iface string) (radioState, error) {
+	name, err := WiFiName(root, iface)
+	if err != nil {
+		return radioState{}, err
+	}
+	found, err := states(root, "wlan", name)
+	if err != nil {
+		return radioState{}, err
+	}
+	if len(found) != 1 {
+		return radioState{}, fmt.Errorf("no unique switch for %s", iface)
+	}
+	return found[0], nil
+}
+
+// BlockWiFi soft-blocks only the selected physical radio on DietPi.
+func BlockWiFi(root, iface string) error {
+	r, err := wifiSwitch(root, iface)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(r.path, "soft"), []byte("1"), 0644)
 }

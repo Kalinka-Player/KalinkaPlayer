@@ -15,301 +15,345 @@
   <symbol id="i-reboot" viewBox="0 0 24 24"><path d="M4.5 11A7.5 7.5 0 0 1 17.3 6.7L19.5 9"/><path d="M19.5 4.5V9H15"/><path d="M19.5 13a7.5 7.5 0 0 1-12.8 4.3L4.5 15"/><path d="M4.5 19.5V15H9"/></symbol>
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v8"/><path d="M6.7 6.6a7.5 7.5 0 1 0 10.6 0"/></symbol>
   <symbol id="i-reinstall" viewBox="0 0 24 24"><path d="M12 3.5v11"/><path d="M7.5 10l4.5 4.5 4.5-4.5"/><path d="M4.5 16.5v3h15v-3"/></symbol>
-  <symbol id="i-remove" viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M9.5 7V4.5h5V7"/><path d="M7 7l1 12.5h8L17 7"/><path d="M10 10.5v6"/><path d="M14 10.5v6"/></symbol>
   <symbol id="i-open" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10"/><path d="M19.5 4.5L11 13"/><path d="M17.5 14v4.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1H10"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
-  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4.5 9.5h3l4.5-4v13l-4.5-4h-3z"/><path d="M15.5 9a4 4 0 0 1 0 6"/><path d="M18 6.5a7.5 7.5 0 0 1 0 11"/></symbol>
-  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></symbol>
-  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3 9.5a13 13 0 0 1 18 0"/><path d="M6.5 13a8 8 0 0 1 11 0"/><path d="M10 16.5a3 3 0 0 1 4 0"/><path d="M12 19.5v.2"/></symbol>
   <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 8.5v5"/><path d="M12 16.8v.2"/><path d="M10.3 4.2L2.8 17.5a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z"/></symbol>
-  <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 2 8 3v6c0 5-3.5 8.5-8 11-4.5-2.5-8-6-8-11V5z"/><path d="m8.5 11.5 2.3 2.3 4.7-4.7"/></symbol>
   <symbol id="i-key" viewBox="0 0 24 24"><path d="M14.5 14.5a6.5 6.5 0 1 0-5-5L2 17v5h5v-3h3v-3h3z"/><circle cx="16.5" cy="7.5" r="1"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
+  <symbol id="i-remove" viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M9.5 7V4.5h5V7"/><path d="M7 7l1 12.5h8L17 7"/><path d="M10 10.5v6"/><path d="M14 10.5v6"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4.5 9.5h3l4.5-4v13l-4.5-4h-3z"/><path d="M15.5 9a4 4 0 0 1 0 6"/><path d="M18 6.5a7.5 7.5 0 0 1 0 11"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></symbol>
 </svg>
-
 <header class="bar">
-  <img class="wordmark" src="/logo.svg" alt="Kalinka">
-  <span class="eyebrow">Supervisor</span>
-  <span class="bar-host" id="bar-host"></span>
+  <div class="bar-inner">
+    <a class="brand" href="#overview" aria-label="Kalinka Supervisor overview">
+      <img class="wordmark" src="/logo.svg" alt="Kalinka">
+    </a>
+    <a class="button accent" id="open-core" href="/" target="_blank" rel="noopener" hidden>Open Kalinka <svg class="glyph" aria-hidden="true"><use href="#i-open"/></svg></a>
+    <details id="power">
+      <summary class="button neutral" aria-label="Power"><svg class="glyph" aria-hidden="true"><use href="#i-power"/></svg><span>Power</span><svg class="glyph" aria-hidden="true"><use href="#i-down"/></svg></summary>
+      <div class="actions power-list">
+        <button type="button" data-action="restart_core" disabled><svg class="glyph" aria-hidden="true"><use href="#i-restart"/></svg>Restart server</button>
+        <button type="button" data-action="reboot" disabled><svg class="glyph" aria-hidden="true"><use href="#i-reboot"/></svg>Restart streamer</button>
+        <button type="button" data-action="poweroff" disabled><svg class="glyph" aria-hidden="true"><use href="#i-power"/></svg>Power off</button>
+      </div>
+    </details>
+  </div>
 </header>
 
-<main class="page">
-  {{if .Error}}
-  <div class="notice notice-error" role="alert">
-    <svg class="glyph"><use href="#i-alert"/></svg>
-    <span>{{.Error}}</span>
-  </div>
-  {{end}}
-  <section class="card">
-    <h2>Network</h2>
-    <p>Review your wired connection or set up Wi-Fi.</p>
-    <a class="button neutral" href="/setup">Network setup</a>
-    <details>
-      <summary>Wi-Fi disabled or no networks found?</summary>
-      <p>If Wi-Fi was switched off, enable it here before opening network setup. This turns on Wi-Fi across the streamer and allows saved networks to reconnect.</p>
-      <button class="button neutral" type="button" id="wifi-enable" data-simulated="{{.Simulated}}">Enable Wi-Fi</button>
-      <p class="muted" id="wifi-enable-status" role="status" aria-live="polite"></p>
-    </details>
-    {{with .WiFi}}
-    <form class="action powersave" id="wifi-powersave" action="/" method="post">
-      <input type="hidden" name="action" value="set_wifi_powersave">
-      <input type="hidden" name="server_id" value="{{$.ServerID}}">
-      <input type="hidden" name="powersave" value="{{.Next}}">
-      <span class="tile"><svg class="glyph"><use href="#i-wifi"/></svg></span>
-      <div class="action-text">
-        <h3>Wi-Fi power saving is {{.State}}</h3>
-        <p>{{if eq .State "on"}}The radio dozes between packets. That can slow Wi-Fi to a crawl, or leave the streamer unreachable until it is unplugged. Off is recommended.{{else}}The radio stays awake, so Wi-Fi stays quick and the streamer stays reachable. This is the recommended setting.{{end}}</p>
+<main class="page guide-layout">
+  <nav class="guide-nav" id="sections" aria-label="Supervisor">
+    <div class="guide-bar">
+      <h1>Supervisor</h1>
+      <button type="button" hidden aria-expanded="false" aria-controls="guide-links">Contents</button>
+    </div>
+    <div id="guide-links">
+      <span>This streamer</span>
+      <a href="#overview" aria-current="page">Overview</a>
+      <a href="#services" data-desc="Check which services are running and how much memory and processing power they use.">Services</a>
+      <span>Settings</span>
+      <a href="#network">Network</a>
+      <a href="#audio" hidden data-desc="Check the sound card Kalinka detected and choose the output for this streamer.">Audio</a>
+      <a href="#timezone" hidden data-desc="Set the local time for this streamer and its overnight updates.">Time zone</a>
+      <span>Maintenance</span>
+      <a href="#software">Player software</a>
+      <a href="#plugins" data-desc="Install plugins in the Kalinka app. Removing a plugin here restarts the server and keeps its settings.">Plugins</a>
+      {{if .Backups}}
+      <a href="#backups" data-desc="Save an encrypted copy of your settings or your entire library database, playlists and artwork.">Backup &amp; restore</a>
+      {{end}}
+      <a href="#system">System information</a>
+    </div>
+  </nav>
+  <div class="guide-pages">
+    <noscript><p>Turn on JavaScript to use Supervisor. <a class="shortcut" href="/setup">Network setup</a></p></noscript>
+    <section class="hero" data-views="overview">
+      <div class="hero-title">
+        <h2 id="hero-title" tabindex="-1">Kalinka</h2>
+        <span class="pill off" id="core-pill"><span id="core-label">Checking</span></span>
       </div>
-      <button class="button neutral" type="submit">Turn {{.Next}}</button>
-    </form>
-    {{if eq .Result "applied"}}<p class="notice notice-ok" role="status">Wi-Fi power saving is now {{.State}}, for the current connection and for every network this streamer joins.</p>{{end}}
-    {{if eq .Result "saved"}}<p class="notice notice-wait" role="status">Wi-Fi power saving will be {{.State}} from the next time this streamer connects or restarts. The running connection could not be changed now.</p>{{end}}
-    {{if $.Simulated}}<p class="notice notice-wait">Preview mode: the choice is simulated. No network setting changes.</p>{{end}}
+      <p id="hero-sub"></p>
+    </section>
+    {{if .Error}}
+    <div class="notice notice-error" role="alert">
+      <svg class="glyph"><use href="#i-alert"/></svg>
+      <span>{{.Error}}</span>
+    </div>
     {{end}}
-  </section>
-  <div class="notice notice-error" id="unreachable" hidden>
-    <svg class="glyph"><use href="#i-alert"/></svg>
-    <span>The supervisor is not answering. The figures below are from the last time it did.</span>
-  </div>
-
-  <section class="card hero">
-    <div class="hero-text">
-      <span class="pill" id="core-pill"><span class="dot"></span><span id="core-label">Checking the server…</span></span>
-      <h1 id="hero-title">Kalinka</h1>
-      <p class="muted" id="hero-sub"></p>
+    <div class="notice notice-error" id="unreachable" hidden>
+      <svg class="glyph"><use href="#i-alert"/></svg>
+      <span>The supervisor is not answering. The figures below are from the last time it did.</span>
     </div>
-    <a class="button accent" id="open-core" href="/" hidden>
-      <svg class="glyph"><use href="#i-open"/></svg><span>Open Kalinka</span>
-    </a>
-  </section>
 
-  <div class="notices" id="notices"></div>
+    <div class="notices" id="notices"></div>
 
-  <section class="card">
-    <h2 class="label">Controls</h2>
-    <div class="actions">
-      <article class="action">
-        <span class="tile"><svg class="glyph"><use href="#i-restart"/></svg></span>
-        <div class="action-text"><h3>Restart server</h3><p>Starts Kalinka's server again. Playback stops for a moment.</p></div>
-        <button class="button neutral" type="button" data-action="restart_core">Restart</button>
-      </article>
-      <article class="action">
-        <span class="tile"><svg class="glyph"><use href="#i-reboot"/></svg></span>
-        <div class="action-text"><h3>Restart the streamer</h3><p>Reboots the whole player. It is back in a minute or two.</p></div>
-        <button class="button neutral" type="button" data-action="reboot">Restart</button>
-      </article>
-      <article class="action">
-        <span class="tile danger"><svg class="glyph"><use href="#i-power"/></svg></span>
-        <div class="action-text"><h3>Power off</h3><p>Shuts the player down safely, so it can be unplugged.</p></div>
-        <button class="button neutral" type="button" data-action="poweroff">Power off</button>
-      </article>
-      <article class="action">
-        <span class="tile danger"><svg class="glyph"><use href="#i-reinstall"/></svg></span>
-        <div class="action-text"><h3>Reinstall Kalinka</h3><p>Downloads the installer from kalinkaplayer.com and installs Kalinka again. Settings and music stay.</p></div>
-        <button class="button neutral" type="button" data-action="reinstall">Reinstall</button>
-      </article>
-    </div>
-  </section>
-
-  {{if .Backups}}
-  <section class="card" id="backups" aria-labelledby="backups-title">
-    <div class="backup-summary">
-      <span class="tile big" aria-hidden="true"><svg class="glyph"><use href="#i-shield"/></svg></span>
-      <div>
-        <h2 id="backups-title">Backup and recovery</h2>
-        <button id="backup-help" type="button" aria-haspopup="dialog">
-          <svg class="glyph" aria-hidden="true"><use href="#i-key"/></svg>How to save your recovery key
-        </button>
-      </div>
-    </div>
-    <div class="backup-actions">
-      <button class="button neutral" id="backup-open-restore" type="button" aria-haspopup="dialog" data-backup-action disabled>
-        <svg class="glyph" aria-hidden="true"><use href="#i-restart"/></svg>Restore
-      </button>
-      <button class="button accent" id="backup-open-create" type="button" aria-haspopup="dialog" data-backup-action disabled>
-        <svg class="glyph" aria-hidden="true"><use href="#i-reinstall"/></svg>Create backup
-      </button>
-    </div>
-    <button type="button" id="backup-resume" aria-haspopup="dialog" hidden></button>
-
-    <dialog id="backup-dialog" aria-labelledby="backup-title">
-      <header>
-        <div>
-          <div id="backup-step" hidden></div>
-          <h2 id="backup-title" tabindex="-1"></h2>
-        </div>
-        <button id="backup-close" type="button" aria-label="Close">
-          <svg class="glyph" aria-hidden="true"><use href="#i-close"/></svg>
-        </button>
+    <div class="panels" data-view="overview">
+      <header class="topic" data-views="services network audio timezone software plugins backups system" hidden>
+        <h2 id="page-title" tabindex="-1"></h2>
+        <p id="page-description"></p>
       </header>
-      <div id="backup-body">
-        <div id="backup-options" data-panel hidden>
-          <div class="backup-attention" id="backup-key-warning">
-            <svg class="glyph" aria-hidden="true"><use href="#i-key"/></svg>
-            <div>
-              <strong>Save the key before erasing your drive</strong>
-              <p>You’ll need the key on your SD card or USB drive to restore. We’ll show you how to copy it next.</p>
-            </div>
-          </div>
-          <p id="backup-size-warning" class="backup-attention" role="status" hidden></p>
-          <fieldset class="backup-scopes" aria-label="What to back up">
-            <label>
-              <input type="radio" name="backup-mode" value="full" id="backup-full" checked>
-              <span>
-                <strong>Full recovery</strong>
-                Settings, passwords, playlists, favourites, queue, library database, artwork, renderer preferences and DSP profiles.
-                <span id="backup-size" role="status"></span>
-              </span>
-            </label>
-            <label>
-              <input type="radio" name="backup-mode" value="settings" id="backup-settings">
-              <span><strong>Settings only</strong>Server settings and passwords. Restoring leaves your library and artwork untouched.</span>
-            </label>
-          </fieldset>
-          <p id="backup-art" hidden>Most covers come from your music. On a new drive, fetching missing covers and artist photos needs internet access and can take a long time.</p>
-          <details>
-            <summary>What’s left out?</summary>
-            <p>Neither option includes music files, installed plugins, downloaded models, Wi-Fi or SSH settings. Settings only also leaves out playlists, favourites, the queue, library database, artwork, renderer preferences and DSP profiles.</p>
-          </details>
+      <section class="readings" data-views="overview" aria-label="Streamer resources">
+        <div class="reading">
+          <h3 class="label">CPU load</h3>
+          <div class="value"><span id="cpu-value">–</span></div>
+          <svg class="spark" viewBox="0 0 280 44" preserveAspectRatio="none" aria-hidden="true">
+            <defs><linearGradient id="cpu-gradient" x1="0" x2="0" y1="0" y2="1"><stop stop-color="currentColor" stop-opacity=".35"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+            <path id="cpu-area" fill="url(#cpu-gradient)"/>
+            <path id="cpu-line" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/>
+          </svg>
         </div>
-
-        <div id="backup-key-guide" data-panel hidden>
-          <div class="backup-attention">
-            <svg class="glyph" aria-hidden="true"><use href="#i-key"/></svg>
-            <div>
-              <strong>Keep both files safe</strong>
-              <p>Before erasing your drive, check that you have the <code>.kalinka</code> backup and <code>kalinka-recovery.key</code>. Without the key, you cannot restore the backup.</p>
-            </div>
-          </div>
-          <ol>
-            <li>Check that your browser finished saving the backup. Your first backup creates the key on the streamer.</li>
-            <li>Power off the streamer. Connect its SD card or USB drive to your computer. If asked to format the drive, choose <strong>Cancel</strong>.</li>
-            <li>Open the small boot partition, usually called <strong>BOOT</strong> or <strong>KALINKA-BT</strong>. Copy <code>kalinka-recovery.key</code> somewhere private, separate from the backup. Leave the original on the drive.</li>
-          </ol>
-          <details>
-            <summary>Moving to a new drive?</summary>
-            <p>After writing the new image, copy the key to the top level of its boot partition before the first start. Then open Supervisor and choose <strong>Restore</strong>.</p>
-          </details>
+        <div class="reading">
+          <h3 class="label">Temperature</h3>
+          <div class="value"><span id="temp-value">–</span></div>
+          <svg class="spark" viewBox="0 0 280 44" preserveAspectRatio="none" aria-hidden="true">
+            <defs><linearGradient id="temp-gradient" x1="0" x2="0" y1="0" y2="1"><stop stop-color="currentColor" stop-opacity=".35"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+            <path id="temp-area" fill="url(#temp-gradient)"/>
+            <path id="temp-line" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/>
+          </svg>
         </div>
+        <div class="reading">
+          <h3 class="label">Memory</h3>
+          <div class="value"><span id="mem-value">–</span> <span class="capacity" id="mem-total"></span></div>
+          <div class="usage" aria-hidden="true"><div id="mem-fill"></div></div>
+        </div>
+        <div class="reading">
+          <h3 class="label">Storage</h3>
+          <div class="value"><span id="disk-value">–</span> <span class="capacity" id="disk-total"></span></div>
+          <div class="usage" aria-hidden="true"><div id="disk-fill"></div></div>
+        </div>
+      </section>
 
-        <div id="backup-source" data-panel hidden>
-          <p>Choose a <code>.kalinka</code> file from your computer or phone. You’ll review what it replaces before anything changes.</p>
-          <div class="backup-hint">
-            <svg class="glyph" aria-hidden="true"><use href="#i-key"/></svg>
-            <div>
-              <strong>Kalinka checks the key on the drive</strong>
-              <p>On a new drive, copy the original <code>kalinka-recovery.key</code> to the boot partition while the streamer is off. Never upload the key.</p>
-            </div>
-          </div>
-          <input type="file" id="backup-file" accept=".kalinka" hidden>
-          <button class="button neutral" type="button" id="backup-previous" data-backup-action {{if not .Previous}}hidden{{end}} disabled>
-            <svg class="glyph" aria-hidden="true"><use href="#i-reinstall"/></svg>Download copy from before restore
+      <div class="overview-list" data-views="overview">
+        <a href="#services"><strong>Services</strong><span id="services-summary">Checking…</span></a>
+        <a href="#network"><strong>Network</strong><span id="network-summary">Checking…</span></a>
+        <a href="#audio" id="audio-link" hidden><strong>Audio</strong><span id="hat-name"></span></a>
+        <a href="#software"><strong>Player software</strong><span id="player-summary"></span></a>
+        {{if .Backups}}
+        <a href="#backups"><strong>Backup &amp; restore</strong><span>Save or restore an encrypted backup</span></a>
+        {{end}}
+      </div>
+
+      <section data-views="services" aria-labelledby="page-title" hidden>
+        <table class="services">
+          <thead><tr><th>Service</th><th>Status</th><th class="num">Memory</th><th class="num">CPU</th></tr></thead>
+          <tbody id="services"></tbody>
+        </table>
+        <p class="footnote">Service CPU shows the average share of the streamer’s processing capacity over the last minute.</p>
+      </section>
+
+      <section data-views="network" aria-labelledby="page-title" hidden>
+        <div class="line">
+          <div><h3 id="connection-name">Connection</h3><p id="connection-detail"></p></div>
+          <span class="state off" id="connection-state">Checking</span>
+        </div>
+        <label class="switch-line" id="wifi-radio" hidden>
+          Enable Wi-Fi
+          <input type="checkbox" role="switch" id="wifi-enable" aria-describedby="wifi-enable-status" disabled>
+        </label>
+        <p class="footnote" id="wifi-enable-status" role="status"></p>
+        {{with .WiFi}}
+        <form id="wifi-powersave" action="/" method="post">
+          <input type="hidden" name="action" value="set_wifi_powersave">
+          <input type="hidden" name="server_id" value="{{$.ServerID}}">
+          <input type="hidden" name="powersave" value="{{.Next}}">
+          <button class="switch-line" type="submit" role="switch" aria-checked="{{if eq .State "on"}}true{{else}}false{{end}}" aria-label="Wi-Fi power saving is {{.State}}">
+            Wi-Fi power saving <span class="switch" aria-hidden="true"></span>
           </button>
+        </form>
+        {{if eq .Result "applied"}}<p class="notice notice-ok" role="status">Wi-Fi power saving is now {{.State}}, for the current connection and for every network this streamer joins.</p>{{end}}
+        {{if eq .Result "saved"}}<p class="notice notice-wait" role="status">Wi-Fi power saving will be {{.State}} from the next time this streamer connects or restarts. The running connection could not be changed now.</p>{{end}}
+        {{if $.Simulated}}<p class="notice notice-wait">Preview mode: the choice is simulated. No network setting changes.</p>{{end}}
+        {{end}}
+        <div id="network-setup">
+          <a class="shortcut" href="/setup" target="_blank" rel="noopener">Network setup <svg class="glyph" aria-hidden="true"><use href="#i-open"/></svg></a>
         </div>
+      </section>
 
-        <div id="backup-confirm" data-panel hidden>
-          <dl id="backup-details">
-            <div><dt>Backup</dt><dd id="backup-type"></dd></div>
-            <div><dt>Streamer</dt><dd id="backup-name"></dd></div>
-            <div><dt>Created</dt><dd id="backup-date"></dd></div>
-            <div><dt>Server version</dt><dd id="backup-version"></dd></div>
-          </dl>
-          <p id="backup-replaces"></p>
-          <p class="backup-attention" role="alert" id="backup-no-copy" hidden></p>
-          <p id="backup-window">Playback will stop. Confirm within 10 minutes.</p>
+      <section data-views="audio" id="soundcard" aria-labelledby="page-title" hidden>
+        <dl class="facts" id="soundcard-facts"></dl>
+        <p class="notice notice-wait" id="soundcard-hint" hidden></p>
+        <div class="pick">
+          <label for="soundcard-select">Set this streamer up for<select id="soundcard-select"></select></label>
+          <button class="button accent" type="button" id="soundcard-apply" disabled>Apply</button>
         </div>
+        <p class="footnote">A HAT with an ID chip sets itself up. For other models, choose your board here. The streamer restarts if its boot configuration changes.</p>
+      </section>
 
-        <div id="backup-progress" data-panel hidden>
-          <label for="backup-meter" id="backup-progress-label" role="status"></label>
-          <progress id="backup-meter" max="100"></progress>
-          <p>Keep this page open until Kalinka finishes. You can hide this dialog and check progress on the dashboard.</p>
+      <section data-views="timezone" aria-labelledby="page-title" hidden>
+        <dl class="facts" id="timezone-facts"></dl>
+        <div class="pick">
+          <label for="timezone-select">Show the time in<select id="timezone-select"></select></label>
+          <button class="button accent" type="button" id="timezone-apply">Apply</button>
         </div>
-        <p id="backup-result" data-panel hidden></p>
-        <p class="notice notice-error" role="alert" id="backup-status" hidden></p>
-      </div>
-      <footer>
-        <p id="backup-playback">Playback stops while you download.</p>
-        <button class="button neutral" type="button" id="backup-cancel">Cancel</button>
-        <button class="button accent" type="button" id="backup-create" data-backup-action aria-describedby="backup-key-warning backup-playback" disabled>Download encrypted backup</button>
-        <button class="button accent" type="button" id="backup-choose" data-backup-action disabled>Choose backup</button>
-        <button class="button danger" type="button" id="backup-restore" data-backup-action disabled>Restore backup</button>
-        <button class="button accent" type="button" id="backup-done">Done</button>
-      </footer>
-    </dialog>
-  </section>
-  {{end}}
+        <p class="footnote">The streamer sets its clock over the network. Its time zone determines local time and when overnight upgrades run.</p>
+      </section>
 
-  <section class="card" id="soundcard" hidden>
-    <h2 class="label">Sound card</h2>
-    <dl class="facts" id="soundcard-facts"></dl>
-    <p class="notice notice-wait" id="soundcard-hint" hidden></p>
-    <div class="pick">
-      <label for="soundcard-select">Set this streamer up for<select id="soundcard-select"></select></label>
-      <button class="button accent" type="button" id="soundcard-apply">Apply</button>
+      <section data-views="software" aria-labelledby="page-title" hidden>
+        <dl class="versions" id="packages" aria-label="Installed versions"></dl>
+        <p class="empty" id="packages-empty" hidden>No player components found.</p>
+        <div class="reinstall-row">
+          <div id="reinstall-hint" hidden>
+            <h3>Reinstall Kalinka</h3>
+            <p>Playback stops during installation. Your settings and music stay on the streamer.</p>
+          </div>
+          <button class="button neutral" type="button" data-action="reinstall" disabled>Reinstall</button>
+        </div>
+      </section>
+
+      <section data-views="plugins" aria-labelledby="page-title" hidden>
+        <dl class="versions" id="plugins"></dl>
+        <p class="empty" id="plugins-empty" hidden>No plugins are installed on this streamer.</p>
+      </section>
+
+      <section class="system-info" data-views="system" aria-labelledby="page-title" hidden>
+        <h3>Streamer</h3>
+        <dl class="facts" id="host"></dl>
+        <h3>Performance</h3>
+        <dl class="facts" id="performance-facts"></dl>
+        <p class="footnote">CPU usage shows the average share of the streamer's processing capacity over the last minute.</p>
+        <div hidden>
+          <h3>Support details</h3>
+          <dl class="facts" id="support-versions"></dl>
+        </div>
+      </section>
+
+      {{if .Backups}}
+      <section id="backups" data-views="backups" aria-labelledby="page-title" hidden>
+        <div class="backup-actions">
+          <button class="button accent" id="backup-open-create" type="button" aria-haspopup="dialog" data-backup-action disabled>Create backup</button>
+          <button class="button neutral" id="backup-open-restore" type="button" aria-haspopup="dialog" data-backup-action disabled>Restore</button>
+        </div>
+        <button type="button" id="backup-resume" aria-haspopup="dialog" hidden></button>
+        <button id="backup-help" type="button" aria-haspopup="dialog"><svg class="glyph" aria-hidden="true"><use href="#i-key"/></svg>How to save your recovery key</button>
+        <dialog class="sheet" id="backup-dialog" aria-labelledby="backup-title">
+          <header>
+            <div>
+              <div id="backup-step" hidden></div>
+              <h2 class="sheet-title" id="backup-title" tabindex="-1"></h2>
+            </div>
+            <button class="sheet-close" id="backup-close" type="button" aria-label="Close">
+              <svg class="glyph" aria-hidden="true"><use href="#i-close"/></svg>
+            </button>
+          </header>
+          <div class="sheet-body" id="backup-body">
+            <div id="backup-options" data-panel hidden>
+              <div class="backup-attention" id="backup-key-warning">
+                <svg class="glyph" aria-hidden="true"><use href="#i-key"/></svg>
+                <div>
+                  <strong>Save the key before erasing your drive</strong>
+                  <p>You’ll need this key to restore your backup. The next step shows how to copy it from your SD card or USB drive.</p>
+                </div>
+              </div>
+              <fieldset class="backup-scopes" aria-label="What to back up">
+                <label>
+                  <input type="radio" name="backup-mode" value="full" id="backup-full" checked>
+                  <span>
+                    <strong>Full recovery</strong>
+                    Settings, passwords, playlists, favourites, queue, library database, artwork, renderer preferences and DSP profiles.
+                  </span>
+                </label>
+                <label>
+                  <input type="radio" name="backup-mode" value="settings" id="backup-settings">
+                  <span><strong>Settings only</strong>Server settings and passwords. Restoring leaves your library and artwork untouched.</span>
+                </label>
+              </fieldset>
+              <p id="backup-estimate" role="status">
+                <span id="backup-size"></span>
+                <span id="backup-size-warning" hidden></span>
+              </p>
+              <p id="backup-art" hidden>Most covers come from your music. On a new drive, fetching missing covers and artist photos needs internet access and can take a long time.</p>
+              <details>
+                <summary>What’s left out?</summary>
+                <p>Neither option includes music files, installed plugins, downloaded models, Wi-Fi or SSH settings. Settings only also leaves out playlists, favourites, the queue, library database, artwork, renderer preferences and DSP profiles.</p>
+              </details>
+            </div>
+
+            <div id="backup-key-guide" data-panel hidden>
+              <div class="backup-attention">
+                <svg class="glyph" aria-hidden="true"><use href="#i-key"/></svg>
+                <div>
+                  <strong>Keep both files safe</strong>
+                  <p>Before erasing your drive, check that you have the <code>.kalinka</code> backup and <code>kalinka-recovery.key</code>. Without the key, you cannot restore the backup.</p>
+                </div>
+              </div>
+              <ol>
+                <li>Check that your browser finished saving the backup. Your first backup creates the key on the streamer.</li>
+                <li>Power off the streamer. Connect its SD card or USB drive to your computer. If asked to format the drive, choose <strong>Cancel</strong>.</li>
+                <li>Open the small boot partition, usually called <strong>BOOT</strong> or <strong>KALINKA-BT</strong>. Copy <code>kalinka-recovery.key</code> somewhere private, separate from the backup. Leave the original on the drive.</li>
+              </ol>
+              <details>
+                <summary>Moving to a new drive?</summary>
+                <p>After writing the new image, copy the key to the top level of its boot partition before the first start. Then open Supervisor and choose <strong>Restore</strong>.</p>
+              </details>
+            </div>
+
+            <div id="backup-source" data-panel hidden>
+              <p>Choose a <code>.kalinka</code> file from your computer or phone. You’ll review what it replaces before anything changes.</p>
+              <div class="backup-hint">
+                <svg class="glyph" aria-hidden="true"><use href="#i-key"/></svg>
+                <div>
+                  <strong>Kalinka checks the key on the drive</strong>
+                  <p>On a new drive, copy the original <code>kalinka-recovery.key</code> to the boot partition while the streamer is off. Never upload the key.</p>
+                </div>
+              </div>
+              <input type="file" id="backup-file" accept=".kalinka" hidden>
+              <button class="button neutral" type="button" id="backup-previous" data-backup-action {{if not .Previous}}hidden{{end}} disabled>
+                <svg class="glyph" aria-hidden="true"><use href="#i-reinstall"/></svg>Download copy from before restore
+              </button>
+            </div>
+
+            <div id="backup-confirm" data-panel hidden>
+              <dl id="backup-details">
+                <div><dt>Backup</dt><dd id="backup-type"></dd></div>
+                <div><dt>Streamer</dt><dd id="backup-name"></dd></div>
+                <div><dt>Created</dt><dd id="backup-date"></dd></div>
+                <div><dt>Server version</dt><dd id="backup-version"></dd></div>
+              </dl>
+              <p id="backup-replaces"></p>
+              <p class="backup-attention" role="alert" id="backup-no-copy" hidden></p>
+              <p id="backup-window">Playback will stop. Confirm within 10 minutes.</p>
+            </div>
+
+            <div id="backup-progress" data-panel hidden>
+              <label for="backup-meter" id="backup-progress-label" role="status"></label>
+              <progress id="backup-meter" max="100"></progress>
+              <p>Keep this page open until Kalinka finishes. You can hide this dialog and check progress on the dashboard.</p>
+            </div>
+            <p id="backup-result" data-panel hidden></p>
+            <p class="notice notice-error" role="alert" id="backup-status" hidden></p>
+          </div>
+          <footer>
+            <p id="backup-playback">Playback stops while you download.</p>
+            <button class="button neutral" type="button" id="backup-cancel">Cancel</button>
+            <button class="button accent" type="button" id="backup-create" data-backup-action aria-describedby="backup-key-warning backup-playback" disabled>Download encrypted backup</button>
+            <button class="button accent" type="button" id="backup-choose" data-backup-action disabled>Choose backup</button>
+            <button class="button danger" type="button" id="backup-restore" data-backup-action disabled>Restore backup</button>
+            <button class="button accent" type="button" id="backup-done">Done</button>
+          </footer>
+        </dialog>
+        <div class="backup-info">
+          <h3>Moving to a new drive</h3>
+          <p>Choose <strong>Full recovery</strong> to keep your library database, playlists and saved artwork. Your music files stay on their original storage.</p>
+          <p><strong>Before erasing the drive</strong>, save <code>kalinka-recovery.key</code> from the boot partition. Keep it separate from the downloaded backup.</p>
+          <p>Copy the key to the new boot partition before the first start, then choose <strong>Restore</strong>.</p>
+        </div>
+      </section>
+      {{end}}
     </div>
-    <p class="footnote">A HAT with an ID chip sets itself up. For any other, choose it here: the streamer restarts once if its boot configuration has to change.</p>
-  </section>
-
-  <section class="card" id="timezone" hidden>
-    <h2 class="label">Time zone</h2>
-    <dl class="facts" id="timezone-facts"></dl>
-    <div class="pick">
-      <label for="timezone-select">Show the time in<select id="timezone-select"></select></label>
-      <button class="button accent" type="button" id="timezone-apply">Apply</button>
-    </div>
-    <p class="footnote">The streamer sets its clock over the network by itself. The zone decides which time it shows and the night hours an automatic upgrade waits for.</p>
-  </section>
-
-  <div class="grid">
-    <section class="card">
-      <h2 class="label">Resources</h2>
-      <div class="figures">
-        <div class="figure"><span class="figure-value" id="fig-memory">–</span><span class="figure-label">Kalinka memory</span></div>
-        <div class="figure"><span class="figure-value" id="fig-cpu">–</span><span class="figure-label">Kalinka CPU</span></div>
-        <div class="figure"><span class="figure-value" id="fig-host-cpu">–</span><span class="figure-label">Whole streamer CPU</span></div>
-      </div>
-      <table class="services">
-        <thead><tr><th>Service</th><th>State</th><th class="num">Memory</th><th class="num">CPU</th></tr></thead>
-        <tbody id="services"></tbody>
-      </table>
-      <p class="footnote">CPU is averaged over the last minute, as a share of the whole streamer.</p>
-    </section>
-
-    <section class="card">
-      <h2 class="label">This streamer</h2>
-      <dl class="facts" id="host"></dl>
-      <div class="meter"><div class="meter-head"><span>Memory in use</span><span id="mem-text"></span></div><div class="meter-track"><div class="meter-fill" id="mem-fill"></div></div></div>
-      <div class="meter"><div class="meter-head"><span>Disk in use</span><span id="disk-text"></span></div><div class="meter-track"><div class="meter-fill" id="disk-fill"></div></div></div>
-    </section>
-
-    <section class="card">
-      <h2 class="label">Software</h2>
-      <dl class="versions" id="packages"></dl>
-      <p class="empty" id="packages-empty" hidden>No Kalinka packages are installed through apt on this streamer.</p>
-    </section>
-
-    <section class="card">
-      <h2 class="label">Plugins</h2>
-      <dl class="versions" id="plugins"></dl>
-      <p class="empty" id="plugins-empty" hidden>No plugins are installed on this streamer.</p>
-      <p class="footnote" id="python"></p>
-    </section>
+    <a class="back-home" href="#overview"><span aria-hidden="true">←</span> Back to overview</a>
+    <footer class="foot"><span id="foot"></span><span id="freshness"></span></footer>
   </div>
-
-  <footer class="foot" id="foot"></footer>
 </main>
 
-<div class="scrim" id="confirm" hidden>
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-    <span class="tile big" id="confirm-tile"><svg class="glyph"><use id="confirm-icon" href="#i-restart"/></svg></span>
-    <h2 class="dialog-title" id="confirm-title"></h2>
-    <p class="dialog-body" id="confirm-body"></p>
-    <div class="dialog-buttons">
-      <button class="button neutral" type="button" id="confirm-cancel">Cancel</button>
-      <button class="button accent" type="button" id="confirm-go"></button>
-    </div>
+<dialog class="dialog" id="confirm" aria-labelledby="confirm-title">
+  <span class="tile big" id="confirm-tile"><svg class="glyph"><use id="confirm-icon" href="#i-restart"/></svg></span>
+  <h2 class="dialog-title" id="confirm-title"></h2>
+  <p class="dialog-body" id="confirm-body"></p>
+  <div class="dialog-buttons">
+    <button class="button neutral" type="button" id="confirm-cancel">Cancel</button>
+    <button class="button accent" type="button" id="confirm-go"></button>
   </div>
-</div>
+</dialog>
 
 <div class="overlay" id="progress" hidden>
   <div class="progress">
@@ -325,7 +369,7 @@
 <div class="toast" id="toast" role="status" hidden></div>
 
 <template id="service-row">
-  <tr><td class="service-name"></td><td><span class="chip"></span></td><td class="num mem"></td><td class="num cpu"></td></tr>
+  <tr><td class="service-name"></td><td><span class="state"></span></td><td class="num mem"></td><td class="num cpu"></td></tr>
 </template>
 <template id="fact">
   <div class="fact"><dt></dt><dd></dd></div>

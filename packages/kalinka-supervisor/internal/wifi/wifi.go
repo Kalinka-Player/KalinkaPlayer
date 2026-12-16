@@ -104,6 +104,34 @@ func (h Host) Address(_ context.Context, device string) (string, error) {
 	}
 	return "", nil
 }
+
+// WiredAddress requires a real, connected Ethernet interface with a default route.
+func (h Host) WiredAddress(ip net.IP) bool {
+	if ip == nil || ip.IsLoopback() {
+		return false
+	}
+	interfaces, err := h.Interfaces()
+	if err != nil {
+		return false
+	}
+	routed := h.defaultRouted()
+	for _, iface := range interfaces {
+		if !routed[iface.Name] || !h.physicalLink(iface) || h.sysfs(iface.Name, "phy80211") || h.sysfs(iface.Name, "wireless") {
+			continue
+		}
+		addrs, err := h.Addrs(&iface)
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			if n, ok := addr.(*net.IPNet); ok && n.IP.Equal(ip) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (h Host) physicalLink(iface net.Interface) bool {
 	if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagRunning == 0 || iface.Flags&net.FlagLoopback != 0 {
 		return false

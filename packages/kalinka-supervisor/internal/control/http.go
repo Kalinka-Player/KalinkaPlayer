@@ -18,6 +18,7 @@ import (
 	"kalinka/supervisor/internal/coreconf"
 	"kalinka/supervisor/internal/soundcard"
 	"kalinka/supervisor/internal/timezone"
+	"kalinka/supervisor/internal/wifi"
 )
 
 const (
@@ -72,7 +73,7 @@ var outcomes = map[string]struct {
 }
 
 // pagePolicy keeps the page to its own files and out of other sites' frames, where a click could be hijacked.
-const pagePolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; " +
+const pagePolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; " +
 	"connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 // Coordinator admits and runs privileged operations; Controller is the production one.
@@ -124,6 +125,7 @@ type HandlerConfig struct {
 type handler struct {
 	coord Coordinator
 	cfg   HandlerConfig
+	lan   wifi.Host
 }
 
 type route struct {
@@ -133,7 +135,7 @@ type route struct {
 
 // NewHandler serves the control page and its API to the trusted LAN. Safe for concurrent use.
 func NewHandler(c Coordinator, cfg HandlerConfig) http.Handler {
-	return &handler{c, cfg}
+	return &handler{coord: c, cfg: cfg, lan: wifi.Host{Root: "/", Interfaces: net.Interfaces, Addrs: (*net.Interface).Addrs}}
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {

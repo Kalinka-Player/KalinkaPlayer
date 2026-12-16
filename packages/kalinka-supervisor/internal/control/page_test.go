@@ -17,6 +17,17 @@ func dashboardOrigin(r *http.Request) {
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 }
 
+func TestBackupNavigationFollowsAvailability(t *testing.T) {
+	h, _, _ := backupBox(t)
+	withBackup := serve(h, http.MethodGet, "/", "").Body.String()
+	withoutBackup := serve(newTestHandler(t, &fakeCoordinator{}, true), http.MethodGet, "/", "").Body.String()
+	for _, element := range []string{`href="#backups"`, `id="backup-open-create"`, `id="backup-open-restore"`} {
+		if !strings.Contains(withBackup, element) || strings.Contains(withoutBackup, element) {
+			t.Errorf("backup availability mismatch for %s", element)
+		}
+	}
+}
+
 func TestDashboardRejectsLegacySSHSetup(t *testing.T) {
 	for _, offered := range []bool{false, true} {
 		saving := &fakePowerSaving{offered: offered}
@@ -181,5 +192,20 @@ func TestWiFiPowerSavingFormReportsAFailureWithoutItsCause(t *testing.T) {
 	w := serve(h, http.MethodPost, "/", powerSavingForm("on").Encode(), dashboardOrigin)
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "could not be saved") || strings.Contains(w.Body.String(), "disk full") || callsItABox(w.Body.String()) {
 		t.Fatalf("failure = %d: %s", w.Code, w.Body)
+	}
+}
+
+func TestDashboardSectionsAndSwitches(t *testing.T) {
+	h := powerSavingHandler(t, &fakePowerSaving{offered: true})
+	page := serve(h, http.MethodGet, "/", "").Body.String()
+	for _, view := range []string{"overview", "services", "network", "audio", "timezone", "software", "plugins", "system"} {
+		if !strings.Contains(page, `href="#`+view+`"`) || !strings.Contains(page, `data-views="`+view+`"`) {
+			t.Errorf("unreachable dashboard section %q", view)
+		}
+	}
+	for _, part := range []string{`class="back-home" href="#overview"`, `role="switch" id="wifi-enable"`, `role="switch" aria-checked="false"`} {
+		if !strings.Contains(page, part) {
+			t.Errorf("dashboard missing %q", part)
+		}
 	}
 }
