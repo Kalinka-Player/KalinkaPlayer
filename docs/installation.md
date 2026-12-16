@@ -407,6 +407,7 @@ Open `http://<address>:8001` in a browser. It shows:
 - whether Kalinka is running, the installed versions, and how much memory and processor time Kalinka uses;
 - buttons to restart Kalinka, restart or power off the streamer, and reinstall Kalinka from kalinkaplayer.com. Reinstalling keeps your settings and music;
 - the installed plugins, each with a **Remove** button, so a plugin that stops Kalinka from starting can be taken away;
+- [encrypted backup and recovery](backup.md) on supported streamers with Kalinka Server
 - on a Raspberry Pi, the DAC HAT it found and the one it is set up for;
 - the time zone.
 
@@ -498,7 +499,9 @@ Kalinka used to install a C compiler and Python's development files for Smart Se
 
 ### Moving saved settings
 
-A normal upgrade keeps the settings and the encryption key on the streamer. Before replacing a drive or reinstalling, stop the server and save both files in a secure backup.
+A normal upgrade keeps your settings and encryption key on the streamer. Before replacing a drive or reflashing, [download an encrypted backup in Supervisor](backup.md) and save `kalinka-recovery.key` from the boot partition separately. Supervisor can restore the archive on the same installation without asking for a key.
+
+If Supervisor backups are unavailable, you can move just the settings manually. Stop the server and save both files securely.
 
 - `/etc/kalinka/kalinka_conf.cfg` holds your settings.
 - `/var/lib/kalinka/private/config.key` is created when the server first encrypts settings. Keep this key private. Anyone with both files can read the saved passwords.
