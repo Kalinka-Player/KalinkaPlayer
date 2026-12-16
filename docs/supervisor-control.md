@@ -46,6 +46,8 @@ Core's files are damaged. It follows the app's dark style.
   - **Power off:** until it stops answering.
   - **Reinstall:** shows the installer's output live, until it succeeds or
     fails.
+- **Backup and recovery.** [Download or restore an encrypted backup](backup.md)
+  on a streamer with the backup worker and a supported boot partition.
 - **Sound card**, on a Raspberry Pi. The DAC the streamer found, what the boot
   configuration sets up, and the ALSA card that came up. A list of every card
   the streamer can be set up for, with the ones it detected first, and
@@ -115,10 +117,10 @@ reach it and what they can make it do:
   Anything else gets 403 `not_local`.
 - **No help for hostile web pages.** A page in the user's browser is not
   covered by the trusted-LAN premise.
-  - API actions require `Content-Type: application/json`, parsed strictly, which
-    forces a CORS preflight.
-  - Only pages the streamer serves may call the API: the supervisor's own page, and
-    the web player Core serves on the same host.
+  - Requests to `/v1/actions/` require strict JSON. The supervisor's page
+    and the web player on the same host can make these requests.
+  - [Backup and recovery](#backup-and-recovery) POSTs require the exact
+    origin of the supervisor's page, including its port.
   - The `Host` header must be an IP address, `localhost`, a single-label name,
     or end in `.local`, `.lan`, `.home.arpa` or `.internal`. Public DNS cannot
     answer for these, so a DNS-rebinding page cannot reach the API.
@@ -129,12 +131,14 @@ reach it and what they can make it do:
   its `renderer_id` on a streamer that runs only a renderer, so a stale address
   left by a DHCP change cannot act on a different Kalinka streamer. This is a guard,
   not a credential.
-- **Bounded requests.** 1 KiB bodies with no unknown fields, 8 KiB headers,
-  and timeouts on reading, writing and idling. Responses are never cached.
-- **Hardware stays read-only to the supervisor.** It reads the device tree,
-  ALSA's card list and the boot partition, and reads a few registers on the
-  HAT's I2C bus. Every change to the boot configuration runs in a helper
-  unit outside its sandbox.
+- **Bounded requests.** Action bodies are limited to 1 KiB. Encrypted backup
+  uploads have a separate limit of 16 GiB and require space on the streamer.
+  Requests have read, write and idle timeouts. Responses are never cached.
+- **Boot partition access.** Supervisor reads the device tree, ALSA's card
+  list, boot files and a few registers on the HAT's I2C bus. Changes to the
+  boot configuration run in a helper unit outside its sandbox. Supervisor
+  itself can create the backup recovery key at a fixed location on the
+  mounted boot partition.
 - **An audit line per action:** the path, the peer address and the outcome
   code. The body is never logged.
 
@@ -345,6 +349,56 @@ The reinstall runs as long as it needs; apt and source builds on a Pi have no
 safe bound. While it runs, `upgrading` is true and every other action waits.
 
 **`remove_plugin`** writes the package name to `/var/lib/kalinka-supervisor/plugin-removal-request`, a file only root reads, and starts `kalinka-plugin-removal.service`, which ships with the supervisor package. The unit's script checks the name again, that dpkg lists the package as installed, and that apt's simulation would remove nothing else, since removing a package the server depends on would take the server with it. It then stops Core, runs `apt-get remove`, and starts Core again with `--no-block`, failure or not, so the streamer is never left silent. The plugin's own prerm uninstalls it from Core's environment; its settings in Core's configuration stay. Output goes to `/var/log/kalinka-supervisor/plugin-removal.log` and the result to `/var/lib/kalinka-supervisor/plugin-removal-result`, which `plugin_removal` reports. While the unit runs, `upgrading` is true and every other action waits. The unit does not wait for a Wi-Fi join, as a restart of Core does not. A streamer without Core offers no `remove_plugin`.
+
+## Backup and recovery
+
+The dashboard offers this on the LAN only. The endpoints under `/v1/backup/`
+use the dashboard's exact Origin and `X-Kalinka-Server` from `/info` on
+each POST. They take no key, password or path. The responses are uncached.
+
+| Method | Suffix | Purpose |
+| --- | --- | --- |
+| GET | `size` | Estimate the uncompressed files and artwork sizes, cached for one minute |
+| POST | `create` | Request a single-use download with `X-Kalinka-Backup-Mode` set to `full` (default) or `settings` |
+| GET | `progress?token=…` | Read the percentage of input processed and the final outcome |
+| POST | `previous` | Prepare the encrypted copy saved before a restore |
+| GET | `download?token=…` | Stream a newly created backup or the safety copy once |
+| POST | `verify` | Upload raw `application/octet-stream` with a content length and receive the verified name, time, version and a token |
+| POST | `restore` | Apply that upload with its `X-Kalinka-Backup` token |
+| POST | `cancel` | Discard that upload with its `X-Kalinka-Backup` token |
+
+Start a new backup download within one minute. Supervisor pauses Core
+during the transfer and sends the archive to the browser through a bounded
+pipe while a second worker verifies it. No complete download is staged
+on the streamer. A stalled browser or failed verification interrupts the
+transfer and releases Core.
+
+A new verified upload invalidates the previous confirmation. Unconfirmed
+uploads and links to the safety copy expire after ten minutes.
+Anyone on the trusted LAN can still initiate them, including a restore of
+an older valid archive. Never expose Supervisor to untrusted networks.
+
+Supervisor creates a random 256-bit recovery key on the first download,
+at `/boot/firmware/kalinka-recovery.key` or `/boot/efi/kalinka-recovery.key`.
+It sends the key over a pipe to the Core worker running as `kalusr`.
+The worker derives an archive key with HKDF-SHA256 and a fresh salt.
+Format 2 uses zlib level 1 on 1 MiB chunks when it reduces their size.
+Already compressed pictures skip this step. AES-256-GCM protects the
+manifest, artwork paths and ordered chunks. The reader authenticates
+each record before bounded decompression and accepts format 1 archives
+without changing existing artwork.
+
+The worker and Core share an exclusive lock. The worker stages only
+the selected files, checks SQLite and JSON, and encrypts settings with the
+destination's own `config.key`. A journal rolls back interrupted file
+replacement before Core opens its data. A successful pre-restore snapshot
+replaces `/var/lib/kalinka-supervisor/before-restore.kalinka` and
+expires after 24 hours, including across Supervisor restarts. If damaged
+settings, saved state or databases prevent the snapshot, Supervisor returns
+`409 backup_no_copy` and keeps the original confirmation until it expires.
+Only after a separate warning and confirmation can the dashboard retry
+with the same token and `X-Kalinka-Without-Copy: yes`. This cannot bypass
+space checks, database locks or a failed archive verification.
 
 ## The sound card
 
