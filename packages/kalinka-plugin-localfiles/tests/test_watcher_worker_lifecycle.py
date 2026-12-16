@@ -297,9 +297,6 @@ async def test_startup_reconnect_and_overflow_share_one_reconciliation_queue(
         async def get_root_signature(self, root):
             return "alpha 1"  # Same identity still owes an SMB reconnect scan.
 
-        async def get_root_folder(self, root):
-            return None
-
     watcher = EventWatcher()
     queue = asyncio.Queue()
     monkeypatch.setattr(indexer_mod, "AsyncIndexerDb", lambda config: Db())
@@ -352,9 +349,6 @@ async def test_rearm_failure_keeps_retryable_root_and_other_roots_reconciliation
             if root.endswith("/b"):
                 raise OSError("database temporarily unavailable")
             return "alpha 1"
-
-        async def get_root_folder(self, root):
-            return None
 
     watcher = _Watcher()
     lost = {"alpha://root/a": False, "alpha://root/b": False}

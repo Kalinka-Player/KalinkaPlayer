@@ -602,6 +602,17 @@ async def init_db(db_path: str) -> None:
             """
         )
 
+        # Tracks a cleanup found missing and kept, as their source reported
+        # most of its music missing at once; a rebuild accepts the removal.
+        await cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS held_removals (
+                file_path TEXT PRIMARY KEY,
+                root      TEXT NOT NULL
+            )
+            """
+        )
+
         await cursor.execute(
             """
             CREATE TABLE IF NOT EXISTS play_history (

@@ -880,6 +880,20 @@ class LocalFilesInputModuleDb:
         finally:
             conn.close()
 
+    def held_removal_counts(self) -> Dict[str, int]:
+        """How many tracks the indexer keeps under each music root although
+        their files are missing, as the root reported most of its music
+        missing at once."""
+        conn = self._get_connection()
+        try:
+            return dict(
+                conn.execute("SELECT root, COUNT(*) FROM held_removals GROUP BY root")
+            )
+        except sqlite3.Error:
+            return {}
+        finally:
+            conn.close()
+
     def get_tracks_by_ids(self, track_ids: List[str]) -> List[Dict]:
         """Get track information by IDs, preserving the order of track_ids."""
         if not track_ids:

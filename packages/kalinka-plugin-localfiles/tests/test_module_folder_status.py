@@ -20,6 +20,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+import pytest_asyncio
 
 from kalinka_plugin_sdk import ModuleHealthState
 
@@ -32,6 +33,8 @@ from kalinka_plugin_localfiles.config_model import (
     SmbLocation,
     SmbSource,
 )
+from kalinka_plugin_localfiles.db_schema import init_db
+from kalinka_plugin_localfiles.indexer.indexer_db import AsyncIndexerDb
 from kalinka_plugin_localfiles.input_module_db import LocalFilesInputModuleDb
 from kalinka_plugin_localfiles.localfiles import LocalFilesInputModule
 from kalinka_plugin_localfiles.module_setup import (
@@ -402,3 +405,37 @@ class TestHealthReadsTheLastCheck:
         assert state.state == ModuleHealthState.READY
         assert "RuntimeError" in caplog.text
         assert "s3cret" not in caplog.text
+
+
+class TestHeldRemovals:
+    """Missing tracks a cleanup keeps stay in the library, so the user has
+    to hear of them somewhere other than the log."""
+
+    @pytest_asyncio.fixture
+    async def held(self, plugin):
+        made, music = plugin
+        config = LocalFilesConfig(**made._context.config.model_dump())
+        await init_db(config.db_path)
+        made._inputmodule = LocalFilesInputModule(
+            config,
+            LocalFilesInputModuleDb(config),
+            storage_source=made._current_resolver,
+        )
+        await AsyncIndexerDb(config).hold_removals(
+            str(music), [str(music / "Album" / f"{n:02}.flac") for n in range(20)]
+        )
+        return made
+
+    @pytest.mark.asyncio
+    async def test_the_folder_says_how_many_it_keeps(self, held):
+        text = await held.resolve_dynamic_field("storage.status_view")
+
+        assert "**Available**" in text
+        assert "20 missing track(s) kept" in text
+
+    @pytest.mark.asyncio
+    async def test_health_points_at_the_folder(self, held):
+        state = await held.get_state()
+
+        assert state.state == ModuleHealthState.WARNING
+        assert "Music folder access" in state.message
