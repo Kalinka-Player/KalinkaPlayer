@@ -9,6 +9,7 @@
 #include "Utils.h"
 #include "dsp/output/PackedFade.h"
 
+#include <cerrno>
 #include <cstring>
 #include <iostream>
 #include <mutex>
@@ -17,29 +18,31 @@
 #include <stdexcept>
 #include <utility>
 
-#define throw_on_error(func) throw_on_error_impl(func, #func " failed")
+#define throw_on_error(func) checkAlsa(func, #func " failed")
 #define log_on_error(func) log_on_error_impl(func, #func " failed")
 
 namespace {
 // What ALSA calls safe to take back may already be on its way to the DAC.
 constexpr std::chrono::milliseconds kRewindMargin{5};
 
-/// A setting refuses the stream; reported as is, never as an internal error.
-struct SettingsRefusal : std::runtime_error {
+/// A playback failure whose message can be shown directly to the listener.
+struct OutputError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
+
+void checkDeviceState(snd_pcm_state_t state, int error) {
+  if (state == SND_PCM_STATE_DISCONNECTED || error == -ENODEV)
+    throw OutputError("The audio device is disconnected. Check its power and "
+                      "cable, then try again.");
+  if (state == SND_PCM_STATE_SUSPENDED || error == -ESTRPIPE)
+    throw OutputError("The audio device is suspended. Wake it up and try "
+                      "again.");
+}
 
 std::runtime_error noFormatCarries(AudioSampleFormat format) {
   return std::runtime_error(
       std::string("Output device takes no format that carries ") +
       sampleFormatToString(format));
-}
-
-inline int throw_on_error_impl(int err, const std::string &message) {
-  if (err < 0) {
-    throw std::runtime_error(message + ": " + snd_strerror(err));
-  }
-  return err;
 }
 
 inline int log_on_error_impl(int err, const std::string &message) {
@@ -49,27 +52,6 @@ inline int log_on_error_impl(int err, const std::string &message) {
   return err;
 }
 
-int xrun_recovery(snd_pcm_t *handle, int err) {
-  if (err == -EPIPE) { /* under-run */
-    err = snd_pcm_prepare(handle);
-    if (err < 0)
-      spdlog::error("Can't recovery from underrun, prepare failed: %s\n",
-                    snd_strerror(err));
-    return 0;
-  } else if (err == -ESTRPIPE) {
-    while ((err = snd_pcm_resume(handle)) == -EAGAIN)
-      sleep(1); /* wait until the suspend flag is released */
-    if (err < 0) {
-      err = snd_pcm_prepare(handle);
-      if (err < 0) {
-        spdlog::error("Can't recovery from suspend, prepare failed: %s\n",
-                      snd_strerror(err));
-      }
-    }
-    return 0;
-  }
-  return err;
-}
 } // namespace
 
 AlsaAudioEmitter::AlsaAudioEmitter(const Config &config,
@@ -457,14 +439,13 @@ void AlsaAudioEmitter::openDevice() {
   const auto opened = openPlayback(
       deviceName, outputChannels > 2 ? SND_PCM_NO_AUTO_CHANNELS : 0);
   if (!opened) {
+    if (opened.error() == -ENODEV)
+      throw OutputError("The audio device is unavailable. Check its power and "
+                        "cable, then try again.");
     std::stringstream stream;
     stream << "Cannot open audio device " << deviceName << " ("
            << openFailure(deviceName, opened.error()) << ")";
-    spdlog::error(stream.str());
-    setState({AudioGraphNodeState::ERROR,
-              StreamError{StreamErrorSource::AUDIO_OUTPUT, stream.str()}});
-
-    throw std::runtime_error(stream.str());
+    throw OutputError(stream.str());
   }
   pcm = *opened;
 
@@ -489,6 +470,18 @@ void AlsaAudioEmitter::closeDevice() {
     currentStreamAudioFormat = StreamAudioFormat();
     deviceInfo.reset();
   }
+}
+
+int AlsaAudioEmitter::checkAlsa(int result, const char *operation) const {
+  if (result < 0) {
+    const auto state = snd_pcm_state(pcm.handle);
+    spdlog::warn("{} on {}: {} ({}), state {}", operation, deviceName,
+                 snd_strerror(result), result, snd_pcm_state_name(state));
+    checkDeviceState(state, result);
+    throw std::runtime_error(std::string(operation) + ": " +
+                             snd_strerror(result));
+  }
+  return result;
 }
 
 void AlsaAudioEmitter::recoverFromUnderrun() {
@@ -517,22 +510,34 @@ AlsaAudioEmitter::waitForAlsaBufferSpace(std::stop_token token) {
   perfmon_begin("waitForAlsaBufferSpace");
 
   snd_pcm_sframes_t frames = getAvailableFrames();
-  unsigned short revents = 0;
-
   while (!underran && !token.stop_requested() &&
          static_cast<snd_pcm_uframes_t>(frames) < periodSize) {
     int ret = poll(ufds.data(), ufds.size(), pollTimeout.count());
-    if (ret == 0) {
+    if (ret == 0 || (ret < 0 && errno == EINTR)) {
       continue;
     }
+    if (ret < 0)
+      checkAlsa(-errno, "poll failed");
     frames = getAvailableFrames();
     // The poll's error was the underrun, which ends the run.
     if (underran)
       break;
-    throw_on_error(snd_pcm_poll_descriptors_revents(pcm.handle, ufds.data(),
-                                                    ufds.size(), &revents));
-    if (revents & POLLERR) {
-      throw std::runtime_error("Poll error");
+    unsigned short revents = 0;
+    const int result = snd_pcm_poll_descriptors_revents(pcm.handle, ufds.data(),
+                                                        ufds.size(), &revents);
+    if (result < 0 || (revents & (POLLERR | POLLHUP | POLLNVAL))) {
+      const auto state = snd_pcm_state(pcm.handle);
+      spdlog::warn("ALSA poll on {} returned {}, events {:#x}, state {}",
+                   deviceName, result, revents, snd_pcm_state_name(state));
+      checkDeviceState(state, result);
+      // An underrun can also occur after the availability check.
+      if (state == SND_PCM_STATE_XRUN || result == -EPIPE) {
+        recoverFromUnderrun();
+        frames = 0;
+        break;
+      }
+      throw OutputError("The audio device stopped responding. Check its power "
+                        "and cable, then try again.");
     }
     if (revents & POLLOUT) {
       break;
@@ -597,6 +602,25 @@ bool AlsaAudioEmitter::handleInputNodeStateChange() {
   return true;
 }
 
+void AlsaAudioEmitter::handleWriteError(int error, const char *operation,
+                                        const char *dsdError) {
+  if (isDsd(currentStreamAudioFormat.sampleFormat)) {
+    checkDeviceState(snd_pcm_state(pcm.handle), error);
+    throw std::runtime_error(dsdError);
+  }
+  if (error != -ESTRPIPE) {
+    checkAlsa(error, operation);
+    return;
+  }
+  int result;
+  while ((result = snd_pcm_resume(pcm.handle)) == -EAGAIN)
+    sleep(1);
+  if (result == -ENODEV)
+    checkAlsa(result, "snd_pcm_resume failed");
+  if (result < 0)
+    throw_on_error(snd_pcm_prepare(pcm.handle));
+}
+
 snd_pcm_sframes_t AlsaAudioEmitter::writeToAlsa(
     snd_pcm_uframes_t framesToWrite,
     std::function<snd_pcm_sframes_t(void *ptr, snd_pcm_uframes_t frames,
@@ -612,12 +636,8 @@ snd_pcm_sframes_t AlsaAudioEmitter::writeToAlsa(
     return -1;
   }
   if (err < 0) {
-    if (isDsd(currentStreamAudioFormat.sampleFormat))
-      throw std::runtime_error("DSD output interrupted; restart playback");
-    if (xrun_recovery(pcm.handle, err) < 0) {
-      throw std::runtime_error("Error in mmap begin: " +
-                               std::string(snd_strerror(err)));
-    }
+    handleWriteError(err, "Error in mmap begin",
+                     "DSD output interrupted; restart playback");
     perfmon_end("writeToAlsa");
     return 0;
   }
@@ -635,12 +655,8 @@ snd_pcm_sframes_t AlsaAudioEmitter::writeToAlsa(
     return -1;
   }
   if (static_cast<snd_pcm_uframes_t>(err) != frames || err < 0) {
-    if (isDsd(currentStreamAudioFormat.sampleFormat))
-      throw std::runtime_error("Incomplete DSD output write; restart playback");
-    if (xrun_recovery(pcm.handle, err) < 0) {
-      throw std::runtime_error("Error in mmap commit: " +
-                               std::string(snd_strerror(err)));
-    }
+    handleWriteError(err, "Error in mmap commit",
+                     "Incomplete DSD output write; restart playback");
   }
 
   perfmon_end("writeToAlsa");
@@ -951,15 +967,16 @@ void AlsaAudioEmitter::workerThread(std::stop_token token) {
     // Stopped: what the device holds fades out rather than cut.
     fadeQueuedOut();
   } catch (const std::exception &ex) {
-    spdlog::error("Error in AlsaAudioEmitter::workerThread: {}", ex.what());
+    spdlog::error("Playback failed on {}: {}", deviceName, ex.what());
     // Nothing is emitted after this, so the device has to go first or the
     // failure is the last state anyone sees and it names an open device.
     closeDevice();
     const std::string message = ex.what();
-    const bool refused = dynamic_cast<const SettingsRefusal *>(&ex);
-    setState({AudioGraphNodeState::ERROR,
-              StreamError{StreamErrorSource::AUDIO_OUTPUT,
-                          refused ? message : "Internal error: " + message}});
+    const bool userFacing = dynamic_cast<const OutputError *>(&ex);
+    setState(
+        {AudioGraphNodeState::ERROR,
+         StreamError{StreamErrorSource::AUDIO_OUTPUT,
+                     userFacing ? message : "Internal error: " + message}});
   }
 
   closeDevice();
@@ -1012,9 +1029,9 @@ void AlsaAudioEmitter::setupAudioFormat(
 
   if (isDsd(streamAudioFormat.sampleFormat)) {
     if (!dsdAllowed.load())
-      throw SettingsRefusal(DSD_FIXED_VOLUME_ERROR);
+      throw OutputError(DSD_FIXED_VOLUME_ERROR);
     if (deviceAccess() != DeviceAccess::Exclusive)
-      throw SettingsRefusal(DSD_SHARED_OUTPUT_ERROR);
+      throw OutputError(DSD_SHARED_OUTPUT_ERROR);
   }
   dopFrame = 0;
   initHwParams(sampleRate, streamAudioFormat.sampleFormat,
@@ -1152,9 +1169,9 @@ void AlsaAudioEmitter::initHwParams(unsigned int &rate,
 
     /* set the count of channels */
     if (snd_pcm_hw_params_set_channels(pcm.handle, params, outputChannels) < 0)
-      throw SettingsRefusal(
-          "Output device cannot open " + std::to_string(outputChannels) +
-          " channels. Check the device and speaker channel map.");
+      throw OutputError("Output device cannot open " +
+                        std::to_string(outputChannels) +
+                        " channels. Check the device and speaker channel map.");
 
     setSampleFormat(format, params, significantBits);
 

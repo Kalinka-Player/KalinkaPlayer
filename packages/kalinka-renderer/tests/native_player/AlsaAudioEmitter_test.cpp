@@ -563,6 +563,63 @@ TEST_F(AlsaAudioEmitterTest, a_failure_in_the_worker_leaves_no_device_behind) {
   stopPlaying();
 }
 
+namespace {
+std::string faultConfig(const std::string &fault) {
+  return "pcm_type.kalinka_paced { lib \"" KALINKA_PACED_PCM "\" }\n"
+         "pcm.paced { type kalinka_paced fault \"" +
+         fault + "\" }\n";
+}
+
+void expectOutputError(const std::string &fault, const std::string &message) {
+  SCOPED_TRACE(fault);
+  ScopedAlsaConfig alsa(faultConfig(fault));
+  AlsaAudioEmitter emitter(Config{{"output.alsa.device", "paced"}});
+  emitter.connectTo(std::make_shared<CountingNode>(1, 0, 48000));
+  const auto state = waitForStatus(emitter, AudioGraphNodeState::ERROR,
+                                   std::chrono::seconds(2));
+  ASSERT_EQ(state.state, AudioGraphNodeState::ERROR);
+  ASSERT_TRUE(state.error);
+  EXPECT_EQ(state.error->source, StreamErrorSource::AUDIO_OUTPUT);
+  EXPECT_EQ(state.error->message, message);
+  EXPECT_FALSE(state.deviceInfo);
+}
+} // namespace
+
+TEST(AlsaAudioEmitter, ReportsDisconnectByStateOrAlsaError) {
+  for (const auto *fault :
+       {"disconnect", "enodev", "enodev_xrun", "badfd", "write"})
+    expectOutputError(fault, "The audio device is disconnected. Check its "
+                             "power and cable, then try again.");
+}
+
+TEST(AlsaAudioEmitter, DistinguishesSuspensionFromAnUnexplainedPollFailure) {
+  expectOutputError("suspend", "The audio device is suspended. Wake it up "
+                               "and try again.");
+  expectOutputError("poll", "The audio device stopped responding. Check its "
+                            "power and cable, then try again.");
+}
+
+TEST(AlsaAudioEmitter, MissingDeviceAtOpenIsReportedAsUnavailable) {
+  expectOutputError("unavailable", "The audio device is unavailable. Check "
+                                   "its power and cable, then try again.");
+}
+
+TEST(AlsaAudioEmitter, UnderrunDuringPollBuffersAndPlaysOn) {
+  ScopedAlsaConfig alsa(faultConfig("xrun"));
+  int starts = 0;
+  AlsaAudioEmitter emitter(Config{{"output.alsa.device", "paced"}});
+  emitter.onStateChange([&](AudioGraphNode *, StreamState state) {
+    if (state.state == AudioGraphNodeState::STREAMING)
+      ++starts;
+    return true;
+  });
+  emitter.connectTo(std::make_shared<CountingNode>(1, 0, 14400));
+  const auto state = waitForStatus(emitter, AudioGraphNodeState::FINISHED,
+                                   std::chrono::seconds(2));
+  ASSERT_EQ(state.state, AudioGraphNodeState::FINISHED);
+  EXPECT_GE(starts, 2);
+}
+
 TEST_F(AlsaAudioEmitterTest, raw_dsd_is_refused_before_the_device_opens) {
   // On a card, ALSA asserted on its format and the renderer was killed.
   connect(std::make_shared<CountingNode>(
