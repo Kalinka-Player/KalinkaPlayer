@@ -4,7 +4,7 @@
 official MTG-Jamendo autotagging tags (95 genre / 41 instrument / 59 mood-theme), so
 the numbers are reliable and comparable across libraries and over time — unlike the
 per-library harness in `../` (`queries.json` + `tools/`), whose ground truth depends
-on the local tagger + `artist_labels` curated for one collection.
+on album genre tags + `artist_labels` curated for one collection.
 
 Use this when you want **"is the CLAP retrieval model good?"** (a stable yardstick for
 model / encoder / ranking changes). Use the per-library harness when you want **"how

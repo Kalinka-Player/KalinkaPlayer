@@ -1,43 +1,39 @@
 ---
 name: assess-ai-search
-description: Measure precision / recall / MRR of Kalinka's CLAP-backed `ai_search` against the local `localfiles.db`. Use when the user asks to "evaluate the AI search", "benchmark CLAP", "check semantic-search quality", "measure retrieval precision/recall", or wants improvement suggestions for the embedding-based search. Generates a ~100-query benchmark, builds ground truth from artist heuristics + predicted tags + album metadata, runs the queries against both the audio-side (`vec_tracks_clap`) and text-side (`vec_tracks_clap_text`) vector indexes, and writes a Markdown report under `tmp/ai_search_eval/`.
+description: Measure precision / recall / MRR of Kalinka's CLAP-backed `ai_search` (Smart Search) against the local `localfiles.db`, or against human ratings. Use when the user asks to "evaluate the AI search", "benchmark CLAP", "check semantic-search quality", "measure retrieval precision/recall", compare Smart Search between releases, or wants improvement suggestions for the embedding-based search. Builds metadata ground truth (album genre tags, release years, curated artist labels; never model predictions), scores both the raw vector indexes and the live `/ai_search` endpoint, links to the manual relevance review for human judgments, and writes a Markdown report under `tmp/ai_search_eval/`.
 ---
 
 # assess-ai-search
 
-This skill has **two** benchmarks — pick by what you're asking:
+Smart Search in `kalinka-plugin-localfiles` answers a query in three steps (`searcher/searcher.py`, `_do_search`):
 
-| You want to know… | Use | Ground truth | Where |
-|---|---|---|---|
-| Is the CLAP **retrieval model** good? (stable yardstick for model/encoder/ranking changes) | **MTG-Jamendo canonical benchmark** | official human-curated tags — reliable, library-independent | [`mtg_jamendo/`](mtg_jamendo/README.md) |
-| How good is search on **this user's library**? (coverage + enrichment included) | per-library harness (below) | local tagger + `album_genre` + curated `artist_labels` — only reliable on the dev library | `queries.json` + `tools/` |
+1. **Facet filter.** If the query names a decade or an origin ("70s rock", "italian pop") that the library can tell, both legs below only consider tracks from that decade or origin.
+2. **CLAP KNN.** The query is encoded by the CLAP text tower and matched against `vec_tracks_clap`, the audio embeddings, keeping `ai_search.knn_candidate_limit` candidates.
+3. **Mood blend.** When the query implies a mood (`ai_search.mood.*`), the tracks closest to its target valence/arousal join the candidates, and the score becomes `(1 − w)·clap + w·mood` with `w = mood.weight × confidence`.
 
-The per-library numbers are a conservative floor on an arbitrary library (sparse tags,
-`artist_labels` curated for one collection); the MTG-Jamendo benchmark is the
-trustworthy absolute measure. Both encode with the production ONNX encoder.
+The server returns the first `ai_search.max_results` of that ranking. There is no FTS leg, no genre re-rank weight and no AutoTagger: `tracks.tags_predicted` is retired.
+
+## Which tool answers which question
+
+| You want to know… | Use | Ground truth |
+|---|---|---|
+| Is the CLAP retrieval **model** good? A stable yardstick for model, encoder and ranking changes | [`mtg_jamendo/`](mtg_jamendo/README.md), [`benchmarks/sdd`](../../../benchmarks/sdd/RUNBOOK.md) (captions and mood suites), [`benchmarks/smart-search/model-comparison`](../../../benchmarks/smart-search/model-comparison/README.md) | human-curated dataset tags and captions, independent of any library |
+| How good is search on **this** library, with its coverage and metadata? | the per-library harness below | metadata heuristics: a conservative floor, reliable only on a well-tagged library |
+| Do people find the results relevant, and did a release make them better? | [`benchmarks/smart-search/relevance-review`](../../../benchmarks/smart-search/relevance-review/README.md) | human ratings 0/1/2, reused across releases |
+
+Keep these apart in every report. Heuristic metadata truth is never mixed with human judgments, and a model's own predictions (the V/A mood values, the CLAP vectors) are never used as truth.
 
 ---
 
-Reproducible quality benchmark for the AI search in `kalinka-plugin-localfiles`. The skill assumes:
+## Per-library harness
 
-- DB at `~/kalinka/var/lib/kalinka/localfiles.db` (the dev-run active DB; a stale float-vector copy may linger at `~/kalinka/localfiles.db`) (override with `KALINKA_DB`)
-- Embeddings already computed (`embedding_clap_audio`, `embedding_clap_text`, `tags_predicted` are populated)
-- The **ONNX** CLAP wrapper (`packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/embedder/clap_onnx.py`) is loadable and its model files (`clap_text_encoder_int8.onnx`, `clap_tokenizer.json`) are present in `KALINKA_MODEL_DIR` (default `~/kalinka/models`). **This is mandatory** — the stored vectors are ONNX-encoded; see the encoder note in "Reporting caveats".
+It assumes:
 
-The two vector indexes have **different semantics** and the skill measures both:
+- The DB is at `~/kalinka/var/lib/kalinka/localfiles.db`, the dev-run active DB. A stale copy may linger at `~/kalinka/localfiles.db`. Override with `KALINKA_DB`.
+- For `tools/evaluate.py` only: the embeddings are computed, and the **ONNX** CLAP text encoder (`clap_text_encoder_int8.onnx`, `clap_tokenizer.json`) is in `KALINKA_MODEL_DIR` (default `~/kalinka/models`). This is mandatory, because the stored vectors are ONNX-encoded (see the caveats below).
+- For `tools/evaluate_endpoint.py` only: a running server whose `localfiles.db` is the one the ground truth was built from. The track IDs must match. If they don't, the run warns about unknown IDs.
 
-| Index | Side | What is stored | Used by |
-|---|---|---|---|
-| `vec_tracks_clap` | audio | CLAP audio embedding of the first 10s | `test_ai_search.py` (canonical CLAP retrieval) |
-| `vec_tracks_clap_text` | text | CLAP **text** embedding of the track's title/artist/album string | comparison only (FTS handles metadata lookups) |
-
-Production `searcher._knn_leg` queries the **audio** index (`knn_search_audio` → `vec_tracks_clap`): CLAP is contrastively trained text↔audio, so text-query → audio-embedding is the canonical retrieval direction.
-
-A text query is encoded with the CLAP text encoder and KNN'd against both. Reporting both makes the audio↔text vs text↔text gap visible — that single number drives most of the "should we switch indexes?" decision.
-
-## Procedure
-
-Run all steps in order. Do not skip step 1 or 2 — the report is only meaningful if ground truth was rebuilt against the current DB.
+`tools/evaluate.py` measures the raw vector indexes (`vec_tracks_clap` audio, `vec_tracks_clap_text` text) without the facet filter or the mood blend. `tools/evaluate_endpoint.py` measures what a listener gets, through the public API.
 
 ### 1. Sanity-check the DB
 
@@ -46,147 +42,152 @@ sqlite3 "${KALINKA_DB:-$HOME/kalinka/var/lib/kalinka/localfiles.db}" "
 SELECT
   (SELECT COUNT(*) FROM tracks) AS tracks,
   (SELECT COUNT(*) FROM tracks WHERE embedding_clap_audio IS NOT NULL) AS audio_embedded,
-  (SELECT COUNT(*) FROM tracks WHERE embedding_clap_text  IS NOT NULL) AS text_embedded,
-  (SELECT COUNT(*) FROM tracks WHERE tags_predicted IS NOT NULL AND tags_predicted != '') AS tagged,
-  (SELECT COUNT(*) FROM vec_tracks_clap)      AS vec_audio_rows,
-  (SELECT COUNT(*) FROM vec_tracks_clap_text) AS vec_text_rows;
+  (SELECT COUNT(*) FROM tracks WHERE mood_valence IS NOT NULL) AS mood_scored,
+  (SELECT COUNT(*) FROM tracks t JOIN albums al ON al.id = t.album_id
+     WHERE COALESCE(al.genre, '') != '') AS with_album_genre,
+  (SELECT COUNT(*) FROM tracks t JOIN albums al ON al.id = t.album_id
+     WHERE COALESCE(al.original_year, t.recording_year, al.year) IS NOT NULL) AS with_year,
+  (SELECT COUNT(*) FROM vec_tracks_clap) AS vec_audio_rows;
 "
 ```
 
-If audio/text coverage is <90%, **flag it in the report** — low coverage caps recall mechanically and is the first thing to fix before tuning weights.
+If audio-embedding coverage is below 90%, **flag it in the report**: low coverage caps every number mechanically and is the first thing to fix. Genre and year coverage decide how much of the ground truth is complete enough for standard recall.
 
-### 2. Build ground truth
+### 2. Build the ground truth
 
-Run `tools/build_ground_truth.py` (bundled with this skill). It joins `tracks`, `albums`, `artists` and writes `tmp/ai_search_eval/ground_truth.jsonl` with one record per track:
-
-```json
-{
-  "track_id": "...", "title": "...", "artist": "...", "album": "...",
-  "album_genre": "rock",                      // raw albums.genre, lowercased
-  "year": 1985,
-  "predicted_top_genres": ["rock", "pop"],    // tags_predicted.genres[].label split on '---', top-level
-  "predicted_subgenres":  ["prog rock"],
-  "mood_cluster": 2,
-  "danceability": 0.21,
-  "artist_labels": ["rock","prog rock","psychedelic","classic rock"]  // from queries.json:artist_labels
-}
+```bash
+python .claude/skills/assess-ai-search/tools/build_ground_truth.py
 ```
 
-Artist labels come from `queries.json → artist_labels` — a curated map of well-known artists in this specific library (Pink Floyd, Vangelis, Daft Punk, VNV Nation, Кино, etc.). These exist because predicted tags are sparse (~30% of tracks have non-empty genres) and `albums.genre` is dirty. The map is intentionally narrow: only include an artist when their canonical genre is unambiguous, otherwise leave them to fall back on predicted tags.
+This writes `tmp/ai_search_eval/ground_truth.jsonl`, one record per track, from metadata only. It opens the DB read-only and works on a freshly created schema and on older DBs alike.
+
+```json
+{"track_id": "track_…", "title": "…", "artist": "…", "album": "…",
+ "album_genre": "progressive rock",      // albums.genre, lowercased
+ "year": 1979,                           // original release, else recording, else edition
+ "artist_labels": ["rock", "prog rock"], // queries.json → artist_labels
+ "has_audio_embedding": true, "has_text_embedding": false}
+```
+
+`artist_labels` is a curated map of well-known artists in the developer's library. It exists because `albums.genre` is sparse and dirty. Only add an artist whose canonical genre is unambiguous.
+
+The relevance rules live in `queries.json` and are read by `tools/heuristic_truth.py`: `album_genre_contains`, `artist_label_in`, `artist_in`, `year_min`/`year_max` (one check), and `_combine` (`OR` by default; era rules use `AND`). A query whose relevance no metadata can decide (moods, energy, activities) has `"rule": null`. The harness still asks it and counts it as unscored, and it belongs in a relevance review. A rule naming a retired field (`pred_*`, `mood_cluster_in`, `danceability_*`) is refused rather than silently scored as zero.
 
 ### 3. Run the benchmark
 
 ```bash
-python .claude/skills/assess-ai-search/tools/evaluate.py \
-  --db        "${KALINKA_DB:-$HOME/kalinka/var/lib/kalinka/localfiles.db}" \
-  --queries   .claude/skills/assess-ai-search/queries.json \
-  --truth     tmp/ai_search_eval/ground_truth.jsonl \
-  --k         10 \
-  --indexes   audio,text \
-  --out       tmp/ai_search_eval/results.json
+# the raw indexes (needs the ONNX encoder and sqlite-vec)
+python .claude/skills/assess-ai-search/tools/evaluate.py --k 10 --indexes audio,text \
+  --out tmp/ai_search_eval/results.json
+
+# the live endpoint (standard library only; a dev server is `make dev-run`)
+python .claude/skills/assess-ai-search/tools/evaluate_endpoint.py \
+  --server http://localhost:8000 --source localfiles --k 10 \
+  --out tmp/ai_search_eval/results.endpoint.json
+
+# lift over random and recall at the ceiling, from either file
+python .claude/skills/assess-ai-search/tools/analyze.py --results tmp/ai_search_eval/results.endpoint.json
 ```
 
-Per query and per index the script reports:
+The endpoint run calls `GET /ai_search?query=…&sources=<one source>`. The server decides how many tracks to return (`search.ai_suggestions_limit`, `ai_search.max_results`), and the first K are scored. Its client and parser are the ones in `benchmarks/smart-search/relevance-review/smart_search_review.py`. The run record (`run` in the JSON) holds the server version, the API version, the search settings (numbers and switches only), the source, K, the timestamps and, for every query, its outcome, latency and returned count. It never holds the server address.
 
-- **Precision@K** — fraction of top-K results that are relevant per the query's rule
-- **Recall@K** — `relevant_in_topK / min(K, total_relevant_in_library)` (capped recall — see "Reporting caveats")
-- **MRR** — mean reciprocal rank of the first relevant hit (0 if none in top K)
-- **Hit-Rate@K** — fraction of queries with ≥1 relevant in top K (more informative than recall when relevant set is tiny)
-- **Distance distribution** — min/median/max KNN distance of relevant vs non-relevant hits, used to suggest a similarity threshold
+Each query gets one **outcome**: `ok`, `empty` (answered with no tracks, scored as zero), `http_error`, `timeout`, `unreachable` or `bad_response`. Failures are counted under `overall.outcomes` and left out of every relevance mean, so a network fault never reads as poor relevance.
 
-### 4. Compose the report
+Per scored query:
 
-Read `results.json` and write `tmp/ai_search_eval/REPORT.md` with the sections below. Each table cell that's worse than the "good" threshold should be tagged `(low)` and link to the per-query JSON so the reader can inspect failures.
+- **P@K:** relevant results in the first K, over K.
+- **Hit@K:** whether at least one result is relevant.
+- **MRR:** the reciprocal rank of the first relevant result.
+- **R-capped@K** (`capped_recall_at_k`): relevant hits over `min(K, relevant in library)`, the share of what K results could have found. It is not recall, and it equals P@K whenever the relevant set has K tracks or more.
+- **R@K** (`recall_at_k`): standard recall, hits over all relevant tracks. It is reported only when `truth_coverage`, the share of the library whose metadata lets the rule decide, is at least `--complete-from` (0.9). Otherwise it is `null`. The aggregate gives the number of queries it averages.
+- `unknown_ids`: returned tracks missing from the ground truth. A non-zero count means the ground truth is stale.
+
+### 4. Write the report
+
+Write `tmp/ai_search_eval/REPORT.md` from the results JSON:
 
 | Section | Content | Good if |
 |---|---|---|
-| Coverage | embedding + tag coverage from step 1 | ≥95% |
-| Headline | mean P@10, R@10, MRR, Hit@10 — audio vs text | P@10 ≥ 0.40, Hit@10 ≥ 0.70 |
-| By category | one row per category in `queries.json` (genre, subgenre, mood, energy, instrument, activity, era, abstract) | |
-| Top failures | 10 queries with lowest P@10 (audio + text), with their top-3 wrong hits | |
-| Top wins | 10 queries with highest P@10 | |
-| Audio vs text gap | queries where the two indexes disagree the most | |
-| Improvement suggestions | filled-in checklist from "Improvement suggestions" below | |
+| Run | server version, source, K, settings, outcome counts, median latency | no failures |
+| Coverage | embedding, genre and year coverage from step 1 | ≥ 95% embedded |
+| Headline | mean P@10, Hit@10, MRR, R-capped@10, R@10 with its n | P@10 ≥ 0.40, Hit@10 ≥ 0.70 |
+| By category | one row per category in `queries.json`, scored queries only | |
+| Unscored | the `rule: null` queries: point to a relevance review | |
+| Top failures and wins | the 10 lowest and highest P@10, with their top-3 hits | |
+| Lift | `analyze.py` output: real wins, corpus-skew artifacts, losses | |
+| Suggestions | the checklist below, only items the data supports | |
 
 ### 5. Suggest improvements
 
-After looking at the numbers, walk the checklist below and write findings under the corresponding heading. **Only include items the data supports** — empty headings are fine, speculative ones are not.
+Walk this list and keep only what the numbers support. Leave a heading empty rather than speculate.
 
-**A. Pipeline / coverage**
+**A. Pipeline and coverage**
 
-- [ ] Audio/text embedding coverage <95% → schedule a one-shot embedder pass before re-evaluating.
-- [ ] Tag coverage <80% or empty-`genres` fraction >40% → the AutoTagger threshold is too high. The current `tags_predicted` blobs show many tracks with `genres: []` even when album metadata clearly says "Rock" — relax `searcher.tags.*` thresholds or swap the tagger.
-- [ ] `vec_tracks_clap` row count ≠ `vec_tracks_clap_text` row count → index drift, rebuild the lagging side.
+- [ ] Audio-embedding coverage below 95%: run the embedder to completion before re-evaluating.
+- [ ] Mood-scored tracks (`mood_valence`) well below embedded tracks: the V/A backfill is behind.
+- [ ] Many `unknown_ids`: rebuild the ground truth from the server's own DB.
 
-**B. Index choice (audio vs text)**
+**B. Ranking knobs** (`ai_search.knn_candidate_limit`, `ai_search.mood.weight`, `mood.candidates`, `mood.nn_fallback`, `mood.nn_threshold`)
 
-CLAP is contrastively trained text↔audio, so a text query naturally retrieves over the **audio** index — which is what production already queries (`searcher._knn_leg → knn_search_audio`). The benchmark confirms audio > text on mood / activity / abstract / instrument (the timbre-driven categories); text only edges ahead on subgenre / era (metadata-word driven, which FTS already covers). So keep the audio leg; do **not** route NL queries through the text vector index — it's lexical and degenerates on sparse metadata (many tracks with empty/"Untitled" text collapse to one near-identical embedding).
+- [ ] Genre and instrument queries do well but mood queries rated by hand do not: look at `mood.weight` and the NN fallback threshold. Measure with the SDD mood suite, not with this harness, because its mood rules are null by design.
+- [ ] Era queries miss: check that the facet filter fires (`_within`). A library that knows no years cannot be filtered by decade.
 
-The text index is plausibly better for queries that name an artist / album / language explicitly — those should be handled by FTS anyway. Confirm with the per-category gap before recommending the flip.
+**C. Query understanding**
 
-**C. Re-ranker weights** (`SearcherConfig.weight_fts / weight_knn / weight_genre / weight_mood / weight_danceability`, currently 0.35 / 0.30 / 0.20 / 0.10 / 0.05)
+- [ ] Non-English queries consistently miss: CLAP is English-trained, and the searcher skips non-ASCII queries for CLAP.
+- [ ] Compound queries ("calm acoustic") score below their parts: consider splitting and fusing.
+- [ ] Negations ("no vocals") fail: CLAP can't represent negation. Document it as a known limitation.
 
-- [ ] Genre queries (`queries.category == "genre"`) underperform → bump `weight_genre`.
-- [ ] Mood queries underperform → bump `weight_mood`, but also check whether the mood-cluster index is meaningful (only 3-4 distinct cluster ids in the DB suggests the clustering is too coarse).
-- [ ] Activity / abstract queries underperform but mood/genre are fine → the issue is query understanding, not re-rank weights; see (D).
+**D. Model**
 
-**D. Query understanding**
+- [ ] Long-form tracks are often wrong: check how the fragments are taken in `embedder/`.
+- [ ] P@10 is low across the board on the MTG-Jamendo or SDD benchmarks, not only here: the model is the limit. See "Developing Smart Search" below.
 
-- [ ] Russian queries / Cyrillic-named tracks (Кино, Ленинград, Аквариум, Ддт, Борис Гребенщиков, Nautilus Pompilius) consistently miss → CLAP is English-trained; recommend an FTS fallback for non-ASCII queries or translate queries before encoding.
-- [ ] Compound queries ("calm acoustic", "epic orchestral score") have lower P@10 than their atomic parts ("calm", "acoustic") → recommend a lightweight LLM query-rewrite step that emits both the original and component queries, then RRF-fuses the results.
-- [ ] Negations / exclusions (any "no X" query) consistently fail → CLAP can't represent negation; document as a known limitation.
+**E. Methodology**
 
-**E. Model upgrades**
+- [ ] Many queries with `total_relevant == 0`: the library lacks the genre, or the labels are too narrow. Mark them, and don't tune against them.
+- [ ] P@10 and Hit@10 disagree wildly: the relevant sets are tiny, so lead with Hit@10.
 
-- [ ] Many high-confidence false positives clustered around long-form tracks → CLAP-htsat-unfused only looks at the first 10s; try `clap-htsat-fused` (variable-length) or average embeddings over multiple chunks.
-- [ ] Genre tagger predictions are noisy (most tracks get `electronic---ambient` regardless of actual genre — visible in `SELECT json_extract(tags_predicted,'$.genres[0].label'), COUNT(*) FROM tracks GROUP BY 1 ORDER BY 2 DESC`) → swap to a stronger tagger (MERT-95M fine-tuned, or a small in-house classifier trained on Jamendo + MagnaTagATune).
-- [ ] If P@10 < 0.30 across the board → fine-tune CLAP on a few thousand library tracks with weak supervision from album genre + artist labels.
+### Reporting caveats
 
-**F. Evaluation methodology**
+**Report lift over random.** When one class dominates the library, a query whose rule overlaps it scores a high P@10 for free. A random ranking scores `total_relevant / N` in expectation. Report `lift = P@10 − random`. A query with negative lift does worse than chance, and those are the queries most worth reading. `analyze.py` computes lift from either results file without re-running anything.
 
-- [ ] If many queries report `total_relevant_in_library == 0` → ground truth is too narrow; widen `artist_labels` or relax the rule predicate.
-- [ ] If P@10 and Hit@10 disagree wildly → the relevant set is too small for precision to be stable; report Hit-Rate primarily.
+**Recall is capped at small K.** With K = 10 and a class of 300 tracks, the most recall can reach is 3%. Use R-capped@K for "how much of what K could find", R@K only where the harness gives it, and `analyze.py`'s recall-at-ceiling to compare classes of different sizes.
 
-## Reporting caveats
+**The ground truth is heuristic.** A "wrong" hit may be right. Listen to 5–10 disagreements before believing a surprising number, and don't tune on a P@10 change smaller than 0.05.
 
-### Corpus skew distorts raw P@10 — always report lift-over-random
+**Encode with ONNX, not `laion_clap`.** The stored vectors come from the ONNX encoder (`ClapOnnxModel`). `laion_clap` lives in a different embedding space, and querying across the two is near-random (distances around 1.31, about half the precision). `evaluate.py` uses ONNX by default, and `KALINKA_FORCE_LAION=1` is only for an explicit, flagged comparison.
 
-When the library is dominated by a single class (e.g., 60% electronic, or 90% music with mood_cluster=2), queries whose relevance rule overlaps that class get high P@10 *for free*. A random retriever scores `total_relevant / library_size` per query in expectation.
+---
 
-**Always compute and report:**
-- `random_baseline_P@10 = total_relevant / N` (per query)
-- `lift = observed_P@10 − random_baseline_P@10`
-- A query with `P@10 = 0.90` and `random_baseline = 0.45` has only +0.45 lift — the model captured half the apparent headroom. A query with `P@10 = 0.70` and `random_baseline = 0.04` has +0.66 lift and is a genuine retrieval win.
+## Human judgments
 
-Queries with `negative lift` are the diagnostic gold — they mean the retriever is doing *worse* than throwing darts. Typically: highly-prevalent relevance classes where the retriever's top-10 happens to cluster in the small non-relevant minority. Surface those in the report.
+[`benchmarks/smart-search/relevance-review`](../../../benchmarks/smart-search/relevance-review/README.md) is the manual workflow. It is one standard-library script that a tester runs from a laptop against their own Kalinka: `run` writes a CSV of each query's first 10 results, the tester rates them 2/1/0 or leaves them blank in a spreadsheet, and `report` writes a Markdown report and keeps the ratings in `judgments.json`, keyed by source, query and full track entity ID. On the next release, ratings are reused wherever the same track comes back. New results are flagged, and `report --compare` scores only queries rated in full in both runs. It reports P@K, hit rate, MRR and graded nDCG@K, and shows every partly rated query with its unrated results counted as irrelevant and as clearly relevant, never silently as one or the other.
 
-Use `tools/analyze.py` (bundled) to compute lift on an existing `results.json` / `results.endpoint.json` without re-running the encoder.
+Use it for everything the metadata can't judge: the `rule: null` queries, a tester's large real-world library, and release-to-release checks. When a tester sends a report, read its coverage before its scores.
 
-### Recall@K is structurally capped — report what's actually achievable
+## Developing Smart Search
 
-At K=10 with N=519 tracks and an average class size of ~300 (typical for mood/era queries), the *mathematical maximum* uncapped R@10 is `K / total_relevant ≈ 3%`. Reporting "R@10 = 0.05" reads like a failure but is within touching distance of the theoretical ceiling — the metric is broken, not the model.
+How to work on search quality here:
 
-**At small library scale, do all three:**
-- **Capped R@10** = `n_rel_in_topK / min(K, total_relevant)` — what `evaluate.py` reports. Equivalent to P@10 when total_relevant ≥ K (almost always true in this library), so largely redundant.
-- **Uncapped R@10** = `n_rel_in_topK / total_relevant` — honest but mechanically tiny for prevalent classes.
-- **Recall-at-ceiling** = `uncapped_R@K × total_relevant / K` — fraction of the *achievable* recall headroom captured. Bounded in [0, 1] regardless of class size. This is the metric to compare across queries with different class sizes.
+1. **Name the question first:** model quality (MTG-Jamendo, SDD, model-comparison), this library (the per-library harness), or what people judge relevant (the relevance review). Pick the benchmark before changing code.
+2. **Take a baseline before the change**, with the same server settings, K, queries and ground truth. Keep the results files. The run record holds everything needed to repeat the run.
+3. **Change one thing:** a ranking knob, the facet filter, the mood blend or query handling, in `packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/searcher/`. Unit tests go with it, as for any other change.
+4. **Re-run the same benchmark and compare like with like.** Compare per-query deltas, not just means. Read the negative-lift and failed queries, and listen to some hits. A P@10 change under 0.05 on the heuristic harness is noise. For human ratings, only trust `--compare` on comparable queries.
+5. **Report all of it:** the benchmark, the baseline and the result, the coverage, the failures, and what you didn't measure. If the evidence says the model is the limit, say so plainly rather than tuning ranking knobs around it.
 
-For meaningful aggregate recall, raise K to `min(50, total_relevant)` or report `R@50` separately. At K=50 the structural cap on uncapped recall is loose enough that the number reflects model quality, not class size.
-
-### Other gotchas
-
-- Ground truth is heuristic, not curated. A "wrong" hit might actually be relevant — sample 5-10 disagreements by ear when the numbers look surprising. Do not retune weights against a P@10 delta smaller than 0.05 — it's within the noise of the labelling heuristic.
-- **Encode with ONNX, not `laion_clap`.** The stored `vec_tracks_clap*` vectors are generated by the ONNX encoder (`ClapOnnxModel`). `laion_clap` lives in a **different embedding space** — querying ONNX-audio vectors with laion_clap-text vectors is near-random (cross-space KNN, distances ~1.31, ~½ the precision/MRR/lift). This is **not** a 4th-decimal difference. `evaluate.py` defaults to the ONNX encoder; `KALINKA_FORCE_LAION=1` switches to laion_clap only for an explicit, loudly-warned comparison. Older `results.*.json` / baseline reports in `tmp/ai_search_eval/` predate this fix and were produced with laion_clap — treat them as invalid.
-- 6 queries in `queries.json` may have `total_relevant == 0` if the library lacks those genres entirely. These queries always score 0 and drag the mean P@10 down by ~6 pp. Exclude them from the headline (filter `total_relevant > 0`) or annotate them with `"corpus_ood": true` in `queries.json`.
+**The models are trained elsewhere.** A separate, private training repository holds the training and export pipelines: the V/A mood head and its query-to-mood vocabulary, the distilled audio tower and the INT8 text encoder, and the filename parser (vendored here, see `filename_model/_vendor/README.md`). The base CLAP model is LAION's and stays frozen. This repository only ships the exported artifacts (the `clap-onnx-v*` releases). Don't retrain, fine-tune or replace model weights from here. When a finding calls for a model change, or someone offers training data or help with training, tell them to contact the maintainer by opening an issue.
 
 ## Files in this skill
 
-- `SKILL.md` — this file
-- `queries.json` — 100 benchmark queries grouped by category, with relevance rules and the `artist_labels` lookup
-- `tools/build_ground_truth.py` — joins the DB into `ground_truth.jsonl`
-- `tools/evaluate.py` — encodes queries, runs KNN against both vec indexes directly, computes raw metrics
-- `tools/evaluate_endpoint.py` — same metrics but hits the live `/ai_search` endpoint (full FTS + KNN + re-rank pipeline)
-- `tools/analyze.py` — post-hoc analysis: lift-over-random, recall-at-ceiling, real-wins vs corpus-skew artifacts
-- `mtg_jamendo/` — **canonical library-independent benchmark** (MTG-Jamendo, official tags as ground truth). See [`mtg_jamendo/README.md`](mtg_jamendo/README.md); pipeline is `select_subset.py → fetch_audio.py → embed.py → gen_queries.py → run_eval.py`, artifacts default to `tmp/mtg_jamendo_eval/`.
+- `SKILL.md`: this file.
+- `queries.json`: 100 benchmark queries by category, their metadata rules (null where only a human can judge) and the `artist_labels` map.
+- `tools/build_ground_truth.py`: reads the DB into `ground_truth.jsonl`.
+- `tools/heuristic_truth.py`: the relevance rules, truth coverage and per-query scoring that both evaluators share.
+- `tools/evaluate.py`: encodes queries with ONNX CLAP and scores KNN on both vector indexes.
+- `tools/evaluate_endpoint.py`: scores the live `/ai_search` endpoint, recording every query's outcome.
+- `tools/analyze.py`: post-hoc lift over random and recall at the ceiling.
+- `tests/`: unit tests for the tools above, run by `make test`.
+- `mtg_jamendo/`: the library-independent benchmark, see its README.
 
-If a script is missing or out of date relative to the DB schema, regenerate it from this SKILL.md rather than hand-patching — the skill is the source of truth.
+If a script is out of date with the DB schema or the API, fix the script and its tests together, and keep this file in step.

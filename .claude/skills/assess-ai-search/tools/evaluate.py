@@ -20,50 +20,14 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import heuristic_truth as truth  # noqa: E402
+
 
 # ---------------------------------------------------------------------------
 # CLAP text encoder loader
 # ---------------------------------------------------------------------------
-
-def _load_clap_onnx_module():
-    """Import ClapOnnxModel WITHOUT triggering the kalinka_plugin_localfiles
-    package __init__.
-
-    clap_onnx.py only imports stdlib + numpy at module level, so it loads
-    cleanly by file path. Going through the package (``from
-    kalinka_plugin_localfiles.embedder.clap_onnx import ...``) runs the
-    package __init__, which pulls in the SDK and can fail on unrelated WIP.
-    """
-    import importlib.util
-
-    path = (Path(__file__).resolve().parents[4] / "packages"
-            / "kalinka-plugin-localfiles" / "src" / "kalinka_plugin_localfiles"
-            / "embedder" / "clap_onnx.py")
-    spec = importlib.util.spec_from_file_location("clap_onnx_standalone", path)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["clap_onnx_standalone"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def _load_embedding_utils():
-    """Import embedding_utils by file path (avoids the package __init__).
-
-    embedding_utils only imports numpy lazily, so it loads cleanly standalone.
-    Used for the production int8 quantization (encode_embedding) so eval queries
-    match the stored int8 vectors.
-    """
-    import importlib.util
-
-    path = (Path(__file__).resolve().parents[4] / "packages"
-            / "kalinka-plugin-localfiles" / "src" / "kalinka_plugin_localfiles"
-            / "embedding_utils.py")
-    spec = importlib.util.spec_from_file_location("embedding_utils_standalone", path)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["embedding_utils_standalone"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
 
 def load_clap_encoder() -> Callable[[str], bytes]:
     """Return a callable str -> 512-float L2-normalised bytes blob.
@@ -78,18 +42,16 @@ def load_clap_encoder() -> Callable[[str], bytes]:
     Model files are read from ``KALINKA_MODEL_DIR`` (default ``~/kalinka/models``).
     """
     import numpy as np
+    from kalinka_plugin_localfiles import embedding_utils
 
-    # Stored vectors are int8-quantized (CLAP_EMBED_FORMAT_VERSION >= 2). The
-    # query must land on the same fixed grid as production — reuse the package's
-    # encoder (loaded by path to skip the package __init__, like clap_onnx).
-    _eu = _load_embedding_utils()
+    # Stored vectors are int8-quantized: the query must land on the same grid.
 
     def _normalise_blob(vec) -> bytes:
         v = np.asarray(vec, dtype=np.float32)
         n = float(np.linalg.norm(v))
         if n > 0:
             v = v / n
-        return _eu.encode_embedding(v)  # -> int8 bytes
+        return embedding_utils.encode_embedding(v)
 
     if os.environ.get("KALINKA_FORCE_LAION") == "1":
         import laion_clap  # type: ignore
@@ -111,7 +73,7 @@ def load_clap_encoder() -> Callable[[str], bytes]:
         "KALINKA_MODEL_DIR", os.path.expanduser("~/kalinka/models")
     )
     sys.stderr.write(f"Loading CLAP via ONNX (production) from {model_dir} ...\n")
-    ClapOnnxModel = _load_clap_onnx_module().ClapOnnxModel
+    from kalinka_plugin_localfiles.embedder.clap_onnx import ClapOnnxModel
     t0 = time.monotonic()
     model = ClapOnnxModel(model_dir=model_dir)
     model.load()
@@ -153,137 +115,24 @@ def knn(conn: sqlite3.Connection, table: str, blob: bytes, k: int) -> list[tuple
     return [(r[0], r[1]) for r in rows]
 
 
-# ---------------------------------------------------------------------------
-# Relevance rule
-# ---------------------------------------------------------------------------
-
-def is_relevant(track: dict, rule: dict) -> bool:
-    combine = rule.get("_combine", "OR").upper()
-
-    checks: list[bool] = []
-
-    if "pred_top_genre_in" in rule:
-        wanted = {x.lower() for x in rule["pred_top_genre_in"]}
-        actual = {x.lower() for x in track.get("predicted_top_genres") or []}
-        checks.append(bool(wanted & actual))
-
-    if "pred_subgenre_in" in rule:
-        wanted = [x.lower() for x in rule["pred_subgenre_in"]]
-        actual = " | ".join(track.get("predicted_subgenres") or []).lower()
-        checks.append(any(w in actual for w in wanted))
-
-    if "album_genre_contains" in rule:
-        wanted = [x.lower() for x in rule["album_genre_contains"]]
-        actual = (track.get("album_genre") or "").lower()
-        checks.append(any(w in actual for w in wanted))
-
-    if "artist_label_in" in rule:
-        wanted = {x.lower() for x in rule["artist_label_in"]}
-        actual = {x.lower() for x in track.get("artist_labels") or []}
-        checks.append(bool(wanted & actual))
-
-    if "artist_in" in rule:
-        wanted = {x.lower() for x in rule["artist_in"]}
-        actual = (track.get("artist") or "").lower()
-        checks.append(actual in wanted)
-
-    if "mood_cluster_in" in rule:
-        wanted = set(rule["mood_cluster_in"])
-        actual = track.get("mood_cluster")
-        checks.append(actual is not None and actual in wanted)
-
-    if "danceability_min" in rule:
-        d = track.get("danceability")
-        checks.append(d is not None and d >= rule["danceability_min"])
-
-    if "danceability_max" in rule:
-        d = track.get("danceability")
-        checks.append(d is not None and d <= rule["danceability_max"])
-
-    if "year_min" in rule:
-        y = track.get("year")
-        checks.append(y is not None and y >= rule["year_min"])
-
-    if "year_max" in rule:
-        y = track.get("year")
-        checks.append(y is not None and y <= rule["year_max"])
-
-    if not checks:
-        return False
-    return all(checks) if combine == "AND" else any(checks)
-
-
-# ---------------------------------------------------------------------------
-# Metrics
-# ---------------------------------------------------------------------------
-
 def evaluate_query(
     query_obj: dict,
     truth_by_id: dict[str, dict],
     hits: list[tuple[str, float]],
     k: int,
 ) -> dict:
-    rule = query_obj["rule"]
-
-    total_relevant = sum(1 for t in truth_by_id.values() if is_relevant(t, rule))
-
-    relevant_flags: list[bool] = []
-    rel_distances: list[float] = []
-    non_rel_distances: list[float] = []
-    for tid, dist in hits[:k]:
-        t = truth_by_id.get(tid)
-        if t is None:
-            relevant_flags.append(False)
-            non_rel_distances.append(dist)
-            continue
-        ok = is_relevant(t, rule)
-        relevant_flags.append(ok)
-        (rel_distances if ok else non_rel_distances).append(dist)
-
-    n_rel_in_topk = sum(relevant_flags)
-    precision = n_rel_in_topk / k if k else 0.0
-    recall_denom = min(k, total_relevant) if total_relevant else 0
-    recall = (n_rel_in_topk / recall_denom) if recall_denom else 0.0
-    hit = bool(n_rel_in_topk)
-
-    mrr = 0.0
-    for i, flag in enumerate(relevant_flags, start=1):
-        if flag:
-            mrr = 1.0 / i
-            break
-
+    """The heuristic scores of one KNN ranking, with the distances of its
+    relevant and irrelevant hits beside them."""
+    scored = truth.score_query(query_obj["rule"], [tid for tid, _ in hits], truth_by_id, k)
+    for (_, dist), hit in zip(hits, scored["topk"]):
+        hit["distance"] = dist
+    relevant = [hit["distance"] for hit in scored["topk"] if hit["relevant"]]
+    irrelevant = [hit["distance"] for hit in scored["topk"] if not hit["relevant"]]
     return {
-        "query":              query_obj["q"],
-        "total_relevant":     total_relevant,
-        "topk":               [
-            {"track_id": tid, "distance": dist, "relevant": flag, "label": _label(truth_by_id.get(tid))}
-            for (tid, dist), flag in zip(hits[:k], relevant_flags)
-        ],
-        "precision_at_k":     precision,
-        "recall_at_k":        recall,
-        "mrr":                mrr,
-        "hit":                hit,
-        "rel_distance_med":   statistics.median(rel_distances) if rel_distances else None,
-        "nonrel_distance_med":statistics.median(non_rel_distances) if non_rel_distances else None,
-    }
-
-
-def _label(track: dict | None) -> str:
-    if not track:
-        return "<unknown>"
-    return f"{track.get('artist','?')} — {track.get('title','?')}"
-
-
-def aggregate(per_query_results: list[dict]) -> dict:
-    n = len(per_query_results)
-    if n == 0:
-        return {}
-    return {
-        "n_queries":    n,
-        "mean_p_at_k":  sum(r["precision_at_k"] for r in per_query_results) / n,
-        "mean_r_at_k":  sum(r["recall_at_k"]    for r in per_query_results) / n,
-        "mean_mrr":     sum(r["mrr"]            for r in per_query_results) / n,
-        "hit_rate":     sum(1 for r in per_query_results if r["hit"]) / n,
+        "query": query_obj["q"],
+        **scored,
+        "rel_distance_med": statistics.median(relevant) if relevant else None,
+        "nonrel_distance_med": statistics.median(irrelevant) if irrelevant else None,
     }
 
 
@@ -307,13 +156,8 @@ def main() -> int:
     ap.add_argument("--indexes", default="audio,text", help="comma-separated subset of {audio,text}")
     args = ap.parse_args()
 
-    queries_doc = json.loads(Path(args.queries).read_text())
-    truth_by_id: dict[str, dict] = {}
-    for line in Path(args.truth).read_text().splitlines():
-        if not line.strip():
-            continue
-        rec = json.loads(line)
-        truth_by_id[rec["track_id"]] = rec
+    queries_doc = json.loads(Path(args.queries).read_text(encoding="utf-8"))
+    truth_by_id = truth.load_truth(Path(args.truth))
     sys.stderr.write(f"Loaded {len(truth_by_id)} ground-truth tracks\n")
 
     indexes = [i.strip() for i in args.indexes.split(",") if i.strip()]
@@ -336,6 +180,9 @@ def main() -> int:
         cat_name = cat["name"]
         out["categories"][cat_name] = {"per_query": [], "aggregates": {}}
         for q in cat["queries"]:
+            truth.check_rule(q.get("rule"))
+            if not q.get("rule"):
+                continue
             blob = encode(q["q"])
             entry: dict[str, Any] = {"query": q["q"], "rule": q["rule"], "indexes": {}}
             for idx in indexes:
@@ -346,7 +193,7 @@ def main() -> int:
 
         for idx in indexes:
             per = [e["indexes"][idx] for e in out["categories"][cat_name]["per_query"]]
-            out["categories"][cat_name]["aggregates"][idx] = aggregate(per)
+            out["categories"][cat_name]["aggregates"][idx] = truth.aggregate(per)
 
     out["overall"] = {}
     for idx in indexes:
@@ -354,7 +201,7 @@ def main() -> int:
         for cat in out["categories"].values():
             for e in cat["per_query"]:
                 all_per.append(e["indexes"][idx])
-        out["overall"][idx] = aggregate(all_per)
+        out["overall"][idx] = truth.aggregate(all_per)
 
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(out, indent=2, ensure_ascii=False))
@@ -362,10 +209,13 @@ def main() -> int:
 
     for idx in indexes:
         ov = out["overall"][idx]
+        recall = ov["mean_recall_at_k"]
         sys.stderr.write(
             f"[{idx:5s}] P@{args.k}={ov['mean_p_at_k']:.3f}  "
-            f"R@{args.k}={ov['mean_r_at_k']:.3f}  "
-            f"MRR={ov['mean_mrr']:.3f}  "
+            f"R-capped@{args.k}={ov['mean_capped_recall_at_k']:.3f}  "
+            f"R@{args.k}={'n/a' if recall is None else f'{recall:.3f}'} "
+            f"(n={ov['n_queries_with_recall']})  "
+            f"MRR={ov['mrr']:.3f}  "
             f"Hit@{args.k}={ov['hit_rate']:.3f}\n"
         )
 
