@@ -44,6 +44,8 @@ TimeoutStartSec=infinity
 Restart=on-failure
 
 ProtectSystem=full
+# FAT boot partitions can be world-readable. Plugins never need the recovery key.
+InaccessiblePaths=-/boot
 # read-only, not yes: pointing music_folders at /home/<user>/Music is the
 # most natural thing for users to do, and with ProtectHome=yes the folder
 # silently appears empty inside the sandbox. Reading home is exactly this

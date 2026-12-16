@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Main entry point for the Kalinka server when run as a module."""
+
 import argparse
 import asyncio
 import logging
 import os
 from asyncio import CancelledError
+from pathlib import Path
 
 import uvicorn
 
 from kalinka_plugin_sdk import paths
 
+from .backup.storage import Installation
 from .config_model import KalinkaConfig
 from .config_overrides import apply_overrides_with_prefix, load_overrides
 from .http_server import KalinkaServer
@@ -18,7 +21,6 @@ from .netutils import get_ip_address
 from .sdk_compat import IncompatibleSDKError, check_sdk_compatibility
 from .server import create_app
 from .state_keeper import set_state_file
-
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -46,9 +48,10 @@ def parse_args():
     return parser.parse_args()
 
 
-async def main():
+async def main(args=None):
     """Main entry point for the Kalinka server."""
-    args = parse_args()
+    if args is None:
+        args = parse_args()
     configure_logging(args.debug)
 
     # Refuse to run against an incompatible plugin SDK (see sdk_compat.py).
@@ -95,7 +98,11 @@ async def main():
 
 
 def run():
-    asyncio.run(main())
+    args = parse_args()
+    installation = Installation(Path(paths.prefix()))
+    installation.state.mkdir(mode=0o750, parents=True, exist_ok=True)
+    with installation.exclusive():
+        asyncio.run(main(args))
 
 
 if __name__ == "__main__":
