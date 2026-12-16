@@ -43,17 +43,15 @@ def test_load_missing_file_returns_empty(tmp_path):
     assert load_overrides(str(tmp_path / "absent.cfg")) == {}
 
 
-def test_load_corrupted_file_returns_empty(tmp_path):
+@pytest.mark.parametrize("body", ["not valid json {", "[1, 2, 3]", '{"k": 1, "k": 2}'])
+def test_unreadable_settings_cannot_be_replaced_with_defaults(tmp_path, body):
     p = tmp_path / "bad.cfg"
-    p.write_text("not valid json {")
-    assert load_overrides(str(p)) == {}
-
-
-def test_load_non_object_returns_empty(tmp_path):
-    """A JSON file whose root isn't an object is treated as unusable."""
-    p = tmp_path / "list.cfg"
-    p.write_text("[1, 2, 3]")
-    assert load_overrides(str(p)) == {}
+    p.write_text(body)
+    with pytest.raises(OSError):
+        load_overrides(str(p))
+    with pytest.raises(OSError):
+        save_overrides(str(p), {})
+    assert p.read_text() == body
 
 
 def test_save_then_load_roundtrip(tmp_path):

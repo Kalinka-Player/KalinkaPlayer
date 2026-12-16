@@ -6,7 +6,6 @@ is told to shut down, and only then is it forgotten or set up again.
 """
 
 import asyncio
-import json
 import logging
 import sys
 from types import SimpleNamespace
@@ -27,6 +26,7 @@ from kalinka_plugin_sdk.plugin import InputModulePlugin, OutputDevicePlugin
 
 from kalinka_server import server
 from kalinka_server.config_model import KalinkaConfig
+from kalinka_server.config_overrides import load_overrides
 from kalinka_server.module_timeout import TimeLimitedInputModule
 from kalinka_server.player_setup import PreparedModuleCollection, PreparedPlugin, modules
 from kalinka_server.plugin_lifecycle import RESTARTING, PluginLifecycle, _purge_imports
@@ -255,7 +255,7 @@ async def test_a_one_shot_acted_on_at_save_time_is_armed_for_the_plugin_only(
 
         values = (await client.get("/server/config")).json()["values"]
         assert values["input_modules.fake.pair"] is False
-        saved = json.loads((tmp_path / "overrides.json").read_text())
+        saved = load_overrides(str(tmp_path / "overrides.json"))
         assert "input_modules.fake.pair" not in saved
 
 
@@ -271,7 +271,7 @@ async def test_a_one_shot_fires_once_when_the_plugin_is_set_up_again_on_it(
 
         values = (await client.get("/server/config")).json()["values"]
         assert values["input_modules.fake.rebuild"] is False
-        saved = json.loads((tmp_path / "overrides.json").read_text())
+        saved = load_overrides(str(tmp_path / "overrides.json"))
         assert "input_modules.fake.rebuild" not in saved
 
         await _save(client, {"input_modules.fake.key": "k"})

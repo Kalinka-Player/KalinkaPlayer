@@ -10,3 +10,5 @@ packages/kalinka-renderer/build*
 packages/kalinka-renderer/*.rpm
 packages/kalinka-renderer/*.deb
 deploy/demo/.env
+**/.kalinka-private
+**/var/lib/kalinka/private

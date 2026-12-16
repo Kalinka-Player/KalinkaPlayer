@@ -372,3 +372,29 @@ def test_failed_save_keeps_restart_and_dependent_settings(
         _SOURCES + ".old": "retained",
         name: "Room",
     }
+
+
+def test_smb_password_survives_a_save_and_failed_restart_only_change(tmp_path, library):
+    from kalinka_server.config_overrides import load_overrides
+    from kalinka_server.device_secrets import key_path
+
+    client = _client(tmp_path, library, restart_paths=frozenset({_SOURCES}))
+    changes = _body(_edited(client, location={"path": "jazz"}))
+    response = client.put("/server/config", json=changes)
+    assert response.status_code == 200
+    config = tmp_path / "overrides.json"
+    persisted = config.read_bytes()
+    assert SECRET.encode() not in persisted
+    saved = load_overrides(str(config))
+    assert saved[_SOURCES][0]["authentication"]["password"] == SECRET
+    current = client.get("/server/config")
+    assert SECRET not in current.text
+    assert _PASSWORD in current.json()["secrets_set"]
+
+    key_path(config).unlink()
+    edited = _body(_edited(client, authentication={"password": "changed"}))
+    response = client.put("/server/config", json=edited)
+    assert response.status_code == 500
+    assert library.music_sources[0].authentication.password == SECRET
+    assert client.app.state.overrides == saved
+    assert config.read_bytes() == persisted
