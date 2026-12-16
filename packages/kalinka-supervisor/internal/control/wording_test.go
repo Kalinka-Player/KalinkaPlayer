@@ -1,16 +1,10 @@
 package control
 
 import (
-	"context"
-	"errors"
 	"net/http"
-	"net/netip"
-	"net/url"
 	"regexp"
 	"strings"
 	"testing"
-
-	"kalinka/supervisor/internal/protocol"
 )
 
 // People read "streamer"; "box" may stay only inside CSS names such as box-sizing and border-box.
@@ -47,26 +41,5 @@ func TestPagesCallTheMachineAStreamer(t *testing.T) {
 	activation := serve(h, http.MethodGet, "/activate", "", func(r *http.Request) { r.Host = "192.168.4.1" })
 	if activation.Code != http.StatusOK || !strings.Contains(activation.Body.String(), "streamer") || callsItABox(activation.Body.String()) {
 		t.Errorf("the activation page = %d: %s", activation.Code, activation.Body.String())
-	}
-}
-
-func TestDashboardErrorsCallTheMachineAStreamer(t *testing.T) {
-	for name, form := range map[string]func(url.Values){
-		"unreadable":     func(f url.Values) { f.Del("password_confirm") },
-		"unknown action": func(f url.Values) { f.Set("action", "reboot") },
-		"wrong identity": func(f url.Values) { f.Set("server_id", "another") },
-		"short password": func(f url.Values) { f.Set("password", "short") },
-		"mismatch":       func(f url.Values) { f.Set("password_confirm", "another-password") },
-		"setup failed":   func(url.Values) {},
-	} {
-		h := newTestHandler(t, &fakeCoordinator{}, true).(*handler)
-		h.cfg.EnableSSH = func(context.Context, protocol.Secret, netip.Addr) error { return errors.New("no sshd") }
-		f := sshForm()
-		form(f)
-		w := serve(h, http.MethodPost, "/", f.Encode(), dashboardOrigin)
-		page := w.Body.String()
-		if w.Code < 400 || !strings.Contains(page, `role="alert"`) || callsItABox(page) {
-			t.Errorf("%s = %d: %s", name, w.Code, page)
-		}
 	}
 }

@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"kalinka/supervisor/internal/coreconf"
-	"kalinka/supervisor/internal/protocol"
-	"kalinka/supervisor/internal/sshaccess"
 	"kalinka/supervisor/internal/wifi"
 )
 
@@ -23,14 +21,8 @@ var web embed.FS
 
 var dashboardPage = template.Must(template.ParseFS(web, "web/index.html"))
 
-// setWiFiPowerSaving is a dashboard form outside the versioned API, like enableSSH.
-const setWiFiPowerSaving Action = "set_wifi_powersave"
-
-const (
-	sshSetupTimeout = 30 * time.Second
-	// powerSavingTimeout covers NetworkManager rereading its configuration, then iw on each interface.
-	powerSavingTimeout = 15 * time.Second
-)
+// powerSavingTimeout covers NetworkManager rereading its configuration, then iw on each interface.
+const powerSavingTimeout = 15 * time.Second
 
 // WiFiPowerSaving is the box's Wi-Fi power-saving switch; wifi.PowerSaving is the production one.
 type WiFiPowerSaving interface {
@@ -39,14 +31,11 @@ type WiFiPowerSaving interface {
 	Set(context.Context, bool) error
 }
 
-// pageData renders the control page: the forms it has, what they report and what the last one did.
 type pageData struct {
-	SSH, Simulated, SSHEnabled bool
-	ServerID, Username         string
-	// Failed names the form Error came from; "" is an error before any form was recognised.
-	Failed Action
-	Error  string
-	WiFi   *wifiPowerSavingData
+	Simulated bool
+	ServerID  string
+	Error     string
+	WiFi      *wifiPowerSavingData
 }
 
 // wifiPowerSavingData is the row's words: State is the choice in force, Next the
@@ -64,9 +53,8 @@ func (h *handler) wifiPowerSaving() WiFiPowerSaving {
 	return h.cfg.WiFiPowerSaving
 }
 
-func (h *handler) page(w http.ResponseWriter, r *http.Request, status int, failed Action, message string) string {
-	data := pageData{SSH: h.cfg.EnableSSH != nil, Simulated: h.cfg.Simulated, SSHEnabled: r.URL.Query().Get("ssh") == "enabled",
-		ServerID: coreconf.ReadID(h.cfg.ServerIDFile), Username: sshaccess.Username, Failed: failed, Error: message}
+func (h *handler) page(w http.ResponseWriter, r *http.Request, status int, message string) string {
+	data := pageData{Simulated: h.cfg.Simulated, ServerID: coreconf.ReadID(h.cfg.ServerIDFile), Error: message}
 	if saving := h.wifiPowerSaving(); saving != nil {
 		data.WiFi = &wifiPowerSavingData{State: "off", Next: "on"}
 		if saving.Enabled() {
@@ -91,16 +79,14 @@ func (h *handler) page(w http.ResponseWriter, r *http.Request, status int, faile
 	return ""
 }
 
-// form serves the page's own forms. Unlike JSON actions, a browser can send
-// one without a CORS preflight, so the dashboard's exact Origin is required.
+// Browsers can post the Wi-Fi form without a preflight. Require the dashboard's exact origin.
 func (h *handler) form(w http.ResponseWriter, r *http.Request) string {
 	saving := h.wifiPowerSaving()
-	if h.cfg.EnableSSH == nil && saving == nil {
+	if saving == nil {
 		return fail(w, "method_not_allowed")
 	}
-	var failed Action
 	reject := func(status int, code, message string) string {
-		h.page(w, r, status, failed, message)
+		h.page(w, r, status, message)
 		return code
 	}
 	scheme := "http"
@@ -118,23 +104,14 @@ func (h *handler) form(w http.ResponseWriter, r *http.Request) string {
 	if r.ParseForm() != nil {
 		return reject(http.StatusBadRequest, "invalid_request", "The form could not be read. Try again.")
 	}
-	var fields []string
-	switch action := Action(r.PostForm.Get("action")); {
-	case action == enableSSH && h.cfg.EnableSSH != nil:
-		failed, fields = action, []string{"action", "server_id", "password", "password_confirm"}
-	case action == setWiFiPowerSaving && saving != nil:
-		failed, fields = action, []string{"action", "server_id", "powersave"}
-	default:
+	if r.PostForm.Get("action") != "set_wifi_powersave" {
 		return reject(http.StatusBadRequest, "invalid_request", "Unknown dashboard action.")
 	}
-	if !exactly(r.PostForm, fields...) {
+	if !exactly(r.PostForm, "action", "server_id", "powersave") {
 		return reject(http.StatusBadRequest, "invalid_request", "The form could not be read. Try again.")
 	}
 	if r.PostForm.Get("server_id") != coreconf.ReadID(h.cfg.ServerIDFile) {
 		return reject(http.StatusConflict, "wrong_server", "The streamer's identity changed. Check its address and try again.")
-	}
-	if failed == enableSSH {
-		return h.enableSSH(w, r, reject)
 	}
 	return h.setWiFiPowerSaving(w, r, saving, reject)
 }
@@ -150,45 +127,6 @@ func exactly(form url.Values, names ...string) bool {
 		}
 	}
 	return true
-}
-
-func (h *handler) enableSSH(w http.ResponseWriter, r *http.Request, reject func(int, string, string) string) string {
-	password := r.PostForm.Get("password")
-	if !sshaccess.ValidPassword(password) {
-		return reject(http.StatusBadRequest, "invalid_password", "Use 12–128 characters: letters, numbers, spaces or symbols from an English keyboard.")
-	}
-	if password != r.PostForm.Get("password_confirm") {
-		return reject(http.StatusBadRequest, "password_mismatch", "The passwords do not match. Try again.")
-	}
-	secret := protocol.NewSecret(password)
-	defer secret.Clear()
-	r.PostForm = nil
-	r.Form = nil
-	ctx, cancel := context.WithTimeout(context.Background(), sshSetupTimeout)
-	defer cancel()
-	// The login will most likely come from where the form was sent, so its policy is read for that address.
-	from, _ := peerAddr(r.RemoteAddr)
-	if err := h.cfg.EnableSSH(ctx, secret, from); err != nil {
-		var refusal *Refusal
-		switch {
-		case errors.As(err, &refusal):
-			outcome := outcomes[refusal.Code]
-			return reject(outcome.status, refusal.Code, outcome.message)
-		case errors.Is(err, sshaccess.ErrPolicyUnknown):
-			return reject(http.StatusConflict, "ssh_policy_unknown", "SSH is on and "+sshaccess.Username+" has the new password, "+
-				"but its authentication settings could not be checked. Try connecting with SSH; "+
-				"if the login is refused, check the SSH server configuration using an existing login.")
-		case errors.Is(err, sshaccess.ErrPasswordsRefused):
-			return reject(http.StatusConflict, "ssh_passwords_refused", "SSH is on and "+sshaccess.Username+" has the new password, "+
-				"but the checked SSH settings do not allow a password on its own. "+
-				"Log in another way, with an SSH key, then allow password logins through PasswordAuthentication and AuthenticationMethods "+
-				"in /etc/ssh/sshd_config and /etc/ssh/sshd_config.d, "+
-				"or add your public key to /home/"+sshaccess.Username+"/.ssh/authorized_keys.")
-		}
-		return reject(http.StatusServiceUnavailable, "ssh_setup_failed", "SSH setup failed. Check that an SSH server is installed and try again.")
-	}
-	http.Redirect(w, r, "/?ssh=enabled#ssh", http.StatusSeeOther)
-	return "ssh_enabled"
 }
 
 func (h *handler) setWiFiPowerSaving(w http.ResponseWriter, r *http.Request, saving WiFiPowerSaving, reject func(int, string, string) string) string {

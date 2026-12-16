@@ -3,12 +3,10 @@ package control
 import (
 	"context"
 	"errors"
-	"net/netip"
 	"regexp"
 	"sync"
 	"time"
 
-	"kalinka/supervisor/internal/protocol"
 	"kalinka/supervisor/internal/soundcard"
 )
 
@@ -27,11 +25,6 @@ const (
 
 // Supported lists every action this protocol version serves, in the order /info reports them.
 var Supported = []Action{RestartCore, Reboot, PowerOff, Reinstall, SetSoundcard, RemovePlugin, SetTimezone}
-
-const enableSSH Action = "enable_ssh"
-
-// helperUnits run the packaged helpers; while one is busy, no other action may start.
-var helperUnits = []string{"kalinka-ssh-setup.service", soundcard.ApplyUnit}
 
 // Request is an admitted action's input: the action, the card set_soundcard
 // makes the box's own, the installed plugin package remove_plugin takes away,
@@ -57,12 +50,6 @@ func RemovablePackage(name string) bool {
 type SoundcardApplier interface {
 	// Apply reports whether the boot configuration changed, so the card loads only after a restart.
 	Apply(ctx context.Context, name string) (bool, error)
-}
-
-// SSHSetup enables the dashboard's fixed administrator account and SSH service;
-// from is the address the request came from.
-type SSHSetup interface {
-	Enable(ctx context.Context, password protocol.Secret, from netip.Addr) error
 }
 
 // TimezoneSetter makes a zone from the box's tzdata its own; timezone.Setter is the production one.
@@ -150,7 +137,6 @@ type Config struct {
 	Removals   PluginRemovals
 	// Installed reports whether a Debian package is installed on the box.
 	Installed  func(string) bool
-	SSH        SSHSetup
 	Soundcards SoundcardApplier
 	Timezone   TimezoneSetter
 	Now        func() time.Time
@@ -165,7 +151,6 @@ type Controller struct {
 	reinstalls      Record
 	removals        PluginRemovals
 	installed       func(string) bool
-	ssh             SSHSetup
 	soundcards      SoundcardApplier
 	timezone        TimezoneSetter
 	now             func() time.Time
@@ -180,27 +165,8 @@ type Controller struct {
 func NewController(c Config) *Controller {
 	return &Controller{
 		systemd: c.Systemd, network: c.Network, reinstalls: c.Reinstalls, removals: c.Removals, installed: c.Installed,
-		ssh: c.SSH, soundcards: c.Soundcards, timezone: c.Timezone, now: c.Now, restartInterval: 15 * time.Second,
+		soundcards: c.Soundcards, timezone: c.Timezone, now: c.Now, restartInterval: 15 * time.Second,
 	}
-}
-
-// EnableSSH shares the action lock and admission policy without adding a protocol action.
-func (c *Controller) EnableSSH(ctx context.Context, password protocol.Secret, from netip.Addr) error {
-	if err := c.reserve(enableSSH); err != nil {
-		return err
-	}
-	defer func() {
-		c.mu.Lock()
-		c.running = false
-		c.mu.Unlock()
-	}()
-	if err := c.admit(ctx, Request{Action: enableSSH}); err != nil {
-		return err
-	}
-	if c.ssh == nil {
-		return refuse(CodeUnavailable)
-	}
-	return c.ssh.Enable(ctx, password, from)
 }
 
 // Begin admits r, or returns a *Refusal saying why it may not run now.
@@ -245,14 +211,12 @@ func (c *Controller) reserve(a Action) error {
 
 func (c *Controller) admit(ctx context.Context, r Request) error {
 	a := r.Action
-	for _, unit := range helperUnits {
-		state, err := c.systemd.Unit(ctx, unit)
-		if err != nil {
-			return refuse(CodeUnavailable)
-		}
-		if state.Busy() {
-			return refuse(CodeBusy)
-		}
+	apply, err := c.systemd.Unit(ctx, soundcard.ApplyUnit)
+	if err != nil {
+		return refuse(CodeUnavailable)
+	}
+	if apply.Busy() {
+		return refuse(CodeBusy)
 	}
 	// The boot hook waits for the network at every boot. Only its run holds actions off; its wait holds off
 	// just a change of card, which would race it for the helper.

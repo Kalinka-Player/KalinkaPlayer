@@ -98,7 +98,7 @@ refuses() {
 echo "  -- installing it into a root"
 SCRIPT_DIR="$PKG_DIR"
 ROOTFS="$WORK/root"
-tools=(/usr/bin/nm-online /usr/sbin/useradd /usr/sbin/usermod /usr/sbin/chpasswd /usr/sbin/iw)
+tools=(/usr/bin/nm-online /usr/sbin/useradd /usr/sbin/usermod /usr/sbin/chpasswd /usr/bin/sudo /usr/sbin/iw)
 mkdir -p "$ROOTFS/usr/bin" "$ROOTFS/usr/sbin"
 for tool in "${tools[@]}"; do
   printf '#!/bin/sh\n' > "$ROOTFS$tool"

@@ -13,7 +13,7 @@ chmod 755 "$stage"
 mkdir -p "$stage/DEBIAN" "$stage/usr/lib/kalinka-supervisor" "$stage/usr/lib/systemd/system" "$stage/usr/lib/NetworkManager/conf.d" "$out_dir"
 GOARCH="$arch" VERSION="$version" "$pkg_dir/build.sh" "$stage/usr/lib/kalinka-supervisor/kalinka-supervisor"
 install -Dm 644 "$pkg_dir/debian/copyright" "$stage/usr/share/doc/kalinka-supervisor/copyright"
-install -m 755 "$pkg_dir/reinstall.sh" "$pkg_dir/ssh-setup.sh" "$pkg_dir/soundcard.sh" "$pkg_dir/remove-plugin.sh" "$stage/usr/lib/kalinka-supervisor/"
+install -m 755 "$pkg_dir/reinstall.sh" "$pkg_dir/soundcard.sh" "$pkg_dir/remove-plugin.sh" "$stage/usr/lib/kalinka-supervisor/"
 install -m 644 "$pkg_dir/dietpi-conf.sh" "$pkg_dir/boot-config.sh" "$stage/usr/lib/kalinka-supervisor/"
 install -m 644 "$pkg_dir/systemd/"* "$stage/usr/lib/systemd/system/"
 install -m 644 "$pkg_dir/networkmanager/kalinka-wifi-powersave.conf" "$stage/usr/lib/NetworkManager/conf.d/"
@@ -22,7 +22,7 @@ Package: kalinka-supervisor
 Version: $version
 Architecture: $arch
 Maintainer: Dmitry Savin <envelsavinds@gmail.com>
-Depends: bluez, dbus, systemd, curl, network-manager | ifupdown, wpasupplicant, hostapd, dnsmasq-base, iw, rfkill, iproute2, passwd, sudo
+Depends: bluez, dbus, systemd, curl, network-manager | ifupdown, wpasupplicant, hostapd, dnsmasq-base, iw, rfkill, iproute2
 Description: Independent Kalinka supervisor, nearby streamer setup and LAN control page
  Static Go service for Bluetooth and Wi-Fi hotspot provisioning with NetworkManager or DietPi networking,
  and a recovery page on the local network: status, restart, reboot, power off,

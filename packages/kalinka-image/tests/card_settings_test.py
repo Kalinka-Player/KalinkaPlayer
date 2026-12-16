@@ -568,21 +568,34 @@ class ApplyingTest(CardTest):
         self.assertEqual((root.boot / "cmdline.txt").read_bytes(), CMDLINE + b"\n")
         self.assertEqual(list((root.path / "etc").rglob(".*.kalinka-card")), [])
 
-    def test_kalinka_admin_is_made_as_the_control_page_makes_it(self):
-        self.toml(f'[user]\nname = "kalinka-admin"\npassword = "{HASH}"\n')
-        self.assertEqual(self.run_program(), 0)
-        self.assertEqual(
-            self.recorder.calls[0],
-            [
-                "useradd",
-                "--create-home",
-                "--shell",
-                "/bin/bash",
-                "--comment",
-                "Kalinka dashboard administrator",
-                "kalinka-admin",
-            ],
-        )
+    def test_legacy_dashboard_login_recovers_from_the_boot_drive(self):
+        for boot in ("boot/firmware", "boot/efi"):
+            with self.subTest(boot=boot):
+                self.root = FakeRoot(self, boot=boot)
+                self.recorder = Recorder(self.root.path)
+                self.root.write("etc/passwd", PASSWD.replace("kalinka:", "kalinka-admin:"))
+                policy = self.root.write(
+                    "etc/ssh/sshd_config.d/kalinka-card-kalinka-admin.conf",
+                    "Match User kalinka-admin\n    PasswordAuthentication no\n",
+                )
+                self.root.card("userconf.txt", f"kalinka-admin:{HASH}\n")
+                self.root.card("ssh.txt", "")
+                self.assertEqual(self.run_program(), 0)
+                self.assertEqual(
+                    self.recorder.commands(),
+                    [
+                        "usermod --append --groups sudo kalinka-admin",
+                        "chpasswd -e",
+                        "systemctl enable ssh.service",
+                        "systemctl --no-block start ssh.service",
+                    ],
+                )
+                self.assertEqual(
+                    self.recorder.stdin[("chpasswd", "-e")],
+                    f"kalinka-admin:{HASH}\n".encode(),
+                )
+                self.assertTrue(policy.exists())
+                self.assertEqual(self.root.left_on_card(), ["cmdline.txt"])
 
     def test_the_first_user_is_updated_not_made_again(self):
         self.toml(f'[user]\nname = "kalinka"\npassword = "{HASH}"\n')

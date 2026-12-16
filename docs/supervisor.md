@@ -279,8 +279,8 @@ same adapter/interface.
   systemd restarts the process and watches the setup loop, whose stall stops
   the watchdog ping.
 - A sound card change runs the packaged `soundcard.sh` as the transient
-  `kalinka-soundcard-apply.service`, started through `systemd-run` like SSH
-  setup, so outside the sandbox: it edits the boot partition,
+  `kalinka-soundcard-apply.service`, started through `systemd-run`
+  outside the sandbox. It edits the boot partition,
   `/etc/modprobe.d` and `/etc/asound.conf`. The supervisor itself only reads
   the device tree, ALSA's card list, the boot partition and a few registers
   on the HAT's I2C bus. The only input is a name from its own catalog.

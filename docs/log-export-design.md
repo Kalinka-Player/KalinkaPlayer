@@ -106,13 +106,13 @@ Errors use a stable code and a safe, user-facing message, for example `{"code":"
 | --- | --- | --- |
 | `server` | `server.log` | `kalinka.service`, `kalinka-upgrade.service`, `kalinka-restart.service` |
 | `local_renderer` | `local-renderer.log` | `kalinka-renderer.service`, `kalinka-renderer-upgrade.service` |
-| `supervisor` | `supervisor.log` | `kalinka-supervisor.service`, `kalinka-soundcard.service`, `kalinka-soundcard-apply.service`, `kalinka-ssh-setup.service`, `kalinka-wifi@*.service`, `kalinka-reinstall.service`, `kalinka-plugin-removal.service` |
+| `supervisor` | `supervisor.log` | `kalinka-supervisor.service`, `kalinka-soundcard.service`, `kalinka-soundcard-apply.service`, `kalinka-wifi@*.service`, `kalinka-reinstall.service`, `kalinka-plugin-removal.service` |
 
 The upgrade and restart units belong to the server source because a failed upgrade is the likeliest reason to ask for logs, and their output never reaches `kalinka.service`'s journal. Each line carries its unit's name, so the interleaved file reads in order: the upgrade, the restart, the server starting again. Asking the journal by unit also brings systemd's own messages about each unit — a start, an exit status, a kill — which are often the answer. A unit with no records is normal (the RPM ships no upgrade units); warn only when a whole source has none.
 
 `local_renderer` is available when the renderer package's unit file `/usr/lib/systemd/system/kalinka-renderer.service` exists, the same check the server's postinst makes. The Flatpak renderer runs as a user unit in its user's journal and is out of scope.
 
-`supervisor` is available when the supervisor package's unit file `/usr/lib/systemd/system/kalinka-supervisor.service` exists, and is then in every export. Besides the supervisor itself it covers the units the supervisor ships or starts: the sound card at boot and on request, SSH access, each Wi-Fi interface, the reinstall and plugin removal. The reinstall and plugin-removal helpers write their output into `/var/log/kalinka-supervisor/`, so only systemd's messages about those two reach the archive.
+`supervisor` is available when the supervisor package's unit file `/usr/lib/systemd/system/kalinka-supervisor.service` exists, and is then in every export. Besides the supervisor itself it covers the units the supervisor ships or starts: the sound card at boot and on request, each Wi-Fi interface, the reinstall and plugin removal. The reinstall and plugin-removal helpers write their output into `/var/log/kalinka-supervisor/`, so only systemd's messages about those two reach the archive.
 
 Production logs go to journald: the server's entry point installs stream handlers and the renderer runs in the foreground, and nothing writes `/var/log/kalinka`. The developer launcher instead tees the server's output into `paths.log_dir()/server.log`. The server picks its backend the way `logging_setup.stream_is_journal` picks a log format: when its standard error is the journal, it reads the journal through the reader below; otherwise it reads the developer's file and offers neither the renderer nor the supervisor source.
 

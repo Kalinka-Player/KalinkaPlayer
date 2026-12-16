@@ -106,7 +106,8 @@ chmod 755 "$root/go"
 GO="$root/go" GOARCH=amd64 VERSION=0.0.0 OUT_DIR="$root/deb" bash "$deb"
 package="$root/deb/kalinka-supervisor_0.0.0_amd64.deb"
 dpkg-deb --extract "$package" "$root/package"
-for helper in reinstall ssh-setup soundcard; do
+[ ! -e "$root/package/usr/lib/kalinka-supervisor/ssh-setup.sh" ]
+for helper in reinstall remove-plugin soundcard; do
   installed="$root/package/usr/lib/kalinka-supervisor/$helper.sh"
   if [ ! -x "$installed" ]; then
     echo "Missing executable supervisor helper: $helper.sh" >&2
@@ -126,10 +127,8 @@ grep -q '^    systemctl enable kalinka-soundcard.service || true$' "$deb"
 grep -qF 'if [ -x /boot/dietpi/func/dietpi-set_hardware ] && [ -f /boot/firmware/config.txt ]; then' "$deb"
 grep -q '^    systemctl stop kalinka-soundcard.service || true$' "$deb"
 dependencies="$(dpkg-deb --field "$package" Depends)"
-for dependency in curl passwd sudo; do
-  if ! grep -Eq "(^|, )$dependency(,| |$)" <<< "$dependencies"; then
-    echo "Missing supervisor dependency: $dependency" >&2
-    exit 1
-  fi
-done
+if ! grep -Eq '(^|, )curl(,| |$)' <<< "$dependencies"; then
+  echo "Missing supervisor dependency: curl" >&2
+  exit 1
+fi
 echo 'Provisioning radios, HAT detection, time zone support, always-on supervisor, packaging and pairing configuration: passed'

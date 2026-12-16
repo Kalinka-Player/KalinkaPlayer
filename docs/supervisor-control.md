@@ -10,7 +10,6 @@
 - remove a plugin package, so a plugin that breaks Core can go without Core's help;
 - on a Raspberry Pi, set the streamer up for its sound card, such as a DAC HAT;
 - set the streamer's time zone;
-- set up an SSH administrator login through the dashboard form;
 - tell which supervisor and protocol version it is talking to.
 
 The page and API run in the supervisor process, not in Core, so they keep
@@ -72,43 +71,11 @@ Core's files are damaged. It follows the app's dark style.
     database.
   - **Plugins:** every installed `kalinka-plugin-*` Debian package other than the SDK, each with a **Remove** button, followed by any plugin in Core's Python environment that no package accounts for, read from its `dist-info` metadata the way Core's own inventory finds them, without importing anything. Remove asks for confirmation, then follows the removal with its output until it succeeds or fails, and Core starts again either way. There is no install here: installing is Core's job, from the app, and the supervisor only takes away what is already on the streamer.
 
-**SSH access** is a dashboard form, outside the versioned API. Enter and
-confirm a new password of 12–128 printable ASCII characters, then submit
-**Set password and enable SSH**. It creates `kalinka-admin` with a home,
-a Bash shell and membership in `sudo`, sets its password, and enables and
-starts the installed Dropbear or OpenSSH service. An already running SSH
-server takes precedence. Existing accounts are kept; a pre-existing
-`kalinka-admin` is updated only if it belongs to this setup flow. Repeating
-the form resets that account's password. Setting it removes the keys-only
-drop-in a Raspberry Pi Imager card wrote for `kalinka-admin`
-(`/etc/ssh/sshd_config.d/kalinka-card-kalinka-admin.conf`) and reloads
-every running OpenSSH service, including one running alongside Dropbear.
-Reloads are repeated on each submission so a failed reload can be retried even
-after the drop-in has been removed. Every other SSH policy is kept.
+**SSH access** is configured separately. The supervisor never creates accounts,
+sets passwords or starts SSH. An upgrade leaves existing logins and SSH settings
+in place. See [SSH access and password recovery](installation.md#ssh-access-and-password-recovery).
 
-For OpenSSH, the helper reads `sshd -T -C
-user=kalinka-admin,host=<address>,addr=<address>` using the browser's source
-address. It checks `PasswordAuthentication`, `KbdInteractiveAuthentication`,
-`UsePAM` and `AuthenticationMethods` for a password-only authentication path.
-Both lowercase and mixed-case keyword output are accepted. If those settings
-refuse a password on its own, the page explains that the account and password
-were set but the SSH configuration needs attention. If the policy cannot be
-read, it reports that the check could not be completed.
-
-This is an authentication-settings check, not a test login. It does not evaluate
-user/group access lists, PAM account restrictions, reverse DNS, the SSH
-service's custom command-line options, or `Match LocalAddress`/`LocalPort`
-conditions. Dropbear's authentication flags are not checked. Successful setup
-confirms that SSH is enabled and the password was set; other access rules may
-still prevent a login.
-
-The form posts to `/` and requires the dashboard's exact Origin and the
-streamer's identity. Success redirects back to the page with connection
-instructions; errors return the page with an explanation and empty password
-fields. `/info` and `/v1/actions/` are unchanged. Test and unprivileged runs
-simulate setup and label the result accordingly.
-
-**Wi-Fi power saving** is the other dashboard form, under the same rules:
+**Wi-Fi power saving** is the dashboard's only form. It is
 posted to `/` with `action=set_wifi_powersave`, the streamer's identity and
 `powersave` as `on` or `off`, from the dashboard's exact Origin, with no other
 field. The supervisor package turns Wi-Fi power saving off for every network
@@ -134,8 +101,7 @@ was a deliberate decision. What the supervisor does instead is narrow who can
 reach it and what they can make it do:
 
 - **A closed set of actions.** Unit names, targets and the installer URL are
-  constants. The SSH form accepts a password for one fixed account, and
-  `set_soundcard` accepts one sound card name from the supervisor's own
+  constants. The `set_soundcard` action accepts one sound card name from the supervisor's own
   catalog, which the streamer must offer: its overlay has to be on the boot
   partition. Nothing accepts a command or a path. The one package name
   accepted, by `remove_plugin`, must be an installed `kalinka-plugin-*`
@@ -172,21 +138,9 @@ reach it and what they can make it do:
 - **An audit line per action:** the path, the peer address and the outcome
   code. The body is never logged.
 
-The SSH form grants administrator access under this same trusted-LAN model:
-anyone who can reach the dashboard can set the administrator's password.
-The page uses HTTP, so this password should not be reused elsewhere. Form
-posts require an exact same-origin header, including the port; absent or
-`null` origins are refused because ordinary HTML forms do not preflight.
-The password reaches a fixed helper through a pipe, never through command
-arguments, environment variables, logs or a temporary file. Only the normal
-system password hash persists.
-
-SSH setup shares the controller's operation lock and refuses requests during
-package installs and network setup. `systemd-run` executes the packaged helper as a
-short-lived `kalinka-ssh-setup.service`, leaving the supervisor's filesystem
-sandbox intact. systemd bounds the helper's runtime to 20 seconds; the
-dashboard waits up to 30 seconds. Other actions also refuse while that unit
-is busy, including after a supervisor restart.
+The Wi-Fi power-saving form requires the dashboard's exact origin, including
+the port. A missing or null origin is refused because browsers can submit
+ordinary HTML forms without a preflight.
 
 ## Discovering the supervisor
 
@@ -260,7 +214,7 @@ invokes systemd.
 | Method | Path | Answer |
 |---|---|---|
 | GET, HEAD | `/` | The control page, with `/app.js`, `/style.css`, `/logo.svg` and `/icon.svg` |
-| POST | `/` | Dashboard SSH form; HTML errors or a 303 redirect on success, outside the versioned API |
+| POST | `/` | Wi-Fi power-saving form where available, with a 303 redirect on success |
 | GET, HEAD | `/info` | Discovery, above |
 | GET, HEAD | `/v1/status` | The status object below |
 | GET, HEAD | `/v1/dashboard` | The dashboard object below |
@@ -537,7 +491,7 @@ Every error has Core's shape, `{"detail": {"code": "...", "message": "..."}}`:
 | 404 | `not_found` | An unknown path, or an action this streamer does not offer |
 | 405 | `method_not_allowed` | The wrong method; `Allow` names the right one |
 | 409 | `wrong_server` | `server_id` or `renderer_id` is missing, or does not name this streamer |
-| 409 | `busy` | Another action, the SSH helper or a sound card helper is still running, or, for `set_soundcard`, the boot hook is still waiting to apply its card |
+| 409 | `busy` | Another action or a sound card helper is still running, or, for `set_soundcard`, the boot hook is still waiting to apply its card |
 | 409 | `shutting_down` | A reboot or power-off has been accepted |
 | 409 | `upgrade_in_progress` | `kalinka-reinstall.service`, `kalinka-plugin-removal.service`, `kalinka-upgrade.service` or `kalinka-renderer-upgrade.service` is running, stopping or queued |
 | 400 | `invalid_package` | `remove_plugin` named something other than a `kalinka-plugin-*` package, or named the SDK |
@@ -677,7 +631,7 @@ belongs in that change's threat model.
 - **Unit tests.** `make supervisor-test` covers:
   - the policy and the HTTP layer;
   - the page and its security headers;
-  - SSH form validation, origin checks, action serialization, secret handling and the helper with simulated account/service tools;
+  - rejection of the former SSH setup form even from an old dashboard tab;
   - the Wi-Fi power-saving form against a fake switch, and the switch itself
     against a staged streamer and a fake NetworkManager bus: the choice saved,
     read back, applied with `iw`, and reported as saved only when it is not;

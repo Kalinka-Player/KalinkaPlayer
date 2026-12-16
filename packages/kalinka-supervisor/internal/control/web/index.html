@@ -31,7 +31,7 @@
 </header>
 
 <main class="page">
-  {{if and .Error (not .Failed)}}
+  {{if .Error}}
   <div class="notice notice-error" role="alert">
     <svg class="glyph"><use href="#i-alert"/></svg>
     <span>{{.Error}}</span>
@@ -59,7 +59,6 @@
       </div>
       <button class="button neutral" type="submit">Turn {{.Next}}</button>
     </form>
-    {{if eq $.Failed "set_wifi_powersave"}}<p class="notice notice-error" role="alert">{{$.Error}}</p>{{end}}
     {{if eq .Result "applied"}}<p class="notice notice-ok" role="status">Wi-Fi power saving is now {{.State}}, for the current connection and for every network this streamer joins.</p>{{end}}
     {{if eq .Result "saved"}}<p class="notice notice-wait" role="status">Wi-Fi power saving will be {{.State}} from the next time this streamer connects or restarts. The running connection could not be changed now.</p>{{end}}
     {{if $.Simulated}}<p class="notice notice-wait">Preview mode: the choice is simulated. No network setting changes.</p>{{end}}
@@ -128,30 +127,6 @@
       <button class="button accent" type="button" id="timezone-apply">Apply</button>
     </div>
     <p class="footnote">The streamer sets its clock over the network by itself. The zone decides which time it shows and the night hours an automatic upgrade waits for.</p>
-  </section>
-
-  <section class="card" id="ssh" {{if not .SSH}}hidden{{end}}>
-    <h2 class="label">SSH access</h2>
-    <p class="muted">Set up a login to configure this streamer or copy music onto it. The administrator account is <code>{{.Username}}</code>. SSH stays on after a restart.</p>
-    <p class="footnote">Use this on a trusted local network. This dashboard uses HTTP, so choose a password you do not use elsewhere.</p>
-    {{if .Simulated}}<p class="notice notice-wait">Preview mode: SSH setup is simulated. No account or service will change.</p>{{end}}
-    {{if eq .Failed "enable_ssh"}}<p class="notice notice-error" role="alert">{{.Error}}</p>{{end}}
-    {{if .SSHEnabled}}
-    <div class="notice notice-ok" role="status">
-      {{if .Simulated}}<span>SSH setup simulated successfully.</span>{{else}}<span>SSH is enabled and the password is set. Try connecting with <code id="ssh-command" data-username="{{.Username}}"></code> and the new password. Other SSH access rules still apply. Run <code>sudo -i</code> for administrative tasks.</span>{{end}}
-    </div>
-    {{end}}
-    <form id="ssh-form" action="/" method="post">
-      <input type="hidden" name="action" value="enable_ssh">
-      <input type="hidden" name="server_id" value="{{.ServerID}}">
-      <div class="ssh-fields">
-        <label for="ssh-password">New password<input id="ssh-password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required aria-describedby="ssh-password-help"></label>
-        <label for="ssh-password-confirm">Confirm password<input id="ssh-password-confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
-      </div>
-      <p class="footnote" id="ssh-password-help">Use 12–128 characters: letters, numbers, spaces or symbols from an English keyboard. Submitting again replaces this account's password.</p>
-      <button class="button accent" type="submit" id="ssh-enable">Set password and enable SSH</button>
-      <span class="muted" id="ssh-progress" role="status" hidden>Setting up SSH…</span>
-    </form>
   </section>
 
   <div class="grid">

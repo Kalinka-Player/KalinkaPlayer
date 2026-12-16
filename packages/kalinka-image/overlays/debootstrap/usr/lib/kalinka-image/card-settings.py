@@ -84,9 +84,6 @@ COMMAND_TIMEOUT = 15
 
 RESERVED_USERS = frozenset(("root", "kalusr"))
 FIRST_UID, LAST_UID = 1000, 60000
-# The control page's login: ssh-setup.sh accepts one only in exactly this shape.
-ADMIN = "kalinka-admin"
-ADMIN_COMMENT = "Kalinka dashboard administrator"
 
 _TOKEN = (
     rb"(?:systemd\.run(?:_success_action|_failure_action)?=\S*"
@@ -943,9 +940,8 @@ class Applier:
         account = read_accounts(self.root).get(login.name)
         created = account is None
         if created:
-            comment = ["--comment", ADMIN_COMMENT] if login.name == ADMIN else []
-            useradd = ["useradd", "--create-home", "--shell", "/bin/bash", *comment]
-            if self.system.run([*useradd, login.name]):
+            useradd = ["useradd", "--create-home", "--shell", "/bin/bash", login.name]
+            if self.system.run(useradd):
                 account = read_accounts(self.root).get(login.name)
             if account is None:
                 log.warning("Could not create the login %s", login.name)
@@ -987,7 +983,7 @@ class Applier:
         log.info("%d SSH key(s) installed for %s", len(added), account.name)
 
     def password_login(self, name: str, allowed: Optional[bool]) -> None:
-        """A Match block for name alone: the control page's login keeps password SSH."""
+        """Limit the SSH policy to this account."""
         path = self.root / f"etc/ssh/sshd_config.d/kalinka-card-{name}.conf"
         if allowed is False:
             match = f"Match User {name}\n\tPasswordAuthentication no\n"
