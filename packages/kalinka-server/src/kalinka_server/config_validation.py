@@ -227,7 +227,7 @@ def apply_change(model: BaseModel, attrs: list[str], value: Any) -> Applied:
 
 
 def commit_change(target: _Target, key: str, value: Any) -> str | None:
-    """Write one change onto the live configuration and log it. A private
+    """Write a change to the candidate configuration and log it. A private
     field's log line names it and says it was updated, never its value.
 
     @return Why the value could not be stored, in words for the user, or

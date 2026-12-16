@@ -333,3 +333,42 @@ class TestARenamedStreamer:
         assert client.app.state.config.server.service_name == previous
         assert "base_config.server.service_name" not in client.app.state.overrides
         discovery.config_changed.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failure", [OSError, ValueError])
+def test_failed_save_keeps_restart_and_dependent_settings(
+    tmp_path, library, monkeypatch, caplog, failure
+):
+    from kalinka_server import config_route
+    from kalinka_server.config_overrides import load_overrides
+
+    applying = _Applying()
+    daily = "input_modules.localfiles.daily_rescan"
+    client = _client(
+        tmp_path, library, settings_changed=applying, restart_paths={_SOURCES, daily}
+    )
+    previous = library.model_copy(deep=True)
+    overrides = client.app.state.overrides
+    overrides[_SOURCES + ".old"] = "retained"
+    changes = _body(_edited(client, authentication={"password": "replacement"}))
+    changes["changes"][daily] = not library.daily_rescan
+
+    def fail(*args):
+        raise failure(SECRET)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(config_route, "save_overrides", fail)
+        response = client.put("/server/config", json=changes)
+
+    assert response.status_code == 500
+    assert SECRET not in caplog.text + response.text
+    assert library == previous
+    assert overrides == {_SOURCES + ".old": "retained"}
+    assert applying.told == []
+    name = "base_config.server.service_name"
+    saved = client.put("/server/config", json={"changes": {name: "Room"}})
+    assert saved.status_code == 200
+    assert load_overrides(client.app.state.overrides_file) == {
+        _SOURCES + ".old": "retained",
+        name: "Room",
+    }
