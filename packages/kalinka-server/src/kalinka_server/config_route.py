@@ -8,6 +8,7 @@ and the dry run answers what the save would.
 import asyncio
 import logging
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict
 
@@ -18,12 +19,13 @@ from kalinka_plugin_sdk import ConfigIssue, paths
 from . import supervisor_management
 from .box_power_off import TIMER_PATHS
 from .config_model import KalinkaConfig
-from .config_overrides import save_overrides, set_by_path, store_override
+from .config_overrides import save_overrides, store_override
 from .config_schema_processor import (
     build_enum_options,
     build_presentation,
     build_static_values,
     build_values,
+    get_field_value,
 )
 from .config_validation import (
     ConfigTargets,
@@ -314,82 +316,52 @@ def register_config_routes(
                 },
             )
 
+        targets = _config_targets()
+        staged = {}
         applied: Dict[str, Any] = {}
         committed = []
-        # What applies live is taken back if the save cannot be kept.
-        previous_live = {}
-        restarting = getattr(app.state, "restart_paths", frozenset())
-        targets = _config_targets()
-        power_paths = TIMER_PATHS | {supervisor_management.MANAGE_PATH}
-        previous_power = {
-            key: getattr(config.server, key.rsplit(".", 1)[1]) for key in power_paths
-        }
-        previous_overrides = {key: app.state.overrides.get(key) for key in power_paths}
-        try:
-            for key, value in changes.items():
-                try:
-                    target = targets.resolve(key)
-                    if key not in restarting:
-                        previous_live[key] = (
-                            target, stored_value(target), app.state.overrides.get(key)
-                        )
-                    reason = commit_change(target, key, value)
-                except ConfigWriteError as exc:
-                    logger.warning("Invalid config key '%s': %s", key, exc)
-                    raise HTTPException(
-                        status_code=exc.status_code, detail=str(exc)
-                    ) from exc
-                if reason is not None:
-                    raise HTTPException(status_code=400, detail=reason)
-                applied[key] = stored_value(target)
-                committed.append(target)
-        finally:
-            # A batch that draws an error is refused above, before anything
-            # is written. Past that point a change can still fail only for a
-            # reason the check could not reach, and what already went into
-            # memory cannot be taken back out — so it is persisted, and a
-            # restart matches what is running.
-            applied.update(reconcile_written(committed))
-            if applied:
-                for key, value in applied.items():
-                    store_override(app.state.overrides, key, value)
-                try:
-                    save_overrides(app.state.overrides_file, app.state.overrides)
-                except OSError as exc:
-                    logger.error(
-                        "Failed to persist overrides to %s: %s",
-                        app.state.overrides_file,
-                        exc,
-                    )
-                    # A live toggle must not silently become temporary when
-                    # its persistence fails. No owner has been notified yet.
-                    for key, (target, value, override) in previous_live.items():
-                        set_by_path(target.model, target.attrs, value)
-                        if override is None:
-                            app.state.overrides.pop(key, None)
-                        else:
-                            app.state.overrides[key] = override
-                    if power_paths.intersection(applied):
-                        # Failed saves must never authorize a privileged operation.
-                        for key in power_paths.intersection(applied):
-                            setattr(
-                                config.server,
-                                key.rsplit(".", 1)[1],
-                                previous_power[key],
-                            )
-                            if previous_overrides[key] is None:
-                                app.state.overrides.pop(key, None)
-                            else:
-                                app.state.overrides[key] = previous_overrides[key]
-                        raise HTTPException(
-                            status_code=500,
-                            detail="Could not save streamer management settings; restart was not requested.",
-                        ) from exc
-                    if previous_live:
-                        raise HTTPException(
-                            status_code=500,
-                            detail="Could not save live settings; no live change was applied.",
-                        ) from exc
+        # Reconciliation can change fields outside the request. Keep it off the live models.
+        for key, value in changes.items():
+            try:
+                target = targets.resolve(key)
+                if target.prefix not in staged:
+                    staged[target.prefix] = target.model.model_copy(deep=True)
+                candidate = replace(target, model=staged[target.prefix])
+                reason = commit_change(candidate, key, value)
+            except ConfigWriteError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            if reason is not None:
+                raise HTTPException(status_code=400, detail=reason)
+            applied[key] = stored_value(candidate)
+            committed.append(candidate)
+
+        applied.update(reconcile_written(committed))
+        if applied:
+            pending = dict(app.state.overrides)
+            for key, value in applied.items():
+                store_override(pending, key, value)
+            # Publish the already validated values without replacing live model references.
+            updates = []
+            for key in applied:
+                target = targets.resolve(key)
+                if any(key.startswith(parent + ".") for parent in applied):
+                    continue
+                owner = get_field_value(target.model, target.attrs[:-1])
+                value = get_field_value(staged[target.prefix], target.attrs)
+                updates.append((owner, target.attrs[-1], value))
+            try:
+                save_overrides(app.state.overrides_file, pending)
+            except (OSError, ValueError) as exc:
+                logger.error("Could not persist settings (%s)", type(exc).__name__)
+                raise HTTPException(
+                    status_code=500,
+                    detail="Could not save settings. No changes were applied.",
+                ) from None
+
+            for owner, field, value in updates:
+                setattr(owner, field, value)
+            app.state.overrides.clear()
+            app.state.overrides.update(pending)
 
         timer = getattr(app.state, "box_power_off_timer", None)
         if timer is not None and TIMER_PATHS.intersection(applied):
