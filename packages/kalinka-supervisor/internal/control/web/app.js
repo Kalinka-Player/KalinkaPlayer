@@ -300,6 +300,10 @@ function locked() {
 
 // Every control waits while something privileged runs, and stays off when this streamer does not offer it.
 function lockActions() {
+  for (const button of document.querySelectorAll("[data-backup-action]")) {
+    const estimating = button.id === "backup-create" && byId("backup-full").checked && byId("backup-size").hasAttribute("aria-busy");
+    button.disabled = locked() || !info || estimating;
+  }
   for (const button of document.querySelectorAll("[data-action]")) {
     const offered = info && info.actions.includes(button.dataset.action);
     button.disabled = locked() || !offered;
@@ -853,7 +857,279 @@ async function showFailedLog(unit, title, advice) {
   }
 }
 
+function initBackups() {
+  const dialog = byId("backup-dialog");
+  const title = byId("backup-title");
+  const error = byId("backup-status");
+  const resume = byId("backup-resume");
+  const full = byId("backup-full");
+  const size = byId("backup-size");
+  const warning = byId("backup-size-warning");
+  const file = byId("backup-file");
+  const noCopy = byId("backup-no-copy");
+  const progress = byId("backup-progress-label");
+  const meter = byId("backup-meter");
+  let confirmation = "";
+  let opener;
+
+  function show(panel, heading, step) {
+    error.hidden = true;
+    title.textContent = heading;
+    byId("backup-step").hidden = !step;
+    byId("backup-step").textContent = step ? `Step ${step} of 2` : "";
+    for (const section of dialog.querySelectorAll("[data-panel]")) {
+      section.hidden = section.id !== "backup-" + panel;
+    }
+    byId("backup-create").hidden = panel !== "options";
+    byId("backup-playback").hidden = panel !== "options";
+    byId("backup-choose").hidden = panel !== "source";
+    byId("backup-restore").hidden = panel !== "confirm";
+    byId("backup-cancel").hidden = !["source", "confirm", "progress"].includes(panel);
+    byId("backup-cancel").textContent = panel === "progress" ? "Hide progress" : "Cancel";
+    byId("backup-close").setAttribute("aria-label", panel === "progress" ? "Hide progress" : "Close");
+    byId("backup-done").hidden = panel !== "key-guide" && panel !== "result";
+    byId("backup-body").scrollTop = 0;
+    dialog.scrollTop = 0;
+    if (dialog.open) title.focus();
+    else resume.textContent = heading + " · View details";
+  }
+
+  function minimized(value) {
+    resume.hidden = !value;
+    byId("backup-help").disabled = value;
+    document.querySelector(".backup-actions").hidden = value;
+  }
+
+  function open(event) {
+    if (event.currentTarget !== resume) opener = event.currentTarget;
+    minimized(false);
+    dialog.showModal();
+    title.focus();
+  }
+
+  function dismiss() {
+    if (confirmation && !busy) {
+      request("cancel");
+      return;
+    }
+    // Downloads and restores can outlast the dialog. Keep their progress reachable.
+    minimized(busy);
+    dialog.close();
+    if (busy) resume.focus();
+  }
+
+  function problem(text) {
+    error.textContent = text;
+    error.hidden = false;
+    if (dialog.open) error.scrollIntoView({ block: "nearest" });
+    else resume.textContent = "Backup or restore needs attention · View details";
+  }
+
+  function describeSize() {
+    warning.hidden = !full.checked || !warning.textContent;
+    byId("backup-art").hidden = full.checked;
+    lockActions();
+  }
+
+  async function updateEstimate() {
+    if (size.hasAttribute("aria-busy")) return;
+    size.setAttribute("aria-busy", "true");
+    size.textContent = "Checking the size of your library…";
+    warning.textContent = "";
+    describeSize();
+    try {
+      const estimate = await getJSON("/v1/backup/size");
+      const amount = value => bytes(value).replace(" ", "\u00a0");
+      const total = amount(estimate.files + estimate.artwork);
+      size.textContent = `${total} before compression · ${amount(estimate.artwork)} of artwork`;
+      if (estimate.artwork >= 512 * 1024 * 1024) {
+        warning.textContent = `Artwork takes up ${amount(estimate.artwork)} and barely compresses. Allow extra time and at least ${total} of free space on your computer or phone.`;
+      }
+    } catch {
+      size.textContent = "Size unavailable. Full recovery may be a large download.";
+    } finally {
+      size.removeAttribute("aria-busy");
+      describeSize();
+    }
+  }
+
+  async function followDownload(token) {
+    while (true) {
+      const response = await fetch("/v1/backup/progress?token=" + encodeURIComponent(token), {cache: "no-store"});
+      const result = await response.json();
+      if (!response.ok) {
+        show("options", "Create a backup", 1);
+        problem(result.detail?.message || "Download interrupted. Please try again.");
+        return false;
+      }
+      if (result.done) return true;
+      if (result.percent >= 0) {
+        meter.value = result.percent;
+        progress.textContent = result.percent === 100 ? "Checking the backup and restarting the server…"
+          : `Compressing, encrypting and downloading… ${result.percent}%`;
+        resume.textContent = `Downloading backup · ${result.percent}% · View progress`;
+      }
+      await sleep(600);
+    }
+  }
+
+  function preview(result) {
+    const b = result.backup;
+    confirmation = result.token;
+    noCopy.hidden = true;
+    byId("backup-restore").textContent = "Restore backup";
+    const settings = b.mode === "settings";
+    byId("backup-type").textContent = settings ? "Settings only" : b.mode === "full" ? "Full recovery" : "Earlier backup without artwork";
+    byId("backup-name").textContent = b.name;
+    byId("backup-date").textContent = new Date(b.created).toLocaleString();
+    byId("backup-version").textContent = b.version;
+    byId("backup-replaces").textContent = settings
+      ? "This replaces only server settings and saved passwords. Your library, playlists and artwork will stay as they are."
+      : "This replaces settings, passwords, playlists, favourites, queue, library database, renderer preferences and DSP profiles. Missing items will be cleared. " +
+        (b.mode === "full" ? `This also replaces saved artwork with ${b.images.toLocaleString()} files from the backup.` : "Your existing artwork will stay on the streamer.");
+    show("confirm", "Review your backup", 2);
+  }
+
+  function failed(action, result, delay) {
+    const code = result.detail?.code;
+    if (action === "restore" && ["backup_no_copy", "too_soon", "busy", "upgrade_in_progress"].includes(code)) {
+      show("confirm", "Review your backup", 2);
+      if (code === "backup_no_copy") {
+        noCopy.textContent = result.detail.message;
+        noCopy.hidden = false;
+        byId("backup-restore").textContent = "Restore without a safety copy";
+        if (dialog.open) noCopy.scrollIntoView({block: "nearest"});
+        return;
+      }
+    } else if (action === "create") {
+      show("options", "Create a backup", 1);
+    } else {
+      confirmation = "";
+      if (action === "previous" && code === "not_found") byId("backup-previous").hidden = true;
+      show("source", "Restore a backup", 1);
+    }
+    problem(delay ? `The server just restarted. Try again in ${delay} seconds.`
+      : result.detail?.message || "The backup request failed.");
+  }
+
+  async function request(action, archive) {
+    if (busy) return;
+    busy = true;
+    renderStatus();
+    const heading = {
+      create: "Downloading backup",
+      previous: "Downloading safety copy",
+      verify: "Checking your backup",
+      restore: "Restoring backup",
+      cancel: "Cancelling restore",
+    };
+    const detail = {
+      create: "Preparing your encrypted file…",
+      previous: "Preparing your encrypted file…",
+      verify: "Uploading and verifying the file with the key on this drive…",
+      restore: "Keep the streamer powered on while Kalinka replaces the selected data.",
+      cancel: "Discarding the uploaded file…",
+    };
+    meter.removeAttribute("value");
+    progress.textContent = detail[action];
+    show("progress", heading[action]);
+    resume.textContent = heading[action] + " · View progress";
+    try {
+      const response = await fetch("/v1/backup/" + action, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Kalinka-Backup": confirmation,
+          "X-Kalinka-Without-Copy": action === "restore" && !noCopy.hidden ? "yes" : "no",
+          "X-Kalinka-Backup-Mode": full.checked ? "full" : "settings",
+          "X-Kalinka-Server": info.server_id || "",
+        },
+        body: archive,
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        failed(action, result, Number(response.headers.get("Retry-After")));
+        return;
+      }
+      if (action === "verify") {
+        preview(result);
+      } else if (action === "restore") {
+        confirmation = "";
+        if (result.saved) byId("backup-previous").hidden = false;
+        byId("backup-result").textContent = result.saved
+          ? "You have 24 hours to download the encrypted copy made before this restore. Open Restore to find it."
+          : "The previous data was unreadable, so Kalinka could not save a copy of it.";
+        show("result", "Backup restored");
+      } else if (action === "cancel") {
+        confirmation = "";
+        minimized(false);
+        dialog.close();
+      } else {
+        const link = document.createElement("a");
+        link.href = "/v1/backup/download?token=" + encodeURIComponent(result.token);
+        link.download = "";
+        document.body.append(link);
+        link.click();
+        link.remove();
+        if (action === "create" && !await followDownload(result.token)) return;
+        show("key-guide", "Save your recovery key", action === "create" ? 2 : 0);
+      }
+    } catch {
+      confirmation = "";
+      show("result", "Connection interrupted");
+      byId("backup-result").textContent = "Lost contact with Supervisor. Check the streamer before trying again.";
+    } finally {
+      busy = false;
+      renderStatus();
+      if (confirmation && dialog.open) byId("backup-cancel").focus({preventScroll: true});
+    }
+  }
+
+  byId("backup-open-create").onclick = (event) => {
+    full.checked = true;
+    dialog.querySelector("#backup-options details").open = false;
+    show("options", "Create a backup", 1);
+    updateEstimate();
+    open(event);
+  };
+  byId("backup-open-restore").onclick = (event) => {
+    show("source", "Restore a backup", 1);
+    open(event);
+  };
+  byId("backup-help").onclick = (event) => {
+    show("key-guide", "Save your recovery key");
+    open(event);
+  };
+  resume.onclick = open;
+  dialog.onclose = () => {
+    if (!dialog.open && resume.hidden) opener.focus({preventScroll: true});
+  };
+  dialog.oncancel = (event) => {
+    event.preventDefault();
+    dismiss();
+  };
+  byId("backup-close").onclick = dismiss;
+  byId("backup-cancel").onclick = dismiss;
+  byId("backup-done").onclick = dismiss;
+  dialog.querySelector(".backup-scopes").onchange = describeSize;
+  byId("backup-create").onclick = () => request("create");
+  byId("backup-previous").onclick = () => request("previous");
+  byId("backup-choose").onclick = () => file.click();
+  file.onchange = () => {
+    const archive = file.files[0];
+    file.value = "";
+    if (!archive) return;
+    if (!archive.name.toLowerCase().endsWith(".kalinka")) {
+      problem("Choose a .kalinka backup. Keep the recovery key on the boot drive.");
+      return;
+    }
+    request("verify", archive);
+  };
+  byId("backup-restore").onclick = () => request("restore");
+}
+
 function init() {
+  if (byId("backups")) initBackups();
   for (const button of document.querySelectorAll(".actions [data-action]")) {
     button.addEventListener("click", () => confirmAction(button.dataset.action));
   }

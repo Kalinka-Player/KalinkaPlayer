@@ -183,9 +183,7 @@ func (c *Controller) Begin(ctx context.Context, r Request) (Operation, error) {
 		return nil, err
 	}
 	if err := c.admit(ctx, r); err != nil {
-		c.mu.Lock()
-		c.running = false
-		c.mu.Unlock()
+		c.release(nil)
 		return nil, err
 	}
 	return &operation{c: c, req: r}, nil
@@ -194,6 +192,14 @@ func (c *Controller) Begin(ctx context.Context, r Request) (Operation, error) {
 func (c *Controller) reserve(a Action) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := c.availableLocked(a); err != nil {
+		return err
+	}
+	c.running = true
+	return nil
+}
+
+func (c *Controller) availableLocked(a Action) error {
 	switch {
 	case c.pending != "":
 		return refuse(CodeShuttingDown)
@@ -205,7 +211,6 @@ func (c *Controller) reserve(a Action) error {
 			return &Refusal{Code: CodeTooSoon, RetryAfter: wait}
 		}
 	}
-	c.running = true
 	return nil
 }
 
@@ -332,9 +337,10 @@ func (o *operation) Shutdown(ctx context.Context) error {
 	return o.finish(o.c.systemd.Shutdown(ctx, o.target))
 }
 
-// finish releases the controller; a failure also abandons any pending shutdown, so the action can be retried.
-func (o *operation) finish(err error) error {
-	c := o.c
+func (o *operation) finish(err error) error { return o.c.release(err) }
+
+// A failure also abandons any pending shutdown, so the action can be retried.
+func (c *Controller) release(err error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.running = false
