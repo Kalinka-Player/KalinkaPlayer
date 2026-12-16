@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"time"
 
+	hostnames "kalinka/supervisor/internal/hostname"
 	"kalinka/supervisor/internal/protocol"
 	"kalinka/supervisor/internal/rfkill"
 	"kalinka/supervisor/internal/wifi"
@@ -27,6 +29,24 @@ type NetworkSetup interface {
 	Open() error
 	Command(string, []byte) error
 }
+
+// HostName is the box's own name on the network, <name>.local; the hostname package's Host is the production one.
+type HostName interface {
+	Name() string
+	// Supported is false where nothing can keep a new name.
+	Supported() bool
+	Set(context.Context, string) error
+}
+
+// ServerName is the name Core announces the streamer by; CoreServerName is the production one.
+type ServerName interface {
+	// Name is false while Core does not answer, and so cannot be renamed either.
+	Name(context.Context) (string, bool)
+	SetName(context.Context, string) error
+}
+
+// renameTimeout lets a rename finish once begun, whether or not its client waits.
+const renameTimeout = 30 * time.Second
 
 // radioProblems keeps its shape while nearby setup is off.
 func (h *handler) radioProblems() map[string]string {
@@ -48,6 +68,7 @@ func (h *handler) setupStatus(w http.ResponseWriter, r *http.Request) string {
 	if h.coord != nil && h.cfg.NetworkSetup != nil {
 		result["wifi_can_disable"] = !hotspot && h.wiredDashboard(r)
 	}
+	h.addNames(r.Context(), result)
 	reply(w, http.StatusOK, result, false)
 	return ""
 }
@@ -56,6 +77,23 @@ func (h *handler) wiredDashboard(r *http.Request) bool {
 	// Use the socket's local address, never a client-supplied header.
 	addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
 	return ok && h.lan.WiredAddress(addr.IP)
+}
+
+// addNames says what the box is called, so a page on the hotspot can say where to find it once the hotspot closes.
+func (h *handler) addNames(ctx context.Context, result map[string]any) {
+	if h.cfg.HostName != nil {
+		if name := h.cfg.HostName.Name(); name != "" {
+			result["host_name"] = name
+			result["host_name_editable"] = h.cfg.HostName.Supported()
+		}
+	}
+	if h.cfg.ServerName != nil {
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if name, ok := h.cfg.ServerName.Name(ctx); ok {
+			result["server_name"] = name
+		}
+	}
 }
 
 func networkStatusOn(ctx context.Context, hotspot bool, host wifi.Host, run wifi.Runner) map[string]any {
@@ -98,9 +136,6 @@ func networkStatusOn(ctx context.Context, hotspot bool, host wifi.Host, run wifi
 var setupClient = regexp.MustCompile(`^[a-zA-Z0-9-]{16,64}$`)
 
 func (h *handler) setupCommand(w http.ResponseWriter, r *http.Request) string {
-	if h.cfg.NetworkSetup == nil {
-		return setupFailure(w, protocol.Unavailable)
-	}
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" {
 		return fail(w, "unsupported_media_type")
@@ -117,13 +152,24 @@ func (h *handler) setupCommand(w http.ResponseWriter, r *http.Request) string {
 	var command struct {
 		Version int    `json:"v"`
 		Op      string `json:"op"`
+		Name    string `json:"name"`
 	}
 	if json.Unmarshal(raw, &command) != nil || command.Version != 1 {
 		return setupFailure(w, protocol.Invalid)
 	}
-	if command.Op == "enable_wifi" {
+	if command.Op == "set_host_name" || command.Op == "set_server_name" {
+		if err = h.rename(r.Context(), command.Op, command.Name); err != nil {
+			return setupFailure(w, err)
+		}
+		reply(w, http.StatusOK, map[string]string{"status": "renamed"}, false)
+		return "renamed"
+	}
+	switch {
+	case h.cfg.NetworkSetup == nil:
+		err = protocol.Unavailable
+	case command.Op == "enable_wifi":
 		err = h.cfg.NetworkSetup.EnableWiFi(r.Context())
-	} else if command.Op == "disable_wifi" {
+	case command.Op == "disable_wifi":
 		if h.coord == nil || !sameOrigin(r) {
 			return fail(w, "origin_not_allowed")
 		}
@@ -132,9 +178,9 @@ func (h *handler) setupCommand(w http.ResponseWriter, r *http.Request) string {
 			return "ethernet_required"
 		}
 		err = h.cfg.NetworkSetup.DisableWiFi(r.Context())
-	} else if command.Op == "open" {
+	case command.Op == "open":
 		err = h.cfg.NetworkSetup.Open()
-	} else {
+	default:
 		err = h.cfg.NetworkSetup.Command("http:"+client, raw)
 	}
 	if err != nil {
@@ -142,6 +188,28 @@ func (h *handler) setupCommand(w http.ResponseWriter, r *http.Request) string {
 	}
 	reply(w, http.StatusAccepted, map[string]string{"status": "accepted"}, false)
 	return "accepted"
+}
+
+// rename returns protocol.Invalid for a name refused and protocol.Unavailable for a box that cannot take one.
+func (h *handler) rename(ctx context.Context, op, name string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), renameTimeout)
+	defer cancel()
+	if op == "set_server_name" {
+		if h.cfg.ServerName == nil {
+			return protocol.Unavailable
+		}
+		return h.cfg.ServerName.SetName(ctx, name)
+	}
+	if h.cfg.HostName == nil || !h.cfg.HostName.Supported() {
+		return protocol.Unavailable
+	}
+	if !hostnames.Valid(name) {
+		return protocol.Invalid
+	}
+	if h.cfg.HostName.Set(ctx, name) != nil {
+		return protocol.Unavailable
+	}
+	return nil
 }
 
 func setupFailure(w http.ResponseWriter, err error) string {

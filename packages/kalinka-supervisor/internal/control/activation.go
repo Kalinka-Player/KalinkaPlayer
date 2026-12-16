@@ -13,9 +13,13 @@ import (
 // activationFallback stands in for the web build's page on a streamer without kalinka-web, or with one that predates it.
 const activationFallback = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="1;url=/?setup=network"><title>Set up Kalinka</title><body><h1>Set up your Kalinka streamer</h1><p>Opening Network setup…</p><p><a href="/?setup=network">Open Kalinka setup</a></p><p>If this window closes, open http://192.168.4.1 in your browser.</p></body></html>`
 
-// NewSetupHandler serves the installed Kalinka web app even before Core is ready.
-func NewSetupHandler(setup NetworkSetup, port func() int, webDir string) http.Handler {
-	api := NewHandler(nil, HandlerConfig{NetworkSetup: setup, CorePort: port})
+// NewSetupHandler serves the installed Kalinka web app even before Core is
+// ready. Of cfg it takes only network setup, the Core port and renaming.
+func NewSetupHandler(cfg HandlerConfig, webDir string) http.Handler {
+	api := NewHandler(nil, HandlerConfig{
+		NetworkSetup: cfg.NetworkSetup, CorePort: cfg.CorePort,
+		HostName: cfg.HostName, ServerName: cfg.ServerName,
+	})
 	files := http.FileServer(http.Dir(webDir))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

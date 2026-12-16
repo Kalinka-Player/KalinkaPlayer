@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import JSONResponse
 from kalinka_plugin_sdk import ConfigIssue, paths
 
@@ -40,6 +40,7 @@ from .config_validation import (
 from .keep_playing import SETTING as KEEP_PLAYING
 from .module_timeout import PLUGIN_CALL_TIMEOUT_S
 from .player_setup import ModuleHealthState, PreparedModuleCollection
+from .server_identity import get_server_id
 from .tasks import detach
 from .update_check import SETTING as UPDATE_CHECK
 
@@ -157,6 +158,17 @@ def register_config_routes(
                 for path, opts in enum_options.items()
             },
         }
+
+    @app.get("/server/name")
+    def get_server_name(response: Response):
+        """The streamer's name and identity, for the local Supervisor's setup
+        page, which asks on every poll and so cannot read ``/server/config``,
+        and for a setup page served elsewhere that looks for this streamer
+        by name once it has changed networks or names."""
+        response.headers["Cache-Control"] = "no-store"
+        # The same two values the streamer announces to its whole network over mDNS.
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        return {"server_id": get_server_id(), "name": config.server.service_name}
 
     def _config_targets() -> ConfigTargets:
         return ConfigTargets(

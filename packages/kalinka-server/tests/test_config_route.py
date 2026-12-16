@@ -297,6 +297,22 @@ class TestARenamedStreamer:
         discovery.config_changed.assert_awaited_once()
         receiver.server_name_changed.assert_awaited_once()
 
+    def test_the_supervisor_reads_the_new_name_with_the_identity(
+        self, tmp_path, library, monkeypatch
+    ):
+        monkeypatch.setattr("kalinka_server.config_route.get_server_id", lambda: "box-1")
+        client = _client(tmp_path, library)
+        client.app.state.service_discovery = SimpleNamespace(config_changed=AsyncMock())
+
+        client.put("/server/config", json={
+            "changes": {"base_config.server.service_name": "Kitchen"},
+        })
+        answer = client.get("/server/name")
+
+        assert answer.json() == {"server_id": "box-1", "name": "Kitchen"}
+        assert answer.headers["cache-control"] == "no-store"
+        assert answer.headers["access-control-allow-origin"] == "*"
+
     def test_a_receiver_being_set_up_again_is_not_asked(self, tmp_path, library):
         receiver = SimpleNamespace(server_name_changed=AsyncMock())
         client = _client(

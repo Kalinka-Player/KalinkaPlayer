@@ -39,6 +39,8 @@ ReadWritePaths=-/etc/modprobe.d
 # The dashboard's Wi-Fi power-saving choice is a NetworkManager snippet.
 ReadWritePaths=-/etc/NetworkManager/conf.d
 ReadWritePaths=-/boot -/var/lib/dietpi -/var/lib/dhcp -/var/lib/kalinka-image
+# A new host name takes Debian's 127.0.1.1 line with it; hostnamed writes /etc/hostname itself.
+ReadWritePaths=-/etc/hosts
 
 [Install]
 WantedBy=multi-user.target

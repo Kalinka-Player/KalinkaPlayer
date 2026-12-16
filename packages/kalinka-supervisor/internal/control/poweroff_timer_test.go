@@ -21,10 +21,10 @@ func timerServer(t *testing.T, c Coordinator, handler http.HandlerFunc) *PowerOf
 	t.Cleanup(server.Close)
 	_, port, _ := net.SplitHostPort(server.Listener.Addr().String())
 	n, _ := strconv.Atoi(port)
-	timer := NewPowerOffTimer(c, func() coreconf.Config {
+	timer := NewPowerOffTimer(c, NewCoreAPI(func() coreconf.Config {
 		return coreconf.Config{Interface: coreconf.AllInterfaces, Port: n}
-	}, func() string { return "box-1" })
-	t.Cleanup(timer.client.CloseIdleConnections)
+	}, func() string { return "box-1" }))
+	t.Cleanup(timer.core.client.CloseIdleConnections)
 	return timer
 }
 
@@ -40,7 +40,7 @@ func TestPowerOffTimerRequiresFreshMatchingDecision(t *testing.T) {
 		{"invalid due", `{"server_id":"box-1","due":"true"}`, 200},
 		{"malformed", `{"server_id":"box-1","due":true`, 200},
 		{"trailing data", `{"server_id":"box-1","due":true}{}`, 200},
-		{"too large", `{"padding":"` + strings.Repeat("x", 1024) + `","server_id":"box-1","due":true}`, 200},
+		{"too large", `{"padding":"` + strings.Repeat("x", coreAnswerLimit) + `","server_id":"box-1","due":true}`, 200},
 		{"old core", `{}`, 404},
 		{"core failing", `{"server_id":"box-1","due":true}`, 500},
 		{"redirect", `{"server_id":"box-1","due":true}`, 302},
@@ -155,10 +155,10 @@ func TestPowerOffTimerFollowsCoreInterfaceAndPort(t *testing.T) {
 	timer := timerServer(t, nil, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"server_id":"box-1","due":true}`))
 	})
-	cfg := timer.core()
+	cfg := timer.core.config()
 	cfg.Interface = "eth0"
-	timer.core = func() coreconf.Config { return cfg }
-	timer.resolve = func(iface string) (string, error) {
+	timer.core.config = func() coreconf.Config { return cfg }
+	timer.core.resolve = func(iface string) (string, error) {
 		if iface != "eth0" {
 			t.Fatalf("interface: %s", iface)
 		}
@@ -167,11 +167,11 @@ func TestPowerOffTimerFollowsCoreInterfaceAndPort(t *testing.T) {
 	if !timer.due(context.Background()) {
 		t.Fatal("did not follow Core's interface")
 	}
-	timer.resolve = func(string) (string, error) { return "", errors.New("no address") }
+	timer.core.resolve = func(string) (string, error) { return "", errors.New("no address") }
 	if timer.due(context.Background()) {
 		t.Fatal("missing interface authorized shutdown")
 	}
-	timer.identity = func() string { return "" }
+	timer.core.identity = func() string { return "" }
 	if timer.due(context.Background()) {
 		t.Fatal("missing local identity authorized shutdown")
 	}
@@ -181,7 +181,7 @@ func TestPowerOffTimerCancellationAndTimeout(t *testing.T) {
 	timer := timerServer(t, nil, func(w http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 	})
-	timer.client.Timeout = 10 * time.Millisecond
+	timer.core.client.Timeout = 10 * time.Millisecond
 	if timer.due(context.Background()) {
 		t.Fatal("timeout authorized shutdown")
 	}

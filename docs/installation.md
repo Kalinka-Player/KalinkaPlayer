@@ -269,8 +269,8 @@ To upgrade, install the newer `.rpm` the same way.
 1. In its Wi-Fi settings, join **`Kalinka-Setup-XXXX`**. The four characters after the dash differ from streamer to streamer.
 2. Enter the password **`kalinka-setup`**: lowercase, with a hyphen. If your device warns that there is no internet, choose to stay connected.
 3. A setup page opens. If it does not, open **`http://192.168.4.1`** in the browser.
-4. Choose your home Wi-Fi and enter its password.
-5. The streamer leaves the setup network and joins yours. Reconnect your phone or laptop to your home Wi-Fi, then [open Kalinka](#open-kalinka). If the streamer could not join, the setup network comes back, so you can try again.
+4. Choose your home Wi-Fi and enter its password. To name the streamer, for example after its room, use **Rename** first. It has two names: the service name is how the Kalinka app shows it, and the host name is how it is seen on your network, as in `http://kalinka-living-room.local:8000`. A new service name suggests a host name to match.
+5. The streamer leaves the setup network and joins yours, and the page shows the address it will have, such as `http://kalinka.local:8000`. Reconnect your phone or laptop to your home Wi-Fi. A page still open in a browser says it is looking for the streamer, and opens it once found, even where another device already had its name and the streamer took a numbered one, such as `kalinka-2.local`. The setup window some phones open closes instead: then open the address yourself. If the streamer could not join, the setup network comes back, so you can try again.
 
 Keep these steps at hand: while your phone or laptop is on the setup network, it has no internet.
 
@@ -282,10 +282,10 @@ Both ways need Wi-Fi in the streamer, and Bluetooth needs Bluetooth in it too. E
 
 **With the Kalinka app.** Install it on a phone or computer on the same network; the [app's page](https://github.com/Kalinka-Player/KalinkaAI#install) says which file to download for Android, Windows, macOS or Linux. The app finds the server by itself. A new server is called **My Kalinka Service**.
 
-**With a web browser.** Open `http://kalinka.local:8000` for a streamer started from an image, or the host name you gave Raspberry Pi Imager in place of `kalinka`, as in `http://livingroom.local:8000`. A second one called `kalinka` on the same network becomes `kalinka-2.local`. Otherwise open `http://<address>:8000`, for example `http://192.168.1.50:8000`. Type the `http://` and the `:8000`. To find the address:
+**With a web browser.** Open `http://kalinka.local:8000` for a streamer started from an image, or the host name you gave it in setup or in Raspberry Pi Imager in place of `kalinka`, as in `http://livingroom.local:8000`. A second one called `kalinka` on the same network becomes `kalinka-2.local`. Otherwise open `http://<address>:8000`, for example `http://192.168.1.50:8000`. Type the `http://` and the `:8000`. To find the address:
 
 - the Kalinka app shows it under the server's name;
-- your router's list of connected devices shows the streamer as **kalinka**, or by the host name you gave Imager;
+- your router's list of connected devices shows the streamer as **kalinka**, or by the host name you gave it;
 - a screen plugged into a Raspberry Pi or PC streamer, or the window of a virtual machine, shows it above the login prompt, unless it runs the now-playing display;
 - on a computer where you ran the install command, `hostname -I` prints it.
 

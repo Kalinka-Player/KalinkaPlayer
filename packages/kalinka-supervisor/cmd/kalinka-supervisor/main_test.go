@@ -191,7 +191,7 @@ func TestUnitRunsUnconditionally(t *testing.T) {
 	}
 }
 
-func TestUnitLetsTheSupervisorWriteItsNetworkManagerFiles(t *testing.T) {
+func TestUnitLetsTheSupervisorWriteTheFilesItKeeps(t *testing.T) {
 	b, err := os.ReadFile("../../systemd/kalinka-supervisor.service")
 	if err != nil {
 		t.Fatal(err)
@@ -207,6 +207,7 @@ func TestUnitLetsTheSupervisorWriteItsNetworkManagerFiles(t *testing.T) {
 	for dir, consequence := range map[string]string{
 		filepath.Dir(wifi.NewNetworkManager("wlan0", t.TempDir()).RegulatoryConf): "every join rolls back",
 		filepath.Dir("/" + wifi.PowerSavingConf):                                  "the dashboard cannot switch Wi-Fi power saving",
+		"/etc/hosts":                                                              "a renamed box keeps its old name on 127.0.1.1",
 	} {
 		if !writable[dir] {
 			t.Errorf("unit keeps %s read-only, so %s", dir, consequence)

@@ -2,27 +2,17 @@ package control
 
 import (
 	"context"
-	"encoding/json"
-	"io"
 	"log/slog"
-	"net"
-	"net/http"
-	"strconv"
 	"sync"
 	"time"
-
-	"kalinka/supervisor/internal/coreconf"
 )
 
 // PowerOffTimer owns an explicit sleep timer and follows Core's inactivity clock.
 // Both use the normal shutdown guards. Without an explicit timer, a missing,
 // unreachable or older Core never authorizes a shutdown.
 type PowerOffTimer struct {
-	coord    Coordinator
-	core     func() coreconf.Config
-	identity func() string
-	resolve  func(string) (string, error)
-	client   *http.Client
+	coord Coordinator
+	core  *CoreAPI
 	// Serializes timer changes with shutdown admission. Once shutdown is
 	// admitted, cancellation reports shutting_down instead of a false success.
 	mu       sync.Mutex
@@ -31,20 +21,15 @@ type PowerOffTimer struct {
 	owner    string
 }
 
-func NewPowerOffTimer(coord Coordinator, core func() coreconf.Config, identity func() string) *PowerOffTimer {
-	return &PowerOffTimer{
-		coord: coord, core: core, identity: identity, resolve: InterfaceIPv4, now: time.Now,
-		client: &http.Client{
-			Timeout:       3 * time.Second,
-			Transport:     &http.Transport{Proxy: nil},
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
-	}
+func NewPowerOffTimer(coord Coordinator, core *CoreAPI) *PowerOffTimer {
+	return &PowerOffTimer{coord: coord, core: core, now: time.Now}
 }
+
+func (t *PowerOffTimer) identity() string { return t.core.identity() }
 
 // Run checks the sleep timer or a fresh Core decision every five seconds.
 func (t *PowerOffTimer) Run(ctx context.Context) {
-	defer t.client.CloseIdleConnections()
+	defer t.core.client.CloseIdleConnections()
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -58,38 +43,10 @@ func (t *PowerOffTimer) Run(ctx context.Context) {
 }
 
 func (t *PowerOffTimer) due(ctx context.Context) bool {
-	id := t.identity()
-	if id == "" {
-		return false
-	}
-	cfg := t.core()
-	host := "127.0.0.1"
-	if cfg.Interface != coreconf.AllInterfaces {
-		var err error
-		host, err = t.resolve(cfg.Interface)
-		if err != nil || net.ParseIP(host) == nil {
-			return false
-		}
-	}
-	url := "http://" + net.JoinHostPort(host, strconv.Itoa(cfg.Port)) + "/server/power-off-timer"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return false
-	}
-	res, err := t.client.Do(req)
-	if err != nil {
-		return false
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return false
-	}
 	var decision struct {
-		ServerID string `json:"server_id"`
-		Due      bool   `json:"due"`
+		Due bool `json:"due"`
 	}
-	decoder := json.NewDecoder(io.LimitReader(res.Body, 1024))
-	return decoder.Decode(&decision) == nil && decoder.Decode(&struct{}{}) == io.EOF && decision.ServerID == id && decision.Due
+	return t.core.fetch(ctx, "/server/power-off-timer", &decision) && decision.Due
 }
 
 func (t *PowerOffTimer) check(ctx context.Context) {

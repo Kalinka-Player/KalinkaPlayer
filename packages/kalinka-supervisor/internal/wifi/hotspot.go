@@ -40,7 +40,7 @@ type Hotspot struct {
 }
 
 func NewHotspot(b Backend, ap AccessPoint, name string) *Hotspot {
-	return &Hotspot{Backend: b, AP: ap, Name: name, JoinDelay: time.Second,
+	return &Hotspot{Backend: b, AP: ap, Name: name, JoinDelay: 5 * time.Second,
 		AddressWithoutAP: func(ctx context.Context, iface string) (string, error) {
 			return (Host{Root: "/", Interfaces: net.Interfaces, Addrs: (*net.Interface).Addrs, Exclude: iface}).Address(ctx, "")
 		},
@@ -181,7 +181,7 @@ func (h *Hotspot) Join(ctx context.Context, c protocol.Command, progress func(by
 	}
 	wasActive := h.Active()
 	if wasActive {
-		// Let the HTTP acknowledgement reach the phone before its link disappears.
+		// The phone gets the acknowledgement, then time to say where the player will be, before its link disappears.
 		if err := Pause(ctx, h.JoinDelay); err != nil {
 			return "", err
 		}

@@ -223,7 +223,7 @@ func TestSetupRequestBoundaries(t *testing.T) {
 func TestCaptiveActivationServesStandardAppWithoutCore(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "index.html"), []byte("standard Kalinka Flutter bundle"), 0644)
-	h := NewSetupHandler(nil, func() int { return 8000 }, dir)
+	h := NewSetupHandler(HandlerConfig{CorePort: func() int { return 8000 }}, dir)
 	for _, path := range []string{"/generate_204", "/hotspot-detect.html", "/connecttest.txt", "/ncsi.txt"} {
 		w := serve(h, http.MethodGet, path, "", func(r *http.Request) { r.Host = "connectivitycheck.example" })
 		if w.Code != 302 || w.Header().Get("Location") != "http://192.168.4.1/activate" {
@@ -271,7 +271,7 @@ func TestActivationPageComesFromTheWebBuildWhenItHasOne(t *testing.T) {
 		{"a directory in its place", map[string]string{"activate.html/index.html": page}, activationFallback},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := NewSetupHandler(nil, func() int { return 8000 }, stageWebBuild(t, tc.files))
+			h := NewSetupHandler(HandlerConfig{CorePort: func() int { return 8000 }}, stageWebBuild(t, tc.files))
 			w := serve(h, http.MethodGet, "/activate", "", func(r *http.Request) { r.Host = wifi.APAddress })
 			if w.Code != http.StatusOK || w.Body.String() != tc.body {
 				t.Fatalf("HTTP %d: %s", w.Code, w.Body.String())
@@ -290,7 +290,7 @@ func TestActivationPageComesFromTheWebBuildWhenItHasOne(t *testing.T) {
 }
 
 func TestActivationPageIsOnlyServedUnderItsPolicy(t *testing.T) {
-	h := NewSetupHandler(nil, func() int { return 8000 }, stageWebBuild(t, map[string]string{"index.html": "app", "activate.html": "page"}))
+	h := NewSetupHandler(HandlerConfig{CorePort: func() int { return 8000 }}, stageWebBuild(t, map[string]string{"index.html": "app", "activate.html": "page"}))
 	for _, p := range []string{"/activate.html", "//activate.html", "/assets/../activate.html", "/activate.html/"} {
 		w := serve(h, http.MethodGet, p, "", func(r *http.Request) { r.Host = wifi.APAddress })
 		if w.Code != http.StatusFound || w.Header().Get("Location") != "/activate" {
@@ -307,7 +307,7 @@ func TestActivationPageLoadsItsStylesheetAndIconFromTheHotspot(t *testing.T) {
 		"activate.css":  `main { text-align: center }`,
 		icon:            `<svg xmlns="http://www.w3.org/2000/svg"/>`,
 	})
-	h := NewSetupHandler(nil, func() int { return 8000 }, dir)
+	h := NewSetupHandler(HandlerConfig{CorePort: func() int { return 8000 }}, dir)
 	for file, kind := range map[string]string{"activate.css": "text/css", icon: "image/svg+xml"} {
 		w := serve(h, http.MethodGet, "/"+file, "", func(r *http.Request) { r.Host = wifi.APAddress })
 		if w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Type"), kind) {
