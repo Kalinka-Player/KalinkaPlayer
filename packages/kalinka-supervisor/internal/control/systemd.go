@@ -31,6 +31,9 @@ const PluginRemovalUnit = "kalinka-plugin-removal.service"
 // KioskUnit draws the now-playing display, whose clock reads the time zone only when it starts; the kiosk package ships it.
 const KioskUnit = "kalinka-kiosk.service"
 
+// RendererUnit plays to this box's own outputs, under a default name it takes from the host name when it starts; the renderer package ships it.
+const RendererUnit = "kalinka-renderer.service"
+
 // UpgradeUnits install or remove packages; restarting or shutting down under them can leave a broken installation.
 var UpgradeUnits = []string{ReinstallUnit, PluginRemovalUnit, "kalinka-upgrade.service", "kalinka-renderer-upgrade.service", "kalinka-restart.service"}
 

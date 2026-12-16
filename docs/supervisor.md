@@ -150,13 +150,14 @@ On hosts with a firewall, the AP interface must permit DHCP (UDP 67), DNS
 (UDP/TCP 53) and activation (TCP 80). The AP listener exposes setup and web assets, not the supervisor's power or
 package-management actions.
 
-A single radio changes from AP to client mode during joining. HTTP acknowledges
-the credentials before closing the hotspot. The user reconnects to the chosen
-home network; the native app can return to discovery, and the browser can open
-the player at `kalinka.local`. A failed join rolls back the existing configuration
-and restores the hotspot for retry. Successful joining leaves it closed. Startup
-recovery removes a stale AP profile/address before recovering interrupted joins.
-Saved Wi-Fi profiles and DietPi files are preserved by AP activation.
+A single radio changes from AP to client mode during joining. HTTP acknowledges the credentials, and the hotspot stays up five more seconds before it closes, so the page can say where the player will be: the chosen network, and `http://<host name>.local` on Core's port. A phone's captive-portal window closes with the hotspot, so the page says this before **Connect** as well. The user reconnects to the chosen home network; the native app can return to discovery. Once it can no longer reach the streamer, a page left open in a browser tab looks for the player at that name, and at the numbered names avahi gives a streamer whose name another device already has, `-2` to `-5`. It opens the one where Core's `GET /server/name` reports this streamer's `server_id`, so never another device. This takes a browser that resolves `.local` names: Safari, desktop browsers, and Android 12 or later. A failed join rolls back the existing configuration and restores the hotspot for retry. Successful joining leaves it closed. Startup recovery removes a stale AP profile/address before recovering interrupted joins. Saved Wi-Fi profiles and DietPi files are preserved by AP activation.
+
+The Network step also renames the streamer, before the hotspot closes or at any time on the home network. Its two names are separate:
+
+- The **host name** is the box's name on the network, `<host name>.local`: one DNS label of letters, digits and hyphens, at most 63 characters. `{"v":1,"op":"set_host_name","name":"livingroom"}` gives it to systemd-hostnamed, which keeps it in `/etc/hostname` and sets the kernel's; then the supervisor rewrites Debian's `127.0.1.1` line in `/etc/hosts`, as the image's card settings do, and tells a running avahi, which otherwise reads the name only when it starts. The renderer on the box reads it only when it starts too, for its default name "Kalinka Renderer on <host name>", so a running renderer is restarted, which stops anything it plays. Once hostnamed has the name, a failure in any of the last three is logged and the rename stands. A streamer without hostnamed, or with it masked, reports the name as not editable.
+- The **service name** is the name the app shows, which receivers without a name of their own inherit: Core's `base_config.server.service_name`. `{"v":1,"op":"set_server_name","name":"Living Room"}` saves it through Core's own `PUT /server/config` on Core's local address, after Core's `GET /server/name` has answered with the identity stored on this streamer, so Core re-announces the streamer and tells its receivers as a save from Settings does. `GET /server/name` answers `{"server_id":"<Core identity>","name":"…"}`, uncached; the supervisor asks it on every `GET /v1/setup`, for at most a second. Any page may read it across origins (`Access-Control-Allow-Origin: *`), as the setup page looking for the streamer must; it holds only what the streamer announces over mDNS. An absent, older or unrecognized Core leaves `server_name` out of the status and refuses the rename.
+
+A rename answers 200 `{"status":"renamed"}` once it is done, 400 `invalid_request` for a name refused, by the supervisor or by Core, and 503 `unavailable` for a streamer that cannot take one. It runs to the end once begun, whether or not the client waits for it, and needs no setup window: it works with nearby setup off. The old `.local` name stops answering at once, so a browser page opened at it moves itself to the new one, found as after leaving the hotspot. If another device on the network already uses the name, avahi gives this streamer a numbered name, such as `livingroom-2.local`, once it joins. The app suggests host names that start with `kalinka-`, since a TV or speaker named for the same room often has the bare name.
 
 The network list is scanned before starting the AP and cached while it is active,
 because single-radio drivers cannot reliably scan all channels while serving an
@@ -171,20 +172,7 @@ allows. The UI identifies cached results and always permits manual SSID entry.
 Bluetooth/HTTP share the same validation, operation ownership, WPA2 support,
 progress, rollback and cancellation. AP daemons remain in the supervisor's cgroup.
 
-`GET /v1/setup` returns `available`, `network` (connected, kind, address,
-interface, and `ssid` when the active Wi-Fi name can be read), `setup` (active,
-state, reason, stage, address, port, scan_state, networks, and `target_ssid`
-while joining), `hotspot`, `hotspot_name`, `networks_cached`, `server_id` where
-available, `wifi_country`, and `radio_problems`, above. `wifi_country` is the
-country the Wi-Fi radio is set to. At start it is the global one `iw reg get`
-reports, empty for the world domain `00` or when iw cannot say. After that it is
-each country the radio accepts when setup scans or joins under one, which the
-networking backend reports as it sets it, so a status read never runs iw. A
-country the radio refuses leaves it as it was. On DietPi a failed join's
-rollback restarts wpa_supplicant, which goes back to the `country=` in the
-restored `wpa_supplicant.conf`, so that is reported. With `--keep-country` the
-NetworkManager backend sets none, so it stays the host's own. The app opens
-Wi-Fi setup under it unless the user has chosen a country for that streamer.
+`GET /v1/setup` returns `available`, `network` (connected, kind, address, interface, and `ssid` when the active Wi-Fi name can be read), `setup` (active, state, reason, stage, address, port, scan_state, networks, and `target_ssid` while joining), `hotspot`, `hotspot_name`, `networks_cached`, `server_id` where available, `wifi_country`, `radio_problems`, above, and the streamer's names: `host_name` with `host_name_editable` where the kernel's name can be read, and `server_name` where Core answers. `wifi_country` is the country the Wi-Fi radio is set to. At start it is the global one `iw reg get` reports, empty for the world domain `00` or when iw cannot say. After that it is each country the radio accepts when setup scans or joins under one, which the networking backend reports as it sets it, so a status read never runs iw. A country the radio refuses leaves it as it was. On DietPi a failed join's rollback restarts wpa_supplicant, which goes back to the `country=` in the restored `wpa_supplicant.conf`, so that is reported. With `--keep-country` the NetworkManager backend sets none, so it stays the host's own. The app opens Wi-Fi setup under it unless the user has chosen a country for that streamer.
 
 On a configured radio, `wifi_enabled` reports the selected adapter’s kernel
 radio state. A missing or ambiguous switch gives no reading. On the control
@@ -192,18 +180,7 @@ listener, `wifi_can_disable` indicates whether the dashboard connection uses
 the address of an active physical Ethernet interface with a default route
 and the setup hotspot is off.
 
-`POST /v1/setup` accepts the existing
-unframed v1 JSON commands and an extra `{"v":1,"op":"open"}` to explicitly open a setup window on an online
-streamer. `{"v":1,"op":"enable_wifi"}` explicitly enables Wi-Fi, including before
-opening setup. It completes within ten seconds and returns 202 on success,
-409 with `busy` for an overlapping setup operation, or 409 with
-`radio_hard_blocked` for a hardware switch; other enable failures return 503.
-The dashboard can send `{"v":1,"op":"disable_wifi"}` from its own origin.
-Supervisor checks the local socket address again and returns 409 with
-`ethernet_required` if the connection is unsuitable. An active setup
-hotspot or network change returns 409 with `busy`. NetworkManager switches
-off Wi-Fi globally. DietPi soft-blocks the selected radio. Both preserve
-saved networks.
+`POST /v1/setup` accepts the existing unframed v1 JSON commands, an extra `{"v":1,"op":"open"}` to explicitly open a setup window on an online streamer, and the two renames above. `{"v":1,"op":"enable_wifi"}` explicitly enables Wi-Fi, including before opening setup. It completes within ten seconds and returns 202 on success, 409 with `busy` for an overlapping setup operation, or 409 with `radio_hard_blocked` for a hardware switch; other enable failures return 503. The dashboard can send `{"v":1,"op":"disable_wifi"}` from its own origin. Supervisor checks the local socket address again and returns 409 with `ethernet_required` if the connection is unsuitable. An active setup hotspot or network change returns 409 with `busy`. NetworkManager switches off Wi-Fi globally. DietPi soft-blocks the selected radio. Both preserve saved networks.
 
 The existing BLE protocol is unchanged. Clients supply a random, stable
 `X-Kalinka-Setup-Client` of 16–64 ASCII letters/digits/hyphens. JSON bodies are limited to 512 bytes. The LAN endpoint

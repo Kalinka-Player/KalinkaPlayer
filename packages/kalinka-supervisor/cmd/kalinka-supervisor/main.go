@@ -20,6 +20,7 @@ import (
 	"kalinka/supervisor/internal/control"
 	"kalinka/supervisor/internal/coreconf"
 	"kalinka/supervisor/internal/dashboard"
+	"kalinka/supervisor/internal/hostname"
 	"kalinka/supervisor/internal/protocol"
 	"kalinka/supervisor/internal/provision"
 	"kalinka/supervisor/internal/soundcard"
@@ -169,6 +170,15 @@ func run(ctx context.Context, o options, setupOn, apiOn bool) error {
 		return core.Current().Port
 	}
 
+	coreAPI := control.NewCoreAPI(func() coreconf.Config {
+		cfg := core.Current()
+		cfg.Port = corePort()
+		return cfg
+	}, func() string { return coreconf.ReadID(o.IdentityFile) })
+	simulated := o.Test || os.Geteuid() != 0
+	hostName := hostname.New("/", simulated, control.RendererUnit)
+	serverName := control.NewCoreServerName(coreAPI)
+
 	var components sync.WaitGroup
 	defer components.Wait()
 	ctx, cancel := context.WithCancel(ctx)
@@ -193,7 +203,9 @@ func run(ctx context.Context, o options, setupOn, apiOn bool) error {
 	}
 	var apBinding *control.Binding
 	if service != nil && !o.DisableAP && !o.Test {
-		apBinding = control.NewBinding(80, control.NewSetupHandler(service, corePort, "/usr/share/kalinka-web"))
+		apBinding = control.NewBinding(80, control.NewSetupHandler(control.HandlerConfig{
+			NetworkSetup: service, CorePort: corePort, HostName: hostName, ServerName: serverName,
+		}, "/usr/share/kalinka-web"))
 		defer apBinding.Close()
 	}
 	var binding *control.Binding
@@ -205,7 +217,6 @@ func run(ctx context.Context, o options, setupOn, apiOn bool) error {
 			return state.Active, err
 		})
 		components.Go(func() { board.Run(ctx, 5*time.Second) })
-		simulated := o.Test || os.Geteuid() != 0
 		cards := soundcard.New("/", soundcard.OpenI2C)
 		removals := control.NewPluginRemovals(o.State)
 		controller := control.NewController(control.Config{
@@ -222,15 +233,13 @@ func run(ctx context.Context, o options, setupOn, apiOn bool) error {
 		if o.Backend == "nm" {
 			powerSaving = wifi.NewPowerSaving("/", simulated)
 		}
-		powerOffTimer := control.NewPowerOffTimer(controller, func() coreconf.Config {
-			cfg := core.Current()
-			cfg.Port = corePort()
-			return cfg
-		}, func() string { return coreconf.ReadID(o.IdentityFile) })
+		powerOffTimer := control.NewPowerOffTimer(controller, coreAPI)
 		components.Go(func() { powerOffTimer.Run(ctx) })
 		binding = control.NewBinding(o.listenPort, control.NewHandler(controller, control.HandlerConfig{
 			Version:        version,
 			NetworkSetup:   networkSetup,
+			HostName:       hostName,
+			ServerName:     serverName,
 			PowerOffTimer:  powerOffTimer,
 			Backups:        control.NewBackups(controller, o.State, simulated),
 			ServerIDFile:   o.IdentityFile,

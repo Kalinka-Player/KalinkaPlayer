@@ -37,7 +37,7 @@ func TestPagesCallTheMachineAStreamer(t *testing.T) {
 			t.Errorf("the %s message says box: %s", code, o.message)
 		}
 	}
-	h := NewSetupHandler(nil, func() int { return 8000 }, t.TempDir())
+	h := NewSetupHandler(HandlerConfig{CorePort: func() int { return 8000 }}, t.TempDir())
 	activation := serve(h, http.MethodGet, "/activate", "", func(r *http.Request) { r.Host = "192.168.4.1" })
 	if activation.Code != http.StatusOK || !strings.Contains(activation.Body.String(), "streamer") || callsItABox(activation.Body.String()) {
 		t.Errorf("the activation page = %d: %s", activation.Code, activation.Body.String())

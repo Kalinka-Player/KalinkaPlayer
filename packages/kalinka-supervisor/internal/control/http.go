@@ -118,8 +118,11 @@ type HandlerConfig struct {
 	WiFiPowerSaving WiFiPowerSaving
 	Simulated       bool
 	NetworkSetup    NetworkSetup
-	PowerOffTimer   *PowerOffTimer
-	Backups         *Backups
+	// HostName and ServerName are nil where the box cannot be renamed.
+	HostName      HostName
+	ServerName    ServerName
+	PowerOffTimer *PowerOffTimer
+	Backups       *Backups
 }
 
 type handler struct {

@@ -40,7 +40,7 @@ func TestScheduledPowerOffExpiresWithoutCoreAndRunsOnce(t *testing.T) {
 		t.Fatalf("countdown: %+v", status)
 	}
 	// The scheduled path must not query Core, which may have restarted or failed.
-	timer.core = nil
+	timer.core.config = nil
 	*now = now.Add(59 * time.Second)
 	timer.check(ctx)
 	status, _ = timer.Status(ctx)
@@ -83,7 +83,7 @@ func TestScheduledPowerOffReplaceCancelAndIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _ = timer.change(ctx, "box-1", 30)
-	timer.identity = func() string { return "box-2" }
+	timer.core.identity = func() string { return "box-2" }
 	*now = now.Add(time.Hour)
 	timer.check(ctx)
 	if len(systemd.calls) != 0 || !timer.deadline.IsZero() {
@@ -145,7 +145,7 @@ func TestCancellationRacingShutdownCannotReportSuccess(t *testing.T) {
 		<-release
 		return nil
 	}
-	timer := NewPowerOffTimer(coord, nil, func() string { return "box-1" })
+	timer := NewPowerOffTimer(coord, NewCoreAPI(nil, func() string { return "box-1" }))
 	now := time.Now()
 	timer.now = func() time.Time { return now }
 	_, _ = timer.change(context.Background(), "box-1", 30)
@@ -171,7 +171,7 @@ func TestCancellationRacingShutdownCannotReportSuccess(t *testing.T) {
 func TestPowerOffScheduleAPI(t *testing.T) {
 	coord := &fakeCoordinator{}
 	h := newTestHandler(t, coord, true).(*handler)
-	timer := NewPowerOffTimer(coord, nil, func() string { return testID })
+	timer := NewPowerOffTimer(coord, NewCoreAPI(nil, func() string { return testID }))
 	h.cfg.PowerOffTimer = timer
 	w := serve(h, http.MethodGet, "/info", "")
 	if !strings.Contains(w.Body.String(), `"poweroff_schedule":true`) {
