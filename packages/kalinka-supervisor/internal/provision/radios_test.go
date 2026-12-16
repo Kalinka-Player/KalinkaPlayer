@@ -375,3 +375,34 @@ func TestBluetoothRecoveryHonorsAdapterAndDisabledTransports(t *testing.T) {
 		}
 	}
 }
+
+func TestDashboardSwitchUsesResolvedWiFiRadio(t *testing.T) {
+	s := New(Options{DisableAP: true}, nil)
+	s.root = rfkilltest.Stage(t, rfkilltest.Radio{Type: "wlan", Name: "phy0"}, rfkilltest.Radio{Type: "wlan", Name: "phy1"})
+	rfkilltest.LinkWiFi(t, s.root, "wlan1", "phy1")
+	d, err := wifi.NewDietPi("wlan1", s.root, t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Run = func(context.Context, time.Duration, string, ...string) (string, error) { return "", nil }
+	s.wifiInterface.Store(d.APInterface())
+	m := machine.New(context.Background(), d, machine.Config{})
+	defer m.Close()
+	s.machine.Store(m)
+	check := func(want bool) {
+		t.Helper()
+		enabled, _ := s.Snapshot()["wifi_enabled"].(*bool)
+		if enabled == nil || *enabled != want || rfkilltest.Soft(t, s.root, "rfkill0") {
+			t.Fatalf("expected wlan1 enabled=%v with wlan0 untouched", want)
+		}
+	}
+	check(true)
+	if err := s.DisableWiFi(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err := s.EnableWiFi(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+}

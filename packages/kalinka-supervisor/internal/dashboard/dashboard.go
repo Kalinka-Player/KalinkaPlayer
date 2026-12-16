@@ -22,11 +22,18 @@ const CoreEnvironment = "/opt/kalinka/venv"
 // null rather than zero.
 type Snapshot struct {
 	Host     Host      `json:"host"`
+	History  []Reading `json:"history"`
 	Services []Service `json:"services"`
 	Kalinka  Usage     `json:"kalinka"`
 	Packages []Package `json:"packages"`
 	Plugins  []Package `json:"plugins"`
 	Python   string    `json:"python"`
+}
+
+// Reading covers one sampling interval. Missing readings leave gaps in the charts.
+type Reading struct {
+	CPUPercent   *float64 `json:"cpu_percent"`
+	TemperatureC *float64 `json:"temperature_c"`
 }
 
 type Host struct {
@@ -76,8 +83,9 @@ type Collector struct {
 	hostname  func() (string, error)
 	window    time.Duration
 
-	mu     sync.Mutex
-	series map[string][]sample
+	mu      sync.Mutex
+	series  map[string][]sample
+	history []Reading
 	// installed is reread only when dpkg's database or Core's environment changes.
 	installed      software
 	installedStamp string
@@ -115,6 +123,7 @@ func (c *Collector) Snapshot(ctx context.Context) Snapshot {
 	s := Snapshot{Host: c.host(), Packages: sw.packages, Plugins: sw.plugins, Python: sw.python}
 	c.mu.Lock()
 	s.Host.CPUPercent = c.average(hostSeries)
+	s.History = slices.Clone(c.history)
 	c.mu.Unlock()
 	for _, unit := range c.units() {
 		svc := Service{Unit: unit, State: "unknown"}

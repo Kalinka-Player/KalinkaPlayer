@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -105,6 +106,7 @@ func (f setupFake) Snapshot() map[string]any {
 	return map[string]any{"available": true, "setup": f.m.Snapshot()}
 }
 func (f setupFake) Problems() map[string]string            { return nil }
+func (f setupFake) DisableWiFi(ctx context.Context) error  { return f.m.DisableWiFi(ctx) }
 func (f setupFake) EnableWiFi(ctx context.Context) error   { return f.m.EnableWiFi(ctx) }
 func (f setupFake) Open() error                            { return f.m.Open() }
 func (f setupFake) Command(owner string, raw []byte) error { return f.m.Command(owner, raw) }
@@ -311,5 +313,70 @@ func TestActivationPageLoadsItsStylesheetAndIconFromTheHotspot(t *testing.T) {
 		if w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Type"), kind) {
 			t.Fatalf("%s = HTTP %d, %q: %s", file, w.Code, w.Header().Get("Content-Type"), w.Body.String())
 		}
+	}
+}
+
+type switchSetup struct {
+	setupFake
+	calls int
+}
+
+func (s *switchSetup) DisableWiFi(context.Context) error {
+	s.calls++
+	return nil
+}
+
+func TestDisableWiFiRequiresWiredDashboard(t *testing.T) {
+	const wired = "192.168.1.30"
+	const wireless = "192.168.1.40"
+	const dashboard = "http://kalinka.local:8001"
+	for _, tc := range []struct {
+		name, addr, origin, routes string
+		activation                 bool
+		status                     int
+	}{
+		{"wired", wired, dashboard, wifitest.EthDefault, false, 202},
+		{"wireless", wireless, dashboard, wifitest.EthDefault + wifitest.WlanDefault, false, 409},
+		{"no route", wired, dashboard, wifitest.WlanDefault, false, 409},
+		{"no socket", "", dashboard, wifitest.EthDefault, false, 409},
+		{"no origin", wired, "", wifitest.EthDefault, false, 403},
+		{"player origin", wired, "http://kalinka.local:8000", wifitest.EthDefault, false, 403},
+		{"activation listener", wired, dashboard, wifitest.EthDefault, true, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := machine.New(context.Background(), &wifi.DryRun{}, machine.Config{})
+			defer m.Close()
+			setup := &switchSetup{setupFake: setupFake{m}}
+			h := NewHandler(&fakeCoordinator{}, HandlerConfig{CorePort: func() int { return 8000 }, NetworkSetup: setup}).(*handler)
+			if tc.activation {
+				h.coord = nil
+			}
+			h.lan = wifitest.Stage(t, tc.routes,
+				wifitest.Link{Name: "eth0", Flags: wifitest.Up, Physical: true, Addresses: []string{wired + "/24"}},
+				wifitest.Link{Name: "wlan0", Flags: wifitest.Up, Physical: true, Wireless: true, Addresses: []string{wireless + "/24"}},
+			).Host
+			edit := func(r *http.Request) {
+				if tc.addr != "" {
+					*r = *r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP(tc.addr)}))
+				}
+				r.Header.Set("X-Forwarded-Host", wired)
+				r.Header.Set("X-Kalinka-Setup-Client", "supervisor-dashboard")
+				r.Header.Set("Origin", tc.origin)
+			}
+			if tc.origin == dashboard {
+				res := serve(h, "GET", "/v1/setup", "", edit)
+				if res.Code != 200 || strings.Contains(res.Body.String(), `"wifi_can_disable":true`) != (tc.status == 202) {
+					t.Fatalf("unexpected availability: %d %s", res.Code, res.Body.String())
+				}
+			}
+			res := serve(h, "POST", "/v1/setup", `{"v":1,"op":"disable_wifi"}`, edit)
+			wantCalls := 0
+			if tc.status == 202 {
+				wantCalls = 1
+			}
+			if res.Code != tc.status || setup.calls != wantCalls {
+				t.Fatalf("HTTP %d, calls %d: %s", res.Code, setup.calls, res.Body.String())
+			}
+		})
 	}
 }

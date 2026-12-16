@@ -51,10 +51,11 @@ type Service struct {
 	// pause is wifi.Pause between Bluetooth sessions, which tests replace to step through retries.
 	pause func(context.Context, time.Duration) error
 	// run is wifi.Run for reading the Wi-Fi country at start, which tests replace.
-	run      wifi.Runner
-	country  atomic.Value
-	mu       sync.Mutex
-	problems map[string]string
+	run           wifi.Runner
+	country       atomic.Value
+	wifiInterface atomic.Value
+	mu            sync.Mutex
+	problems      map[string]string
 }
 
 // errNoAdapter is a host without the selected Bluetooth adapter, as a PC or a VM usually is.
@@ -161,8 +162,10 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	s.readCountry(ctx)
 	backend.OnCountrySet(func(country string) { s.country.Store(country) })
-	if !o.DisableAP && !o.Test {
-		if ap, ok := backend.(wifi.AccessPoint); ok {
+	// Recover has resolved the adapter even when --interface was omitted.
+	if ap, ok := backend.(wifi.AccessPoint); ok && !o.Test {
+		s.wifiInterface.Store(ap.APInterface())
+		if !o.DisableAP {
 			identity, _ := os.ReadFile("/etc/machine-id")
 			sum := sha256.Sum256(identity)
 			h := wifi.NewHotspot(backend, ap, fmt.Sprintf("Kalinka-Setup-%X", sum[:2]))
@@ -340,6 +343,18 @@ func (s *Service) EnableWiFi(ctx context.Context) error {
 	return protocol.Unavailable
 }
 
+// DisableWiFi runs only for an explicit request over a wired connection.
+func (s *Service) DisableWiFi(ctx context.Context) error {
+	if m := s.machine.Load(); m != nil && !s.opts.Test {
+		if err := m.DisableWiFi(ctx); err != nil {
+			return err
+		}
+		s.forget("wifi")
+		return nil
+	}
+	return protocol.Unavailable
+}
+
 // APActive reports whether the setup-only HTTP listener should be available.
 func (s *Service) APActive() bool { h := s.hotspot.Load(); return h != nil && h.Active() }
 
@@ -359,6 +374,9 @@ func (s *Service) Snapshot() map[string]any {
 	result := map[string]any{"available": false, "hotspot": s.APActive(), "server_id": coreconf.ReadID(s.opts.IdentityFile), "radio_problems": s.Problems(), "wifi_country": country}
 	if m := s.machine.Load(); m != nil {
 		result["available"] = true
+		if iface, ok := s.wifiInterface.Load().(string); ok {
+			result["wifi_enabled"] = rfkill.WiFiEnabled(s.root, iface)
+		}
 		result["setup"] = m.Snapshot()
 	}
 	if h := s.hotspot.Load(); h != nil {

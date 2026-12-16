@@ -32,11 +32,16 @@ func (c *Collector) host() Host {
 		h.DiskTotal = fs.Blocks * uint64(fs.Bsize)
 		h.DiskFree = fs.Bavail * uint64(fs.Bsize)
 	}
-	if milli, err := strconv.ParseFloat(c.firstLine("sys/class/thermal/thermal_zone0/temp"), 64); err == nil {
-		celsius := milli / 1000
-		h.TemperatureC = &celsius
-	}
+	h.TemperatureC = c.temperature()
 	return h
+}
+
+func (c *Collector) temperature() *float64 {
+	if milli, err := strconv.ParseInt(c.firstLine("sys/class/thermal/thermal_zone0/temp"), 10, 64); err == nil {
+		celsius := float64(milli) / 1000
+		return &celsius
+	}
+	return nil
 }
 
 func (c *Collector) firstLine(p string) string {

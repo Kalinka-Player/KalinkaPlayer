@@ -402,14 +402,15 @@ Once installed, it is upgraded together with Kalinka. To remove it, turn **Manag
 
 ### The control page
 
-Open `http://<address>:8001` in a browser. It shows:
+Open `http://<address>:8001` in a browser. **Overview** shows whether Kalinka is running and how much CPU, memory and storage the streamer uses. Open **Power** to restart Kalinka, restart the streamer or power it off.
 
-- whether Kalinka is running, the installed versions, and how much memory and processor time Kalinka uses;
-- buttons to restart Kalinka, restart or power off the streamer, and reinstall Kalinka from kalinkaplayer.com. Reinstalling keeps your settings and music;
-- the installed plugins, each with a **Remove** button, so a plugin that stops Kalinka from starting can be taken away;
-- [encrypted backup and recovery](backup.md) on supported streamers with Kalinka Server
-- on a Raspberry Pi, the DAC HAT it found and the one it is set up for;
-- the time zone.
+- **Network** shows the current connection and Wi-Fi settings.
+- **Audio** lets you check and configure a DAC HAT on a Raspberry Pi.
+- **Time zone** sets local time for the streamer.
+- **Player software** lists installed components and lets you reinstall Kalinka while keeping your settings and music.
+- **Plugins** lets you remove a broken plugin.
+- **Services** and **System information** show more detail about the streamer's status and performance.
+- **Backup & restore** offers [encrypted backups and recovery](backup.md) on supported streamers with Kalinka Server.
 
 The page uses plain HTTP and accepts requests from the local network. Use it on a network you trust. To turn it off, add `KALINKA_CONTROL_API=0` to `/etc/default/kalinka-supervisor` and run `sudo systemctl restart kalinka-supervisor`. [The supervisor's control page and API](supervisor-control.md) describes it in full.
 
@@ -520,7 +521,7 @@ Older server versions cannot read the encrypted settings. Keep any pre-upgrade c
 
 **The setup Wi-Fi does not appear.** The streamer only opens it when it has no network. If a cable is plugged in, unplug it, or open Kalinka over the cable instead. Give it a few minutes after switching on.
 
-**Wi-Fi is very slow, or the streamer drops off the network until it is unplugged.** The Pi's Wi-Fi power saving does this. Update the streamer: recent supervisors turn it off for every network the streamer joins. The Network card of the [control page](#the-control-page) shows whether it is on or off, and switches it.
+**Wi-Fi is very slow, or the streamer drops off the network until it is unplugged.** The Pi's Wi-Fi power saving does this. Update the streamer: recent supervisors turn it off for every network the streamer joins. The Network section of the [control page](#the-control-page) shows whether it is on or off, and switches it.
 
 **No outputs in the list, or no sound.** On the streamer, `systemctl status kalinka-renderer` should say `active (running)`. If the unit is not found, no output is installed there: run the renderer command from [Add more outputs](#add-more-outputs). If there is no sound, pick another sound device in the output's settings: HDMI, the headphone socket and a USB DAC are separate devices. On a Pi, HDMI, the headphone socket and a HAT without an ID chip stay silent until you choose them as the sound card in the app. Until then, you can listen in the browser.
 

@@ -51,6 +51,14 @@ func NewDietPi(iface, root, state, runtime string) (*DietPi, error) {
 func (d *DietPi) Address(ctx context.Context) (string, error) { return d.AddressFor(ctx, "") }
 func (d *DietPi) Close() error                                { return nil }
 
+// DisableRadio preserves the saved network and credentials.
+func (d *DietPi) DisableRadio(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return rfkill.BlockWiFi(d.Root, d.Interface)
+}
+
 // EnableRadio clears only this interface's block. After an unblock, restart
 // its ifupdown service: DHCP may have failed while the radio was disabled.
 func (d *DietPi) EnableRadio(ctx context.Context) error {

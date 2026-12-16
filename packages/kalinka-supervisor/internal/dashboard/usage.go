@@ -33,6 +33,7 @@ func (c *Collector) Sample(now time.Time) {
 			}
 		}
 	}
+	point := Reading{TemperatureC: c.temperature()}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for key := range c.series {
@@ -52,6 +53,13 @@ func (c *Collector) Sample(now time.Time) {
 		}
 		c.series[key] = series
 	}
+	if s := c.series[hostSeries]; len(s) >= 2 {
+		point.CPUPercent = usageBetween(s[len(s)-2], s[len(s)-1])
+	}
+	c.history = append(c.history, point)
+	if len(c.history) > 36 { // Three minutes at the five-second sampling interval.
+		c.history = c.history[1:]
+	}
 }
 
 // average is the share of capacity used across the samples held, in percent; c.mu must be held.
@@ -60,7 +68,10 @@ func (c *Collector) average(key string) *float64 {
 	if len(series) < 2 {
 		return nil
 	}
-	first, last := series[0], series[len(series)-1]
+	return usageBetween(series[0], series[len(series)-1])
+}
+
+func usageBetween(first, last sample) *float64 {
 	capacity := last.capacity - first.capacity
 	if capacity <= 0 {
 		return nil

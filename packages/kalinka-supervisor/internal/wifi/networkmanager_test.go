@@ -468,3 +468,20 @@ func TestNMHostReadOnly(t *testing.T) {
 		t.Log("No visible access points; scan transport checked")
 	}
 }
+
+func TestNMDisableRadioRespectsActiveHotspot(t *testing.T) {
+	n := NewNetworkManager("wlan0", t.TempDir())
+	n.Root = rfkilltest.Stage(t, rfkilltest.Radio{Type: "wlan", Name: "phy0"})
+	rfkilltest.LinkWiFi(t, n.Root, n.Interface, "phy0")
+	b := &nmFake{t: t, wirelessEnabled: true}
+	n.Bus = b
+	h := NewHotspot(n, n, "setup")
+	h.active.Store(true)
+	if err := h.DisableRadio(context.Background()); err != protocol.Busy || b.wirelessSets != 0 {
+		t.Fatalf("active hotspot: %v, %d writes", err, b.wirelessSets)
+	}
+	h.active.Store(false)
+	if err := h.DisableRadio(context.Background()); err != nil || b.wirelessEnabled || b.wirelessSets != 1 {
+		t.Fatalf("switch off: %v, wireless %v, %d writes", err, b.wirelessEnabled, b.wirelessSets)
+	}
+}

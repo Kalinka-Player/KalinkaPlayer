@@ -63,6 +63,21 @@ func (h *Hotspot) EnableRadio(ctx context.Context) error {
 	return protocol.Unavailable
 }
 
+// DisableRadio never takes the radio away from a setup hotspot.
+func (h *Hotspot) DisableRadio(ctx context.Context) error {
+	if !h.mu.TryLock() {
+		return protocol.Busy
+	}
+	defer h.mu.Unlock()
+	if h.Active() {
+		return protocol.Busy
+	}
+	if radio, ok := h.Backend.(interface{ DisableRadio(context.Context) error }); ok {
+		return radio.DisableRadio(ctx)
+	}
+	return protocol.Unavailable
+}
+
 func (h *Hotspot) Active() bool { return h.active.Load() }
 
 func (h *Hotspot) Address(ctx context.Context) (string, error) {

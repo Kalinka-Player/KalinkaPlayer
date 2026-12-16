@@ -1,6 +1,6 @@
 # Back up and restore Kalinka
 
-Open [Supervisor](http://kalinka.local:8001/) on your home network. If you renamed the streamer, use its name or IP address on port 8001. Look for **Backup and recovery**.
+Open [Supervisor](http://kalinka.local:8001/) on your home network. If you renamed the streamer, use its name or IP address on port 8001. Look for **Backup & restore**.
 
 This feature needs updated versions of both Supervisor and Kalinka Server. It works on Raspberry Pi installations with a mounted FAT firmware partition and on Kalinka PC images with their EFI boot partition. You can update an existing Kalinka image before making your first backup. A renderer on its own has no server data to back up.
 
@@ -27,7 +27,7 @@ Supervisor shows an estimate before compression and warns when artwork alone tak
 
 ## Undo a settings change
 
-1. In **Backup and recovery**, select **Restore**, then **Choose backup** and open the `.kalinka` file. Supervisor uses the key already on the streamer. You can do this even if damaged settings keep the server from starting.
+1. In **Backup & restore**, select **Restore**, then **Choose backup** and open the `.kalinka` file. Supervisor uses the key already on the streamer. You can do this even if damaged settings keep the server from starting.
 2. Check the backup type, streamer name, date and server version. The type stored in the file determines what gets replaced. Select **Cancel** to leave everything as it is, or **Restore backup** within ten minutes to replace the current data. Playback stops during the restore.
 3. If damaged settings or a damaged library prevent a safety copy, Supervisor pauses and asks again. Choose **Cancel** to keep the current files. Choose **Restore without a safety copy** only if you accept losing the current data.
 4. To undo a restore, open **Restore** and select **Download copy from before restore**. Restore that file the same way. The streamer keeps one encrypted safety copy for 24 hours or until a newer copy replaces it. A settings-only restore saves just the old settings. If you continued without a safety copy, any available copy is from an earlier restore.

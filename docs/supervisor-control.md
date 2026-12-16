@@ -26,52 +26,50 @@ renderer; it then offers no server controls.
 
 Open `http://<streamer>:8001/` in a browser. The page is built into the supervisor
 binary and loads nothing from the internet, so it works offline and when
-Core's files are damaged. It follows the app's dark style.
+Core's files are damaged. Use the sidebar to move between sections. On
+small screens, use **Contents** or follow **Back to overview** at the
+bottom of each section.
 
-- **Network.** A link to network setup, **Enable Wi-Fi** for a radio that
-  was switched off, and, where NetworkManager runs the network and a wireless
-  interface exists, the **Wi-Fi power saving** row: the choice in force and a
-  button to switch it. See **Wi-Fi power saving** below.
-- **Status.** Whether Core is running, starting, stopped or failed, with a
-  link to Kalinka itself while it runs. Notices explain anything in the way:
-  - a running upgrade or reinstall;
-  - a pending shutdown;
-  - a failed Core;
-  - a last reinstall that failed, with its log;
-  - a plugin removal under way, or a last one that failed, with its log.
-- **Controls.** Restart server, Restart the streamer, Power off and Reinstall
-  Kalinka. Each asks for confirmation first, then follows the result:
-  - **Restart server:** until Core runs again.
-  - **Restart the streamer:** until the streamer answers again; then it reloads.
-  - **Power off:** until it stops answering.
-  - **Reinstall:** shows the installer's output live, until it succeeds or
-    fails.
-- **Backup and recovery.** [Download or restore an encrypted backup](backup.md)
-  on a streamer with the backup worker and a supported boot partition.
-- **Sound card**, on a Raspberry Pi. The DAC the streamer found, what the boot
-  configuration sets up, and the ALSA card that came up. A list of every card
-  the streamer can be set up for, with the ones it detected first, and
-  **Apply**, which restarts the streamer once when the boot configuration has
-  to change. See [the sound card](#the-sound-card).
-- **Time zone.** The streamer's zone and the browser's, a list of every zone
-  the streamer offers, starting on its own, and **Apply**. See
-  [the time zone](#the-time-zone).
-- **Resources.** Memory and CPU for Kalinka as a whole, then per service:
-  - **Services:** the server, the renderer and the supervisor, plus any other
-    Kalinka unit while it runs, such as an upgrade or the Wi-Fi helper.
-  - **Memory:** the proportional set size (PSS) of the processes in a unit's
-    control group. Pages they share, such as those of the server's forked
-    workers, count once. Where the kernel does not report PSS, resident memory
-    stands in.
-  - **CPU:** averaged over the last minute, as a share of the whole streamer.
-- **This streamer.** Name, DietPi and Debian version, kernel, uptime, load,
-  processors, temperature, nearby setup, memory and disk. Nearby setup names
-  a radio whose last attempt to come on failed, such as "On · Bluetooth was
-  switched off", until it next works.
-- **Software and plugins.**
-  - **Packages:** every installed `kalinka*` Debian package, read from dpkg's
-    database.
-  - **Plugins:** every installed `kalinka-plugin-*` Debian package other than the SDK, each with a **Remove** button, followed by any plugin in Core's Python environment that no package accounts for, read from its `dist-info` metadata the way Core's own inventory finds them, without importing anything. Remove asks for confirmation, then follows the removal with its output until it succeeds or fails, and Core starts again either way. There is no install here: installing is Core's job, from the app, and the supervisor only takes away what is already on the streamer.
+At the top, the streamer's name appears beside the server status. **Open
+Kalinka** is available when the server is running. **Power** lets you restart
+the server, restart the whole streamer or power it off. Each action asks for
+confirmation. Notices report pending actions, upgrades and failures, with
+links to progress or logs when available.
+
+- **Overview** shows CPU usage, temperature, memory and storage. The charts
+  cover up to three minutes. Select a row to open its section.
+- **Services** lists the server, renderer, supervisor and other active Kalinka
+  units with their status, memory and CPU use.
+- **Network** shows the current connection and IP address. **Network setup**
+  opens Kalinka. Use **Enable Wi-Fi** to switch the radio on or off. To turn
+  it off, connect the streamer to Ethernet and open Supervisor using its
+  Ethernet IP address. This keeps the dashboard reachable. On systems with
+  NetworkManager you can also change **Wi-Fi power saving**.
+- **Audio** appears on supported Raspberry Pis. It shows the detected hardware,
+  boot configuration and active audio device. Choose a board and select
+  **Apply** to change the configuration. The streamer restarts if needed.
+  See [the sound card](#the-sound-card).
+- **Time zone** sets [the streamer's local time zone](#the-time-zone).
+  The browser's time zone appears only when it differs from the streamer's.
+- **Player software** shows installed player components and lets you reinstall
+  Kalinka. **Plugins** lists plugins separately and lets you remove a plugin
+  package. Both operations ask for confirmation and show progress.
+- **Backup & restore** lets you [download or restore an encrypted backup](backup.md)
+  and explains how to save the recovery key. It appears on streamers with
+  the backup worker and a supported boot partition.
+- **System information** shows OS and kernel versions, uptime, performance
+  figures, nearby setup diagnostics and support details such as the Python
+  and plugin SDK versions.
+
+The service table shows each unit's share of total CPU capacity averaged
+over the last minute. Memory uses the proportional set size (PSS) across
+the unit's processes, falling back to resident memory where PSS is unavailable.
+
+The package list comes from dpkg's database. Supervisor also looks for
+plugins in Core's Python environment by reading their `dist-info` metadata
+without importing them. **Remove** is available for installed
+`kalinka-plugin-*` Debian packages except the SDK. The server restarts after
+removal. Use the Kalinka app to install plugins.
 
 **SSH access** is configured separately. The supervisor never creates accounts,
 sets passwords or starts SSH. An upgrade leaves existing logins and SSH settings
@@ -217,7 +215,7 @@ invokes systemd.
 
 | Method | Path | Answer |
 |---|---|---|
-| GET, HEAD | `/` | The control page, with `/app.js`, `/style.css`, `/logo.svg` and `/icon.svg` |
+| GET, HEAD | `/` | The control page, scripts, style sheet, icons and embedded fonts under `/fonts/` |
 | POST | `/` | Wi-Fi power-saving form where available, with a 303 redirect on success |
 | GET, HEAD | `/info` | Discovery, above |
 | GET, HEAD | `/v1/status` | The status object below |
@@ -287,10 +285,13 @@ and failed shutdowns are retried on the next five-second tick.
 | `plugin_removal.finished_at` | When the last removal ended, or `null` |
 | `timezone` | The zone `/etc/localtime` names, read from the system each time: `UTC` without it, `null` when it names no zone |
 
-`GET /v1/dashboard` returns `host`, `services`, `kalinka` (the totals),
+`GET /v1/dashboard` returns `host`, `history`, `services`, `kalinka` (the totals),
 `packages`, `plugins` and `python`. A figure the streamer cannot provide is
 `null`; for example, CPU stays `null` until two samples a few seconds apart
 exist. Memory is in bytes and CPU in percent of the whole streamer.
+`history` holds up to 36 five-second samples in
+memory, oldest first, each with `cpu_percent` for that interval and
+`temperature_c`. The host and service CPU averages still cover one minute.
 
 An action's body names the streamer. On a streamer with Core it is
 `{"server_id": "<id from /info>"}`, and may add the `renderer_id` too. On a

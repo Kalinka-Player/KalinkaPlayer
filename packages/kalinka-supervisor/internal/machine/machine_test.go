@@ -81,6 +81,9 @@ func TestEnablingWiFiExcludesSetupOperationsAndHonorsCancellation(t *testing.T) 
 	if !m.ChangingNetwork() {
 		t.Fatal("radio change hidden from reboot guard")
 	}
+	if err := m.DisableWiFi(ctx); err != protocol.Busy {
+		t.Fatal("disable while enabling", err)
+	}
 	if err := m.EnableWiFi(ctx); err != protocol.Busy {
 		t.Fatal("overlapping enable", err)
 	}

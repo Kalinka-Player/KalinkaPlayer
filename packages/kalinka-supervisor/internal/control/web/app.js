@@ -18,6 +18,8 @@ const UNIT_NAMES = {
   "kalinka.service": "Server",
   "kalinka-renderer.service": "Renderer",
   "kalinka-supervisor.service": "Supervisor",
+  "kalinka-kiosk.service": "Kiosk",
+  "kalinka-kiosk-cec.service": "Kiosk CEC",
   "kalinka-upgrade.service": "Upgrade",
   "kalinka-renderer-upgrade.service": "Renderer upgrade",
   "kalinka-reinstall.service": "Reinstall",
@@ -166,35 +168,48 @@ async function getJSON(path) {
   return response.json();
 }
 
-async function enableWiFi() {
-  const button = byId("wifi-enable");
-  const message = byId("wifi-enable-status");
-  button.disabled = true;
-  button.setAttribute("aria-busy", "true");
-  message.textContent = "Enabling Wi-Fi…";
+let setup = null;
+let networkRequest = 0;
+let changingRadio = false;
+let radioMessage = "";
+
+async function changeWiFi() {
+  const enable = byId("wifi-enable").checked;
+  changingRadio = true;
+  networkRequest++;
+  radioMessage = enable ? "Enabling Wi-Fi…" : "Disabling Wi-Fi…";
+  renderConnection();
   try {
     const response = await fetch("/v1/setup", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Kalinka-Setup-Client": "supervisor-dashboard" },
-      body: JSON.stringify({ v: 1, op: "enable_wifi" }),
+      body: JSON.stringify({ v: 1, op: enable ? "enable_wifi" : "disable_wifi" }),
     });
     const result = await response.json();
     if (!response.ok) {
       const reasons = {
+        ethernet_required: "Open Supervisor through Ethernet to turn Wi-Fi off.",
         radio_hard_blocked: "Wi-Fi is disabled by a hardware switch. Turn that switch on and try again.",
         busy: "Network setup is busy. Wait for it to finish and try again.",
       };
-      message.textContent = reasons[result.error] || "Wi-Fi could not be enabled. Check that the adapter is available and try again.";
-      return;
+      radioMessage = reasons[result.error] || "Could not change Wi-Fi. Check the adapter and try again.";
+    } else {
+      radioMessage = "";
     }
-    message.textContent = button.dataset.simulated === "true"
-      ? "Wi-Fi enabling simulated successfully. No radio was changed."
-      : "Wi-Fi is enabled. You can now open network setup.";
   } catch (_) {
-    message.textContent = "The supervisor could not be reached. Check your connection and try again.";
+    radioMessage = "The supervisor could not be reached. Check your connection and try again.";
   } finally {
-    button.disabled = false;
-    button.removeAttribute("aria-busy");
+    // NetworkManager can acknowledge the change before the kernel switch follows it.
+    setup = await readNetwork();
+    for (let i = 0; i < 3 && !radioMessage && setup?.wifi_enabled === !enable; i++) {
+      await sleep(300);
+      setup = await readNetwork();
+    }
+    if (!radioMessage && setup?.wifi_enabled !== enable) {
+      radioMessage = "Could not confirm the change. Check the connection and try again.";
+    }
+    changingRadio = false;
+    renderConnection();
   }
 }
 
@@ -282,20 +297,23 @@ function serverInstalled() {
 
 function renderStatus() {
   const [label, look] = status ? stateLook(status.core) : ["Unknown", "off"];
-  byId("core-pill").className = `pill ${serverInstalled() ? look : "off"}`;
+  const offline = !byId("unreachable").hidden;
+  byId("core-pill").className = `pill ${offline || !serverInstalled() ? "off" : look}`;
   byId("core-label").textContent = !serverInstalled() ? "Renderer only"
-    : status ? `Server ${label.toLowerCase()}` : "Checking the server…";
+    : offline ? "Offline" : status?.core === "active" ? "Online" : status ? label : "Checking";
   const open = byId("open-core");
-  open.hidden = !serverInstalled() || !status || status.core !== "active";
+  open.hidden = offline || !serverInstalled() || !status || status.core !== "active";
+  byId("network-setup").hidden = open.hidden;
   if (status) open.href = `${location.protocol}//${location.hostname}:${status.core_port}/`;
   renderNotices();
+  renderConnection();
   lockActions();
   byId("soundcard-apply").disabled = locked() || !soundcardChanged();
   renderTimezone();
 }
 
 function locked() {
-  return !status || status.upgrading || status.pending != null || busy;
+  return !status || !byId("unreachable").hidden || status.upgrading || status.pending != null || busy;
 }
 
 // Every control waits while something privileged runs, and stays off when this streamer does not offer it.
@@ -307,8 +325,8 @@ function lockActions() {
   for (const button of document.querySelectorAll("[data-action]")) {
     const offered = info && info.actions.includes(button.dataset.action);
     button.disabled = locked() || !offered;
-    const row = button.closest(".action");
-    if (row) row.hidden = info != null && !offered;
+    button.hidden = info != null && !offered;
+    if (button.dataset.action === "reinstall") byId("reinstall-hint").hidden = !offered;
   }
 }
 
@@ -320,12 +338,6 @@ function fact(list, label, value) {
   list.append(node);
 }
 
-function meter(id, used, total) {
-  const known = total > 0;
-  byId(`${id}-text`).textContent = known ? `${bytes(used)} of ${bytes(total)}` : "–";
-  byId(`${id}-fill`).style.width = known ? `${Math.min(100, (used / total) * 100)}%` : "0";
-}
-
 function versions(id, items, label) {
   const list = byId(id);
   list.replaceChildren();
@@ -333,25 +345,236 @@ function versions(id, items, label) {
   byId(`${id}-empty`).hidden = items.length > 0;
 }
 
-function heroLine(d) {
-  const parts = [];
-  const server = d.packages.find((p) => p.name === "kalinka-server");
-  if (server) parts.push(`Kalinka ${server.version}`);
-  if (d.host.dietpi) parts.push(`DietPi ${d.host.dietpi}`);
-  else if (d.host.os) parts.push(d.host.os);
-  if (d.host.uptime_seconds) parts.push(`up ${duration(d.host.uptime_seconds)}`);
-  return parts.join(" · ");
+function renderView() {
+  const sections = byId("sections");
+  sections.querySelector('[href="#plugins"]').hidden = !serverInstalled() && !byId("plugins").children.length;
+  const links = [...sections.querySelectorAll("a")];
+  const aliases = { "wifi-powersave": "network", soundcard: "audio", "backup-restore": "backups" };
+  const fragment = location.hash.slice(1);
+  const target = aliases[fragment] || fragment;
+  const link = links.find(a => !a.hidden && a.hash === "#" + target) || links[0];
+  const view = link.hash.slice(1);
+  byId("page-title").textContent = link.textContent;
+  byId("page-description").textContent = link.dataset.desc || "";
+  for (const a of links) {
+    if (a === link) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  document.querySelector(".panels").dataset.view = view;
+  for (const panel of document.querySelectorAll("[data-views]")) {
+    panel.hidden = !panel.dataset.views.split(" ").includes(view);
+  }
+  lockActions();
+}
+
+function initNavigation() {
+  const nav = byId("sections");
+  const menu = nav.querySelector("button");
+  const closeMenu = () => menu.setAttribute("aria-expanded", "false");
+  menu.hidden = false;
+  menu.addEventListener("click", () => {
+    menu.setAttribute("aria-expanded", String(menu.getAttribute("aria-expanded") !== "true"));
+  });
+  nav.addEventListener("keydown", e => {
+    if (e.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
+      closeMenu();
+      menu.focus();
+    }
+  });
+  nav.addEventListener("click", e => {
+    const link = e.target.closest("a");
+    if (!link) return;
+    closeMenu();
+    if (link.hash === location.hash) navigate();
+  });
+
+  const power = byId("power");
+  const toggle = power.querySelector("summary");
+  const dismiss = (e) => {
+    if (!power.contains(e.target)) power.open = false;
+    if (!nav.contains(e.target)) closeMenu();
+  };
+  document.addEventListener("click", dismiss);
+  document.addEventListener("focusin", dismiss);
+  power.addEventListener("keydown", e => {
+    if (e.key === "Escape") {
+      power.open = false;
+      toggle.focus();
+    }
+  });
+  function navigate() {
+    renderView();
+    window.scrollTo(0, 0);
+    const overview = document.querySelector(".panels").dataset.view === "overview";
+    byId(overview ? "hero-title" : "page-title").focus({ preventScroll: true });
+  }
+  window.addEventListener("hashchange", () => {
+    closeConfirm();
+    closeMenu();
+    const backup = byId("backup-dialog");
+    if (backup?.open) {
+      // Back can hide the dialog's parent. Allow a pending restore to cancel
+      // or a running download to minimise before switching sections.
+      backup.addEventListener("close", navigate, {once: true});
+      byId("backup-close").click();
+      return;
+    }
+    navigate();
+  });
+  renderView();
+}
+
+function capacity(id, used, total) {
+  const known = total > 0;
+  const unit = total >= 1024 ** 4 ? "TB" : total >= 1024 ** 3 ? "GB" : "MB";
+  const divisor = { MB: 1024 ** 2, GB: 1024 ** 3, TB: 1024 ** 4 }[unit];
+  const format = value => (value / divisor).toFixed(1);
+  byId(id + "-value").textContent = known ? format(used) : "–";
+  byId(id + "-total").textContent = known ? `/ ${format(total)} ${unit}` : "";
+  byId(id + "-fill").style.width = known ? Math.max(0, Math.min(100, used * 100 / total)) + "%" : "0";
+}
+
+function sparkline(id, readings) {
+  const values = readings.filter(Number.isFinite);
+  const low = id === "cpu" ? 0 : Math.min(...values) - 0.5;
+  const span = Math.max(id === "cpu" ? 2 : 1, Math.max(...values) - low);
+  const lines = [], areas = [];
+  let points = [];
+  // Break the line at missing readings instead of inventing samples.
+  for (let i = 0; i < readings.length; i++) {
+    const value = readings[i];
+    if (!Number.isFinite(value)) continue;
+    const x = (280 * i / Math.max(1, readings.length - 1)).toFixed(1);
+    const y = (40 - (value - low) / span * 34).toFixed(1);
+    points.push([x, y]);
+    if (!Number.isFinite(readings[i + 1])) {
+      if (points.length > 1) {
+        const path = "M" + points.join(" L");
+        lines.push(path);
+        areas.push(path + ` V44 H${points[0][0]} Z`);
+      }
+      points = [];
+    }
+  }
+  byId(id + "-line").setAttribute("d", lines.join(" "));
+  byId(id + "-area").setAttribute("d", areas.join(" "));
+}
+
+function renderReadings(h, history) {
+  const cpu = history.at(-1)?.cpu_percent ?? h.cpu_percent;
+  byId("cpu-value").textContent = percent(cpu);
+  byId("temp-value").textContent = h.temperature_c == null ? "–" : `${h.temperature_c.toFixed(1)} °C`;
+  sparkline("cpu", history.map(p => p.cpu_percent));
+  sparkline("temp", history.map(p => p.temperature_c));
+  capacity("mem", h.memory_total - h.memory_available, h.memory_total);
+  capacity("disk", h.disk_total - h.disk_free, h.disk_total);
+}
+
+function setState(el, text, look) {
+  el.className = "state " + look;
+  el.textContent = text;
+}
+
+function renderConnection() {
+  const n = setup?.network;
+  const wifi = n?.kind === "wifi";
+  byId("connection-name").textContent = wifi ? "Wi-Fi" : n?.kind === "wired" ? "Ethernet" : "Connection";
+  byId("connection-detail").textContent = [n?.address, n?.ssid || n?.interface].filter(Boolean).join(" · ");
+  const connection = byId("connection-state");
+  if (!n) setState(connection, "Unavailable", "off");
+  else if (n.connected) setState(connection, "Connected", "ok");
+  else setState(connection, "Disconnected", "wait");
+  byId("network-summary").textContent = n?.connected
+    ? [byId("connection-name").textContent, n.address].filter(Boolean).join(" · ") : connection.textContent;
+  const radio = byId("wifi-enable");
+  const enabled = setup?.wifi_enabled;
+  const needsEthernet = enabled && !setup.wifi_can_disable;
+  byId("wifi-radio").hidden = !info?.network_setup || enabled == null;
+  if (!changingRadio) radio.checked = !!enabled;
+  radio.disabled = locked() || changingRadio || needsEthernet;
+  const hint = needsEthernet && info?.network_setup ? "Open Supervisor using its Ethernet IP address to turn Wi-Fi off." : "";
+  byId("wifi-enable-status").textContent = radioMessage || hint;
+  const saving = document.querySelector("#wifi-powersave button");
+  if (saving) saving.disabled = locked() || changingRadio || enabled === false;
+}
+
+function readNetwork() {
+  return getJSON("/v1/setup").catch(() => null);
+}
+
+async function refreshNetwork() {
+  if (changingRadio) return;
+  const request = ++networkRequest;
+  const latest = await readNetwork();
+  if (changingRadio || request !== networkRequest) return;
+  setup = latest;
+  renderConnection();
+}
+
+function renderHero(h) {
+  byId("hero-title").textContent = h.hostname || "Kalinka";
+  const model = h.model.replace(/ Rev [0-9.]+$/, "");
+  const os = h.dietpi ? "DietPi " + h.dietpi : h.os.replace(/^Debian GNU\/Linux (\d+) \(.*\)$/, "Debian $1");
+  const sub = byId("hero-sub");
+  sub.replaceChildren();
+  for (const text of [model, os, h.uptime_seconds ? "Up " + duration(h.uptime_seconds) : ""]) {
+    if (!text) continue;
+    const part = document.createElement("span");
+    part.textContent = text;
+    sub.append(part);
+  }
+}
+
+const COMPONENTS = new Map([
+  ["kalinka-server", "Kalinka Server"],
+  ["kalinka-renderer", "Renderer"],
+  ["kalinka-web", "Web player"],
+  ["kalinka-supervisor", "Supervisor"],
+  ["kalinka-kiosk", "Kiosk display"]
+]);
+
+function pluginLabel(pkg) {
+  const name = pluginName(pkg);
+  return ({
+    bluetooth: "Bluetooth", dummydevice: "Dummy device", jamendo: "Jamendo",
+    localfiles: "Local files", musiccast: "MusicCast", qobuz: "Qobuz",
+    tidal: "TIDAL", upnp: "UPnP", webradio: "Web radio"
+  })[name] || name;
+}
+
+let softwareShown = "";
+function renderSoftware(d) {
+  const software = JSON.stringify([d.packages, d.plugins, d.python]);
+  if (software === softwareShown) return;
+  softwareShown = software;
+  const core = Array.from(COMPONENTS.keys(), name => d.packages.find(p => p.name === name)).filter(Boolean);
+  versions("packages", core, name => COMPONENTS.get(name));
+  const main = core[0];
+  byId("player-summary").textContent = main ? COMPONENTS.get(main.name) + " " + main.version.split("+")[0] : "Installed versions";
+  const support = byId("support-versions");
+  support.replaceChildren();
+  fact(support, "Python", d.python);
+  for (const p of d.packages) {
+    if (COMPONENTS.has(p.name) || removable(p.name)) continue;
+    fact(support, p.name === "kalinka-plugin-sdk" ? "Plugin SDK" : p.name, p.version);
+  }
+  support.parentElement.hidden = !support.children.length;
+  renderPlugins(d);
 }
 
 function renderDashboard(d) {
   const h = d.host;
-  byId("hero-title").textContent = h.hostname || "Kalinka";
-  byId("hero-sub").textContent = heroLine(d);
-  byId("bar-host").textContent = h.hostname || "";
-  byId("fig-memory").textContent = bytes(d.kalinka.memory);
-  byId("fig-cpu").textContent = percent(d.kalinka.cpu_percent);
-  byId("fig-host-cpu").textContent = percent(h.cpu_percent);
+  byId("freshness").textContent = "Updated " + new Date().toLocaleTimeString();
+  renderHero(h);
+  renderReadings(h, d.history || []);
 
+  const count = d.services.length;
+  const running = d.services.filter(s => s.state === "active").length;
+  const summary = byId("services-summary");
+  summary.classList.toggle("summary-ok", count > 0 && count === running);
+  if (!count) summary.textContent = "No services found";
+  else if (count === 1 && running) summary.textContent = "1 service running";
+  else summary.textContent = running === count ? `All ${count} services running` : `${running} of ${count} services running`;
   const rows = byId("services");
   rows.replaceChildren();
   for (const svc of d.services) {
@@ -360,9 +583,7 @@ function renderDashboard(d) {
     name.textContent = unitName(svc.unit);
     name.title = svc.unit;
     const [label, look] = stateLook(svc.state);
-    const chip = row.querySelector(".chip");
-    chip.textContent = label;
-    chip.className = `chip ${look}`;
+    setState(row.querySelector(".state"), label, look);
     row.querySelector(".mem").textContent = bytes(svc.memory);
     row.querySelector(".cpu").textContent = percent(svc.cpu_percent);
     rows.append(row);
@@ -370,21 +591,22 @@ function renderDashboard(d) {
 
   const host = byId("host");
   host.replaceChildren();
-  fact(host, "Name", h.hostname);
+  fact(host, "Hostname", h.hostname);
   fact(host, "Model", h.model);
-  fact(host, "System", h.dietpi ? `DietPi ${h.dietpi} · ${h.os}` : h.os);
+  fact(host, "Operating system", h.dietpi ? `DietPi ${h.dietpi} · ${h.os}` : h.os);
   fact(host, "Kernel", h.kernel);
-  fact(host, "Up for", h.uptime_seconds ? duration(h.uptime_seconds) : "");
-  fact(host, "Load", h.load.map((l) => l.toFixed(2)).join("  "));
   fact(host, "Processors", h.cpus ? String(h.cpus) : "");
-  fact(host, "Temperature", h.temperature_c == null ? "" : `${h.temperature_c.toFixed(1)} °C`);
+  fact(host, "Uptime", h.uptime_seconds ? duration(h.uptime_seconds) : "");
   fact(host, "Nearby setup", status ? setupFact(status) : "");
-  meter("mem", h.memory_total - h.memory_available, h.memory_total);
-  meter("disk", h.disk_total - h.disk_free, h.disk_total);
-
-  versions("packages", d.packages, (name) => name);
-  renderPlugins(d);
-  byId("python").textContent = d.python ? `Python ${d.python} in the server's environment` : "";
+  fact(host, "Control protocol", info?.protocol);
+  const metrics = byId("performance-facts");
+  metrics.replaceChildren();
+  fact(metrics, "Temperature", h.temperature_c == null ? "" : h.temperature_c.toFixed(1) + " °C");
+  fact(metrics, "Load (1, 5, 15 min)", h.load.map(l => l.toFixed(2)).join(" · "));
+  fact(metrics, "CPU usage", percent(h.cpu_percent));
+  fact(metrics, "Kalinka CPU usage", percent(d.kalinka.cpu_percent));
+  fact(metrics, "Kalinka memory", bytes(d.kalinka.memory));
+  renderSoftware(d);
 }
 
 // Plugin packages, each with Remove, then what is in the server's environment without a package of its own.
@@ -395,15 +617,15 @@ function renderPlugins(d) {
   const packaged = new Set(packages.map((p) => pluginName(p.name).replace(/_/g, "-")));
   for (const p of packages) {
     const row = byId("plugin-row").content.firstElementChild.cloneNode(true);
-    row.querySelector("dt").textContent = pluginName(p.name);
+    row.querySelector("dt").textContent = pluginLabel(p.name);
     row.querySelector(".version").textContent = p.version;
-    row.querySelector("button").addEventListener("click", () => confirmAction("remove_plugin", { package: p.name }, pluginName(p.name)));
+    row.querySelector("button").addEventListener("click", () => confirmAction("remove_plugin", { package: p.name }, pluginLabel(p.name)));
     list.append(row);
   }
   const unpackaged = d.plugins.filter((p) => !packaged.has(pluginName(p.name).replace(/_/g, "-")));
-  for (const p of unpackaged) fact(list, pluginName(p.name), p.version);
+  for (const p of unpackaged) fact(list, pluginLabel(p.name), p.version);
   byId("plugins-empty").hidden = list.children.length > 0;
-  lockActions();
+  renderView();
 }
 
 async function refreshStatus() {
@@ -439,9 +661,6 @@ function soundcardHint(sc) {
   if (sc.suggested.length > 1 && !sc.active) {
     return "The chip on this HAT is used by several boards. The likely ones are listed first: choose yours.";
   }
-  if (sc.hat && sc.active && (!sc.configured || sc.configured_by === "hat") && sc.suggested.length === 0) {
-    return "This HAT set itself up from its ID chip. Nothing needs choosing.";
-  }
   return "";
 }
 
@@ -456,8 +675,14 @@ function renderSoundcard(sc) {
   const previous = soundcard ? soundcardChoice() : "";
   soundcard = sc;
   const offered = sc.supported && info != null && info.actions.includes("set_soundcard");
-  byId("soundcard").hidden = !offered;
+  const audio = byId("sections").querySelector('[href="#audio"]');
+  if (audio.hidden === offered) {
+    audio.hidden = !offered;
+    byId("audio-link").hidden = !offered;
+    renderView();
+  }
   if (!offered) return;
+  byId("hat-name").textContent = sc.name || (sc.configured ? cardLabel(sc.configured) : "No HAT detected");
   const facts = byId("soundcard-facts");
   facts.replaceChildren();
   // Without an ID chip the bus names a DAC chip at most, which several boards carry.
@@ -466,9 +691,12 @@ function renderSoundcard(sc) {
   fact(facts, "Set up for", sc.configured ? cardLabel(sc.configured) + setUp : "Nothing chosen");
   fact(facts, "Playing through", sc.active ? `${sc.active.name} · ${sc.active.pcm}` : "");
   fact(facts, "USB", sc.usb.map((card) => `${card.name} · ${card.pcm}`).join(", "));
-  const hint = soundcardHint(sc);
-  byId("soundcard-hint").hidden = hint === "";
-  byId("soundcard-hint").textContent = hint;
+  const hint = byId("soundcard-hint");
+  const warning = soundcardHint(sc);
+  const automatic = sc.hat && sc.active && (!sc.configured || sc.configured_by === "hat") && sc.suggested.length === 0;
+  hint.hidden = !warning && !automatic;
+  hint.className = warning ? "notice notice-wait" : "notice notice-ok";
+  hint.textContent = warning || "This HAT is ready to use. Kalinka read its settings from the ID chip.";
 
   // Rebuilt only when it changes: a rebuild closes the list on someone choosing from it.
   const list = JSON.stringify([sc.options.map((o) => o.name), sc.suggested]);
@@ -534,9 +762,13 @@ function timezoneChanged() {
 }
 
 function renderTimezone() {
-  const card = byId("timezone");
-  card.hidden = timezoneList == null || status == null;
-  if (card.hidden) return;
+  const link = byId("sections").querySelector('[href="#timezone"]');
+  const available = timezoneList != null && status != null;
+  if (link.hidden === available) {
+    link.hidden = !available;
+    renderView();
+  }
+  if (!available) return;
   const select = byId("timezone-select");
   if (select.options.length === 0) {
     fillTimezoneSelect(select);
@@ -548,7 +780,7 @@ function renderTimezone() {
   const facts = byId("timezone-facts");
   facts.replaceChildren();
   fact(facts, "This streamer", status.timezone ? zoneLabel(status.timezone) : "Not known");
-  fact(facts, "This device", zoneLabel(browserTimezone()));
+  if (browserTimezone() !== status.timezone) fact(facts, "This browser", zoneLabel(browserTimezone()));
   byId("timezone-apply").disabled = locked() || !timezoneChanged();
 }
 
@@ -587,7 +819,7 @@ async function refreshDashboard() {
   try {
     renderDashboard(await getJSON("/v1/dashboard"));
   } catch (_) {
-    // The status poll reports an unreachable supervisor.
+    byId("freshness").textContent = "Unable to refresh measurements";
   }
 }
 
@@ -623,12 +855,12 @@ function confirmAction(action, extra = {}, subject = "") {
     closeConfirm();
     start(action, extra);
   };
-  byId("confirm").hidden = false;
+  byId("confirm").showModal();
   byId("confirm-cancel").focus();
 }
 
 function closeConfirm() {
-  byId("confirm").hidden = true;
+  byId("confirm").close();
 }
 
 async function start(action, extra) {
@@ -657,6 +889,9 @@ function showProgress({ title, body, log = false }) {
   fill.style.width = "";
   byId("progress-log").hidden = !log;
   byId("progress").hidden = false;
+  document.querySelector(".page").inert = true;
+  document.querySelector(".bar").inert = true;
+  byId("progress-dismiss").focus();
   renderStatus();
 }
 
@@ -674,6 +909,8 @@ function hideProgress() {
   flow++;
   busy = false;
   byId("progress").hidden = true;
+  document.querySelector(".page").inert = false;
+  document.querySelector(".bar").inert = false;
   refreshStatus();
 }
 
@@ -927,6 +1164,7 @@ function initBackups() {
 
   function describeSize() {
     warning.hidden = !full.checked || !warning.textContent;
+    byId("backup-estimate").hidden = !full.checked;
     byId("backup-art").hidden = full.checked;
     lockActions();
   }
@@ -941,9 +1179,10 @@ function initBackups() {
       const estimate = await getJSON("/v1/backup/size");
       const amount = value => bytes(value).replace(" ", "\u00a0");
       const total = amount(estimate.files + estimate.artwork);
-      size.textContent = `${total} before compression · ${amount(estimate.artwork)} of artwork`;
+      size.textContent = `${total} before compression, including ${amount(estimate.artwork)} of artwork.`;
       if (estimate.artwork >= 512 * 1024 * 1024) {
-        warning.textContent = `Artwork takes up ${amount(estimate.artwork)} and barely compresses. Allow extra time and at least ${total} of free space on your computer or phone.`;
+        size.textContent = `Keep at least ${total} free on your computer or phone.`;
+        warning.textContent = `The ${amount(estimate.artwork)} of artwork barely compresses, so the download may take a while.`;
       }
     } catch {
       size.textContent = "Size unavailable. Full recovery may be a large download.";
@@ -1129,11 +1368,18 @@ function initBackups() {
 }
 
 function init() {
+  initNavigation();
   if (byId("backups")) initBackups();
-  for (const button of document.querySelectorAll(".actions [data-action]")) {
-    button.addEventListener("click", () => confirmAction(button.dataset.action));
+  for (const button of document.querySelectorAll("[data-action]")) {
+    button.addEventListener("click", () => {
+      if (button.closest("#power")) {
+        byId("power").open = false;
+        byId("power").querySelector("summary").focus();
+      }
+      confirmAction(button.dataset.action);
+    });
   }
-  byId("wifi-enable").addEventListener("click", enableWiFi);
+  byId("wifi-enable").addEventListener("change", changeWiFi);
   byId("soundcard-select").addEventListener("change", renderStatus);
   byId("soundcard-apply").addEventListener("click", () =>
     confirmAction("set_soundcard", { soundcard: soundcardChoice() }, cardLabel(soundcardChoice())));
@@ -1141,17 +1387,18 @@ function init() {
   byId("timezone-apply").addEventListener("click", () =>
     confirmAction("set_timezone", { timezone: timezoneChoice() }, zoneLabel(timezoneChoice())));
   byId("confirm-cancel").addEventListener("click", closeConfirm);
-  byId("confirm").addEventListener("click", (e) => {
-    if (e.target === byId("confirm")) closeConfirm();
-  });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeConfirm();
+  const dialog = byId("confirm");
+  dialog.addEventListener("click", (e) => {
+    if (e.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) dialog.close();
   });
   byId("progress-dismiss").addEventListener("click", hideProgress);
   getJSON("/info")
     .then((i) => {
       info = i;
-      byId("foot").textContent = `Kalinka Supervisor ${i.version} · control protocol ${i.protocol}`;
+      byId("foot").textContent = `Kalinka Supervisor ${i.version}`;
+      renderView();
       renderStatus();
       poll(refreshSoundcard, 15000);
       loadTimezones();
@@ -1160,6 +1407,7 @@ function init() {
       byId("unreachable").hidden = false;
     });
   poll(refreshStatus, 3000);
+  poll(refreshNetwork, 15000);
   poll(refreshDashboard, 5000);
 }
 

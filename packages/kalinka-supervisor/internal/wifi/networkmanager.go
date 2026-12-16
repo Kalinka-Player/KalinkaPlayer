@@ -96,6 +96,15 @@ func (n *NetworkManager) EnableRadio(ctx context.Context) error {
 	return nil
 }
 
+// DisableRadio uses the same persistent NetworkManager switch as EnableRadio.
+func (n *NetworkManager) DisableRadio(ctx context.Context) error {
+	if _, err := rfkill.WiFiName(n.Root, n.Interface); err != nil {
+		return err
+	}
+	_, err := n.Bus.Call(ctx, nmRoot, "org.freedesktop.DBus.Properties.Set", nm, "WirelessEnabled", v(false))
+	return err
+}
+
 // applyCountry is best effort: a radio that refuses it still joins, and RegulatoryConf applies it at the next start.
 func (n *NetworkManager) applyCountry(ctx context.Context, country string) {
 	if n.RegulatoryConf == "" {

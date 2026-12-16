@@ -185,12 +185,26 @@ rollback restarts wpa_supplicant, which goes back to the `country=` in the
 restored `wpa_supplicant.conf`, so that is reported. With `--keep-country` the
 NetworkManager backend sets none, so it stays the host's own. The app opens
 Wi-Fi setup under it unless the user has chosen a country for that streamer.
+
+On a configured radio, `wifi_enabled` reports the selected adapter’s kernel
+radio state. A missing or ambiguous switch gives no reading. On the control
+listener, `wifi_can_disable` indicates whether the dashboard connection uses
+the address of an active physical Ethernet interface with a default route
+and the setup hotspot is off.
+
 `POST /v1/setup` accepts the existing
 unframed v1 JSON commands and an extra `{"v":1,"op":"open"}` to explicitly open a setup window on an online
 streamer. `{"v":1,"op":"enable_wifi"}` explicitly enables Wi-Fi, including before
 opening setup. It completes within ten seconds and returns 202 on success,
 409 with `busy` for an overlapping setup operation, or 409 with
 `radio_hard_blocked` for a hardware switch; other enable failures return 503.
+The dashboard can send `{"v":1,"op":"disable_wifi"}` from its own origin.
+Supervisor checks the local socket address again and returns 409 with
+`ethernet_required` if the connection is unsuitable. An active setup
+hotspot or network change returns 409 with `busy`. NetworkManager switches
+off Wi-Fi globally. DietPi soft-blocks the selected radio. Both preserve
+saved networks.
+
 The existing BLE protocol is unchanged. Clients supply a random, stable
 `X-Kalinka-Setup-Client` of 16–64 ASCII letters/digits/hyphens. JSON bodies are limited to 512 bytes. The LAN endpoint
 is on port 8001, with the existing local-peer/host/origin checks; the app on

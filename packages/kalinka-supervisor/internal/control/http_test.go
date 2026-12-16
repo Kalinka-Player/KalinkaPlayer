@@ -571,11 +571,15 @@ func TestAuditLine(t *testing.T) {
 func TestPage(t *testing.T) {
 	h := newTestHandler(t, &fakeCoordinator{}, true)
 	for path, contentType := range map[string]string{
-		"/":          "text/html; charset=utf-8",
-		"/app.js":    "text/javascript; charset=utf-8",
-		"/style.css": "text/css; charset=utf-8",
-		"/logo.svg":  "image/svg+xml",
-		"/icon.svg":  "image/svg+xml",
+		"/":                                   "text/html; charset=utf-8",
+		"/app.js":                             "text/javascript; charset=utf-8",
+		"/style.css":                          "text/css; charset=utf-8",
+		"/logo.svg":                           "image/svg+xml",
+		"/icon.svg":                           "image/svg+xml",
+		"/fonts/IBMPlexSans-Regular.woff2":    "font/woff2",
+		"/fonts/IBMPlexSans-Medium.woff2":     "font/woff2",
+		"/fonts/IBMPlexMono-Regular.woff2":    "font/woff2",
+		"/fonts/PlayfairDisplay-Medium.woff2": "font/woff2",
 	} {
 		w := serve(h, http.MethodGet, path, "")
 		if w.Code != 200 || w.Header().Get("Content-Type") != contentType || w.Body.Len() == 0 {
@@ -585,8 +589,12 @@ func TestPage(t *testing.T) {
 			t.Fatalf("%s can be framed: %v", path, w.Header())
 		}
 	}
-	if !strings.Contains(serve(h, http.MethodGet, "/", "").Body.String(), "<title>Kalinka Supervisor</title>") {
+	page := serve(h, http.MethodGet, "/", "").Body.String()
+	if !strings.Contains(page, "<title>Kalinka Supervisor</title>") {
 		t.Fatal("the page is not the control page")
+	}
+	if !strings.Contains(page, `src="/logo.svg"`) {
+		t.Fatal("the page does not display the Kalinka wordmark")
 	}
 	if status, code := detail(t, serve(h, http.MethodPost, "/", `{}`)); status != 405 || code != "method_not_allowed" {
 		t.Fatalf("POST / = %d %s", status, code)
@@ -595,7 +603,11 @@ func TestPage(t *testing.T) {
 
 func TestPageAssetsStayWithinItsPolicy(t *testing.T) {
 	h := newTestHandler(t, &fakeCoordinator{}, true)
-	page := serve(h, http.MethodGet, "/", "").Body.String()
+	response := serve(h, http.MethodGet, "/", "")
+	if !strings.Contains(response.Header().Get("Content-Security-Policy"), "font-src 'self'") {
+		t.Fatal("page must be able to load the embedded fonts")
+	}
+	page := response.Body.String()
 	for _, inline := range []string{"<script>", "style=", "onclick=", "http://", "https://"} {
 		if strings.Contains(page, inline) {
 			t.Errorf("the page carries %q, which its policy refuses or which needs the internet", inline)

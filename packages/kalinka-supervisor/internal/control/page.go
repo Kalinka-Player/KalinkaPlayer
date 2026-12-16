@@ -166,10 +166,16 @@ type asset struct {
 }
 
 var assets = map[string]asset{
-	"/app.js":    {"web/app.js", "text/javascript; charset=utf-8"},
-	"/style.css": {"web/style.css", "text/css; charset=utf-8"},
-	"/logo.svg":  {"web/logo.svg", "image/svg+xml"},
-	"/icon.svg":  {"web/icon.svg", "image/svg+xml"},
+	"/app.js":                             {"web/app.js", "text/javascript; charset=utf-8"},
+	"/style.css":                          {"web/style.css", "text/css; charset=utf-8"},
+	"/logo.svg":                           {"web/logo.svg", "image/svg+xml"},
+	"/icon.svg":                           {"web/icon.svg", "image/svg+xml"},
+	"/fonts/IBMPlexSans-Regular.woff2":    {"web/fonts/IBMPlexSans-Regular.woff2", "font/woff2"},
+	"/fonts/IBMPlexSans-Medium.woff2":     {"web/fonts/IBMPlexSans-Medium.woff2", "font/woff2"},
+	"/fonts/IBMPlexMono-Regular.woff2":    {"web/fonts/IBMPlexMono-Regular.woff2", "font/woff2"},
+	"/fonts/PlayfairDisplay-Medium.woff2": {"web/fonts/PlayfairDisplay-Medium.woff2", "font/woff2"},
+	"/fonts/OFL-IBMPlex.txt":              {"web/fonts/OFL-IBMPlex.txt", "text/plain; charset=utf-8"},
+	"/fonts/OFL-PlayfairDisplay.txt":      {"web/fonts/OFL-PlayfairDisplay.txt", "text/plain; charset=utf-8"},
 }
 
 func (a asset) serve(w http.ResponseWriter) string {
