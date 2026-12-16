@@ -32,10 +32,11 @@ type WiFiPowerSaving interface {
 }
 
 type pageData struct {
-	Simulated bool
-	ServerID  string
-	Error     string
-	WiFi      *wifiPowerSavingData
+	Backups, Previous bool
+	Simulated         bool
+	ServerID          string
+	Error             string
+	WiFi              *wifiPowerSavingData
 }
 
 // wifiPowerSavingData is the row's words: State is the choice in force, Next the
@@ -55,6 +56,8 @@ func (h *handler) wifiPowerSaving() WiFiPowerSaving {
 
 func (h *handler) page(w http.ResponseWriter, r *http.Request, status int, message string) string {
 	data := pageData{Simulated: h.cfg.Simulated, ServerID: coreconf.ReadID(h.cfg.ServerIDFile), Error: message}
+	data.Backups = h.offersBackup()
+	data.Previous = data.Backups && h.cfg.Backups.previous()
 	if saving := h.wifiPowerSaving(); saving != nil {
 		data.WiFi = &wifiPowerSavingData{State: "off", Next: "on"}
 		if saving.Enabled() {
@@ -79,6 +82,14 @@ func (h *handler) page(w http.ResponseWriter, r *http.Request, status int, messa
 	return ""
 }
 
+func sameOrigin(r *http.Request) bool {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return r.Header.Get("Origin") == scheme+"://"+r.Host
+}
+
 // Browsers can post the Wi-Fi form without a preflight. Require the dashboard's exact origin.
 func (h *handler) form(w http.ResponseWriter, r *http.Request) string {
 	saving := h.wifiPowerSaving()
@@ -89,11 +100,7 @@ func (h *handler) form(w http.ResponseWriter, r *http.Request) string {
 		h.page(w, r, status, message)
 		return code
 	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	if r.Header.Get("Origin") != scheme+"://"+r.Host {
+	if !sameOrigin(r) {
 		return reject(http.StatusForbidden, "origin_not_allowed", "Submit the form from this dashboard.")
 	}
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))

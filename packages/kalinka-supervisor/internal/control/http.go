@@ -39,6 +39,17 @@ var outcomes = map[string]struct {
 	message string
 }{
 	"invalid_request":        {http.StatusBadRequest, "The request body must be a JSON object with only the streamer's identity and, for set_soundcard, a sound card name, for remove_plugin, a package name, for set_timezone, a time zone name, or, for schedule_poweroff, minutes of 30, 60 or 90"},
+	"backup_mode":            {400, "Choose Settings only or Full recovery."},
+	"backup_key":             {409, "Cannot read or create kalinka-recovery.key. Check the boot drive. To restore, copy the original key to its boot partition while the streamer is off."},
+	"backup_invalid":         {422, "The backup is damaged or uses a different recovery key. Use the original kalinka-recovery.key on the boot partition."},
+	"backup_size":            {413, "Choose a non-empty .kalinka backup up to 16 GiB."},
+	"backup_storage":         {507, "Check available space and write access on the streamer."},
+	"backup_no_copy":         {409, "Kalinka cannot read some current data to make a safety copy. Restoring will replace that data and you won't be able to undo it. Cancel to keep the current files."},
+	"backup_failed":          {500, "Could not save a complete backup. Check disk space, saved settings and the local library."},
+	"backup_expired":         {409, "This request expired or was already used. Please try again."},
+	"backup_upload":          {400, "The upload was interrupted. Check disk space and try again."},
+	"restore_failed":         {500, "Could not restore this backup. Check free space and use a compatible Kalinka version."},
+	"backup_restart":         {503, "The operation finished but the server could not restart. Restart it from Controls."},
 	"not_local":              {http.StatusForbidden, "Only the local network may use this API"},
 	"host_not_allowed":       {http.StatusForbidden, "Address this streamer by its IP address or local name"},
 	"origin_not_allowed":     {http.StatusForbidden, "Only pages served by this streamer may use this API"},
@@ -107,6 +118,7 @@ type HandlerConfig struct {
 	Simulated       bool
 	NetworkSetup    NetworkSetup
 	PowerOffTimer   *PowerOffTimer
+	Backups         *Backups
 }
 
 type handler struct {
@@ -206,6 +218,10 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) string {
 
 func (h *handler) route(path string) (route, bool) {
 	switch {
+	case path == "/v1/backup/download" || path == "/v1/backup/progress" || path == "/v1/backup/size":
+		return route{http.MethodGet, h.backup}, true
+	case strings.HasPrefix(path, "/v1/backup/"):
+		return route{http.MethodPost, h.backup}, true
 	case path == "/info":
 		return route{http.MethodGet, h.info}, true
 	case path == "/v1/status":

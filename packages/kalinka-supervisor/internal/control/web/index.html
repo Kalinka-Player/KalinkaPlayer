@@ -22,6 +22,9 @@
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></symbol>
   <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3 9.5a13 13 0 0 1 18 0"/><path d="M6.5 13a8 8 0 0 1 11 0"/><path d="M10 16.5a3 3 0 0 1 4 0"/><path d="M12 19.5v.2"/></symbol>
   <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 8.5v5"/><path d="M12 16.8v.2"/><path d="M10.3 4.2L2.8 17.5a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 2 8 3v6c0 5-3.5 8.5-8 11-4.5-2.5-8-6-8-11V5z"/><path d="m8.5 11.5 2.3 2.3 4.7-4.7"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><path d="M14.5 14.5a6.5 6.5 0 1 0-5-5L2 17v5h5v-3h3v-3h3z"/><circle cx="16.5" cy="7.5" r="1"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
 </svg>
 
 <header class="bar">
@@ -107,6 +110,134 @@
       </article>
     </div>
   </section>
+
+  {{if .Backups}}
+  <section class="card" id="backups" aria-labelledby="backups-title">
+    <div class="backup-summary">
+      <span class="tile big" aria-hidden="true"><svg class="glyph"><use href="#i-shield"/></svg></span>
+      <div>
+        <h2 id="backups-title">Backup and recovery</h2>
+        <button id="backup-help" type="button" aria-haspopup="dialog">
+          <svg class="glyph" aria-hidden="true"><use href="#i-key"/></svg>How to save your recovery key
+        </button>
+      </div>
+    </div>
+    <div class="backup-actions">
+      <button class="button neutral" id="backup-open-restore" type="button" aria-haspopup="dialog" data-backup-action disabled>
+        <svg class="glyph" aria-hidden="true"><use href="#i-restart"/></svg>Restore
+      </button>
+      <button class="button accent" id="backup-open-create" type="button" aria-haspopup="dialog" data-backup-action disabled>
+        <svg class="glyph" aria-hidden="true"><use href="#i-reinstall"/></svg>Create backup
+      </button>
+    </div>
+    <button type="button" id="backup-resume" aria-haspopup="dialog" hidden></button>
+
+    <dialog id="backup-dialog" aria-labelledby="backup-title">
+      <header>
+        <div>
+          <div id="backup-step" hidden></div>
+          <h2 id="backup-title" tabindex="-1"></h2>
+        </div>
+        <button id="backup-close" type="button" aria-label="Close">
+          <svg class="glyph" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </header>
+      <div id="backup-body">
+        <div id="backup-options" data-panel hidden>
+          <div class="backup-attention" id="backup-key-warning">
+            <svg class="glyph" aria-hidden="true"><use href="#i-key"/></svg>
+            <div>
+              <strong>Save the key before erasing your drive</strong>
+              <p>You’ll need the key on your SD card or USB drive to restore. We’ll show you how to copy it next.</p>
+            </div>
+          </div>
+          <p id="backup-size-warning" class="backup-attention" role="status" hidden></p>
+          <fieldset class="backup-scopes" aria-label="What to back up">
+            <label>
+              <input type="radio" name="backup-mode" value="full" id="backup-full" checked>
+              <span>
+                <strong>Full recovery</strong>
+                Settings, passwords, playlists, favourites, queue, library database, artwork, renderer preferences and DSP profiles.
+                <span id="backup-size" role="status"></span>
+              </span>
+            </label>
+            <label>
+              <input type="radio" name="backup-mode" value="settings" id="backup-settings">
+              <span><strong>Settings only</strong>Server settings and passwords. Restoring leaves your library and artwork untouched.</span>
+            </label>
+          </fieldset>
+          <p id="backup-art" hidden>Most covers come from your music. On a new drive, fetching missing covers and artist photos needs internet access and can take a long time.</p>
+          <details>
+            <summary>What’s left out?</summary>
+            <p>Neither option includes music files, installed plugins, downloaded models, Wi-Fi or SSH settings. Settings only also leaves out playlists, favourites, the queue, library database, artwork, renderer preferences and DSP profiles.</p>
+          </details>
+        </div>
+
+        <div id="backup-key-guide" data-panel hidden>
+          <div class="backup-attention">
+            <svg class="glyph" aria-hidden="true"><use href="#i-key"/></svg>
+            <div>
+              <strong>Keep both files safe</strong>
+              <p>Before erasing your drive, check that you have the <code>.kalinka</code> backup and <code>kalinka-recovery.key</code>. Without the key, you cannot restore the backup.</p>
+            </div>
+          </div>
+          <ol>
+            <li>Check that your browser finished saving the backup. Your first backup creates the key on the streamer.</li>
+            <li>Power off the streamer. Connect its SD card or USB drive to your computer. If asked to format the drive, choose <strong>Cancel</strong>.</li>
+            <li>Open the small boot partition, usually called <strong>BOOT</strong> or <strong>KALINKA-BT</strong>. Copy <code>kalinka-recovery.key</code> somewhere private, separate from the backup. Leave the original on the drive.</li>
+          </ol>
+          <details>
+            <summary>Moving to a new drive?</summary>
+            <p>After writing the new image, copy the key to the top level of its boot partition before the first start. Then open Supervisor and choose <strong>Restore</strong>.</p>
+          </details>
+        </div>
+
+        <div id="backup-source" data-panel hidden>
+          <p>Choose a <code>.kalinka</code> file from your computer or phone. You’ll review what it replaces before anything changes.</p>
+          <div class="backup-hint">
+            <svg class="glyph" aria-hidden="true"><use href="#i-key"/></svg>
+            <div>
+              <strong>Kalinka checks the key on the drive</strong>
+              <p>On a new drive, copy the original <code>kalinka-recovery.key</code> to the boot partition while the streamer is off. Never upload the key.</p>
+            </div>
+          </div>
+          <input type="file" id="backup-file" accept=".kalinka" hidden>
+          <button class="button neutral" type="button" id="backup-previous" data-backup-action {{if not .Previous}}hidden{{end}} disabled>
+            <svg class="glyph" aria-hidden="true"><use href="#i-reinstall"/></svg>Download copy from before restore
+          </button>
+        </div>
+
+        <div id="backup-confirm" data-panel hidden>
+          <dl id="backup-details">
+            <div><dt>Backup</dt><dd id="backup-type"></dd></div>
+            <div><dt>Streamer</dt><dd id="backup-name"></dd></div>
+            <div><dt>Created</dt><dd id="backup-date"></dd></div>
+            <div><dt>Server version</dt><dd id="backup-version"></dd></div>
+          </dl>
+          <p id="backup-replaces"></p>
+          <p class="backup-attention" role="alert" id="backup-no-copy" hidden></p>
+          <p id="backup-window">Playback will stop. Confirm within 10 minutes.</p>
+        </div>
+
+        <div id="backup-progress" data-panel hidden>
+          <label for="backup-meter" id="backup-progress-label" role="status"></label>
+          <progress id="backup-meter" max="100"></progress>
+          <p>Keep this page open until Kalinka finishes. You can hide this dialog and check progress on the dashboard.</p>
+        </div>
+        <p id="backup-result" data-panel hidden></p>
+        <p class="notice notice-error" role="alert" id="backup-status" hidden></p>
+      </div>
+      <footer>
+        <p id="backup-playback">Playback stops while you download.</p>
+        <button class="button neutral" type="button" id="backup-cancel">Cancel</button>
+        <button class="button accent" type="button" id="backup-create" data-backup-action aria-describedby="backup-key-warning backup-playback" disabled>Download encrypted backup</button>
+        <button class="button accent" type="button" id="backup-choose" data-backup-action disabled>Choose backup</button>
+        <button class="button danger" type="button" id="backup-restore" data-backup-action disabled>Restore backup</button>
+        <button class="button accent" type="button" id="backup-done">Done</button>
+      </footer>
+    </dialog>
+  </section>
+  {{end}}
 
   <section class="card" id="soundcard" hidden>
     <h2 class="label">Sound card</h2>

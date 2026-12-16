@@ -232,6 +232,7 @@ func run(ctx context.Context, o options, setupOn, apiOn bool) error {
 			Version:        version,
 			NetworkSetup:   networkSetup,
 			PowerOffTimer:  powerOffTimer,
+			Backups:        control.NewBackups(controller, o.State, simulated),
 			ServerIDFile:   o.IdentityFile,
 			RendererIDFile: o.rendererID,
 			// A simulated run shows every control, whatever the machine it runs on has installed.
