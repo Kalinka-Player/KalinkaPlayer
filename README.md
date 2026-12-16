@@ -59,6 +59,8 @@ Kalinka indexes the music folders it is pointed at and watches them for changes.
 
 Search accepts a description of the music as well as a name: *"dreamy ambient guitar"* returns tracks that fit. In My Library, a CLAP model analyses the audio itself. For Jamendo, the query is matched against a prebuilt index of track descriptions. Smart Search is opt-in and is turned on per plugin.
 
+To check how well it finds music in your own library, and whether a new release does better, you can rate its results in a spreadsheet: [Rating Smart Search results](benchmarks/smart-search/relevance-review/README.md) explains how.
+
 ### Playback
 
 The renderer is a C++ program with direct ALSA access. It plays FLAC, WAV and ALAC, which are lossless, at their own sample rate and bit depth. FLAC and WAV playback includes 24-bit/96 kHz and 24-bit/192 kHz, and WAV also plays as 32-bit PCM and float on outputs that accept them; ALAC plays at 16, 24 or 32 bits. It also plays the lossy MP3, Ogg Vorbis, AAC (LC, HE and HE v2) and Musepack (stream versions 7 and 8), decoded to 16-bit PCM, or to 32-bit float for Musepack. Consecutive tracks of the same format play without a gap, except raw AAC, which keeps the padding its encoder added, and MP3 without the LAME header that records it. Mono and stereo DSD files, in DSF or uncompressed DFF, play as native DSD through a direct ALSA output that takes it at fixed volume, and are converted to PCM in the renderer everywhere else; DoP is a choice in the renderer's settings.
