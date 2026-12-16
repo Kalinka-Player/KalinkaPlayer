@@ -1170,6 +1170,28 @@ TEST_F(NativePlayerDsdTest, ClippingReadAheadIsReportedOnceItIsHeard) {
   }
 }
 
+TEST_F(NativePlayerStreamTest, DisconnectReachesTheServerForThePlayingSource) {
+  const ScopedAlsaConfig alsa{
+      "pcm_type.kalinka_paced { lib \"" KALINKA_PACED_PCM
+      "\" }\npcm.paced { type kalinka_paced fault \"disconnect\" }\n"};
+  player_.reset();
+  saveSettingsOverrides({{"output.device", "paced"}});
+  player_ = std::make_shared<NativePlayer>(ioc_);
+  const auto states = playToTheEnd(sourceAt("/whole"));
+  player_.reset();
+
+  const auto failed = std::ranges::find_if(states, [](const auto &state) {
+    return state.state() == renderer_pb::PLAYBACK_STATE_ERROR;
+  });
+  ASSERT_NE(failed, states.end());
+  EXPECT_EQ(failed->error().source(), renderer_pb::ERROR_SOURCE_AUDIO_OUTPUT);
+  EXPECT_EQ(failed->error().source_token(), "/whole");
+  EXPECT_EQ(failed->error().message(),
+            "The audio device is disconnected. Check "
+            "its power and cable, then try again.");
+  EXPECT_FALSE(failed->has_device_info());
+}
+
 TEST_F(NativePlayerStreamTest, PcmPlayedAsDecodedReportsNoEvent) {
   const ScopedAlsaConfig alsa{
       "pcm_type.kalinka_paced { lib \"" KALINKA_PACED_PCM

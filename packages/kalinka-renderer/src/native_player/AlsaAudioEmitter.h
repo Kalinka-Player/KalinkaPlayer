@@ -202,6 +202,8 @@ private:
 
   void openDevice();
   void closeDevice();
+  /// Returns a successful ALSA result or diagnoses the failure on the open PCM.
+  int checkAlsa(int result, const char *operation) const;
   /// Whether the open device is ours alone, as openPlayback() found it.
   DeviceAccess deviceAccess() const;
 
@@ -234,6 +236,8 @@ private:
    * stall.
    */
   void recoverFromUnderrun();
+  /// Resumes suspended PCM writes. DSD must restart after an interruption.
+  void handleWriteError(int error, const char *operation, const char *dsdError);
   bool handleInputNodeStateChange();
   /// @return the frames written, or -1 once an underrun has ended the run.
   snd_pcm_sframes_t writeToAlsa(

@@ -27,6 +27,7 @@ using Clock = std::chrono::steady_clock;
 struct Paced {
   snd_pcm_ioplug_t io{};
   int timer = -1;
+  std::string fault;
   std::filesystem::path path;
   std::ofstream capture;
   Clock::time_point startedAt;
@@ -107,6 +108,8 @@ snd_pcm_sframes_t transfer(snd_pcm_ioplug_t *io,
                            const snd_pcm_channel_area_t *areas,
                            snd_pcm_uframes_t offset, snd_pcm_uframes_t size) {
   Paced &device = paced(io);
+  if (device.fault == "write")
+    return -ENODEV;
   if (!device.starved() && device.capture.is_open()) {
     const auto *frames = static_cast<const char *>(areas[0].addr) +
                          (areas[0].first + offset * areas[0].step) / 8;
@@ -122,6 +125,26 @@ int pollRevents(snd_pcm_ioplug_t *io, struct pollfd *, unsigned int,
   Paced &device = paced(io);
   uint64_t ticks = 0;
   while (read(device.timer, &ticks, sizeof ticks) > 0) {
+  }
+  if (device.running && !device.fault.empty()) {
+    if (device.fault == "enodev" || device.fault == "enodev_xrun") {
+      if (device.fault == "enodev_xrun")
+        snd_pcm_ioplug_set_state(io, SND_PCM_STATE_XRUN);
+      return -ENODEV;
+    }
+    if (device.fault == "disconnect" || device.fault == "badfd") {
+      snd_pcm_ioplug_set_state(io, SND_PCM_STATE_DISCONNECTED);
+      if (device.fault == "badfd")
+        return -EBADFD;
+    }
+    if (device.fault == "suspend")
+      snd_pcm_ioplug_set_state(io, SND_PCM_STATE_SUSPENDED);
+    if (device.fault == "xrun") {
+      snd_pcm_ioplug_set_state(io, SND_PCM_STATE_XRUN);
+      device.fault.clear();
+    }
+    *revents = POLLERR;
+    return 0;
   }
   if (device.starved()) {
     *revents = POLLOUT | POLLERR;
@@ -178,6 +201,7 @@ int constrain(snd_pcm_ioplug_t *io) {
 extern "C" {
 SND_PCM_PLUGIN_DEFINE_FUNC(kalinka_paced) {
   (void)root;
+  auto device = std::make_unique<Paced>();
   std::string file;
   snd_config_iterator_t i, next;
   snd_config_for_each(i, next, conf) {
@@ -192,13 +216,18 @@ SND_PCM_PLUGIN_DEFINE_FUNC(kalinka_paced) {
       file = value;
       continue;
     }
+    if (!strcmp(id, "fault") && snd_config_get_string(entry, &value) >= 0) {
+      device->fault = value;
+      continue;
+    }
     SNDERR("Unknown field %s", id);
     return -EINVAL;
   }
   if (stream != SND_PCM_STREAM_PLAYBACK)
     return -EINVAL;
 
-  auto device = std::make_unique<Paced>();
+  if (device->fault == "unavailable")
+    return -ENODEV;
   if (!file.empty()) {
     device->path = file;
     device->capture.open(file, std::ios::binary | std::ios::trunc);
