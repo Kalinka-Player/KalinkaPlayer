@@ -111,4 +111,13 @@ def probe_root(root: str, mounts: Optional[list[Mount]] = None) -> RootStatus:
         is_autofs=is_autofs,
         identity=identity,
         legacy_identity=legacy,
+        folder_id=_folder_id(root),
     )
+
+
+def _folder_id(root: str) -> Optional[str]:
+    """The root's inode, which a network share's server supplies too."""
+    try:
+        return str(os.stat(root).st_ino)
+    except OSError:
+        return None

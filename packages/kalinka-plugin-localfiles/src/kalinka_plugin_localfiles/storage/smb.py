@@ -270,6 +270,8 @@ class SmbStorage(FileStorage):
             is_network=True,
             is_autofs=False,
             identity=f"smb //{locator.authority}/{locator.share} {info.st_dev}",
+            # Zero is a server that numbers no files (see _identity).
+            folder_id=str(info.st_ino) if info.st_ino else None,
         )
 
     def _identity(self, info) -> Optional[FileIdentity]:

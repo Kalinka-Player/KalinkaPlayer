@@ -44,14 +44,24 @@ folders, and cover images update the library after files settle. Each source
 uses one recursive directory subscription with the source's existing login;
 read-only accounts and guest shares can be watched when the server allows it.
 Notifications are batched, and reconnecting or losing notification details
-triggers reconciliation of that source. Incremental cleanup only checks the
-affected paths, leaving unrelated tracks and shares alone.
+triggers reconciliation of that source. Incremental cleanup only removes
+tracks under the affected paths, leaving unrelated tracks and shares alone.
 
 Chunk writes share one pending upload check, without resetting its timer or
 logging every notification. If a source becomes unavailable during indexing,
 file retries pause while availability checks back off from 30 seconds to a
 maximum of 5 minutes. Recovery triggers a full scan of that source even when
 the daily rescan is off, covering changes missed during the outage.
+
+Tracks are never removed from the library while their source is offline, or
+while it answers from another folder or filesystem than the one it was indexed
+from, as a share does when the drive behind it did not mount on the server.
+Nor when a source reports most of its music missing at once (at least 20
+tracks and more than half of it), which is how a server can behave when that
+drive drops out under it. If you did delete that much, switch on
+**Rebuild library**. When a change notification finds files gone, a few of
+the source's other folders are checked too, so an outage reported one folder
+at a time is caught as well.
 
 Keep the daily rescan on as a fallback. It runs once a night, between 3 and 6
 in the morning. Some servers do not support notifications, and a recursive

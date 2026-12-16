@@ -159,6 +159,15 @@ class RootStatus:
     it — which availability alone cannot see. ``legacy_identity`` is what
     the same storage was recorded as before disks were named by UUID
     ("vfat /dev/sda1"), accepted so a library indexed then still matches.
+
+    ``folder_id`` names the folder itself on that storage: its inode, or the
+    file ID a share's server gives it. A share whose server lost the drive
+    behind it keeps its identity — Samba derives a volume serial from the
+    share and server names alone — and goes on answering from the bare
+    directory left in the drive's place, which has another ID. Only the
+    purge guard compares it (:meth:`same_folder`): some filesystems number
+    a folder afresh on every mount, which should hold back a purge until
+    the next scan, not refuse playback.
     """
 
     root: str
@@ -169,6 +178,7 @@ class RootStatus:
     is_autofs: bool
     identity: Optional[str] = None
     legacy_identity: Optional[str] = None
+    folder_id: Optional[str] = None
 
     def matches(self, stored: Optional[str]) -> bool:
         """Whether the storage here is the one ``stored`` recorded; true
@@ -176,6 +186,11 @@ class RootStatus:
         if not stored or not self.identity:
             return True
         return stored in (self.identity, self.legacy_identity)
+
+    def same_folder(self, stored: Optional[str]) -> bool:
+        """Whether this is the folder whose ``folder_id`` was ``stored``;
+        true when either side has nothing to compare."""
+        return not stored or not self.folder_id or stored == self.folder_id
 
 
 class ChangeKind(str, Enum):
