@@ -34,7 +34,6 @@ SOURCE_UNITS = {
         "kalinka-supervisor.service",
         "kalinka-soundcard.service",
         "kalinka-soundcard-apply.service",
-        "kalinka-ssh-setup.service",
         "kalinka-wifi@*.service",
         "kalinka-reinstall.service",
         "kalinka-plugin-removal.service",

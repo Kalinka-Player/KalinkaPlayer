@@ -23,7 +23,6 @@ import (
 	"kalinka/supervisor/internal/protocol"
 	"kalinka/supervisor/internal/provision"
 	"kalinka/supervisor/internal/soundcard"
-	"kalinka/supervisor/internal/sshaccess"
 	"kalinka/supervisor/internal/system"
 	"kalinka/supervisor/internal/timezone"
 	"kalinka/supervisor/internal/wifi"
@@ -215,7 +214,6 @@ func run(ctx context.Context, o options, setupOn, apiOn bool) error {
 			Reinstalls: reinstalls,
 			Removals:   removals,
 			Installed:  board.PackageInstalled,
-			SSH:        sshaccess.New(simulated),
 			Soundcards: soundcard.NewApplier(simulated, cards.HATCard),
 			Timezone:   timezone.NewSetter(simulated),
 			Now:        time.Now,
@@ -245,7 +243,6 @@ func run(ctx context.Context, o options, setupOn, apiOn bool) error {
 			Dashboard:       func(ctx context.Context) any { return board.Snapshot(ctx) },
 			Reinstalls:      reinstalls,
 			Removals:        removals,
-			EnableSSH:       controller.EnableSSH,
 			WiFiPowerSaving: powerSaving,
 			Simulated:       simulated,
 		}))

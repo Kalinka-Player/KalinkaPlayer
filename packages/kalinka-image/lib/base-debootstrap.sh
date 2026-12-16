@@ -103,7 +103,7 @@ base_finish() {
   install_overlay debootstrap
   install_card_settings
   in_chroot systemctl enable kalinka-growroot.service kalinka-hostkeys.service
-  # The supervisor turns SSH on when someone sets a password for it.
+  # Only enable SSH when the boot partition requests it.
   in_chroot systemctl disable ssh.service ssh.socket
   target_install_bootloader
   verify_debootstrap_setup

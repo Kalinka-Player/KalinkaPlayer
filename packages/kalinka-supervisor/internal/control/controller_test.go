@@ -3,14 +3,12 @@ package control
 import (
 	"context"
 	"errors"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
-	"kalinka/supervisor/internal/protocol"
 	"kalinka/supervisor/internal/soundcard"
 )
 
@@ -126,74 +124,6 @@ func newController(s *fakeSystemd, network NetworkActivity) (*Controller, *clock
 // withPlugin makes pkg the only package installed on c's box.
 func withPlugin(c *Controller, pkg string) {
 	c.installed = func(name string) bool { return name == pkg }
-}
-
-type sshSetupFunc func(context.Context, protocol.Secret, netip.Addr) error
-
-func (f sshSetupFunc) Enable(ctx context.Context, password protocol.Secret, from netip.Addr) error {
-	return f(ctx, password, from)
-}
-
-var lanPeer = netip.MustParseAddr("192.168.1.20")
-
-func TestSSHSetupSharesActionPolicy(t *testing.T) {
-	for _, tc := range []struct {
-		name, unit, want string
-		network          NetworkActivity
-		pending          Action
-	}{
-		{name: "available"},
-		{name: "installing", unit: ReinstallUnit, want: CodeUpgrade},
-		{name: "previous helper still running", unit: "kalinka-ssh-setup.service", want: CodeBusy},
-		{name: "sound card applied at boot", unit: "kalinka-soundcard.service", want: CodeBusy},
-		{name: "sound card being applied", unit: "kalinka-soundcard-apply.service", want: CodeBusy},
-		{name: "changing network", network: fakeNetwork(true), want: CodeNetworkChange},
-		{name: "shutting down", pending: Reboot, want: CodeShuttingDown},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := &fakeSystemd{units: map[string]UnitState{tc.unit: {Active: "active"}}}
-			c, _ := newController(s, tc.network)
-			c.pending = tc.pending
-			called := false
-			c.ssh = sshSetupFunc(func(_ context.Context, _ protocol.Secret, from netip.Addr) error {
-				called = true
-				if from != lanPeer {
-					t.Errorf("setup was asked for %v", from)
-				}
-				return nil
-			})
-			if err := c.EnableSSH(context.Background(), protocol.NewSecret("test-only-password"), lanPeer); code(err) != tc.want {
-				t.Fatalf("refusal = %s, want %s", code(err), tc.want)
-			}
-			if called != (tc.want == "") {
-				t.Fatalf("setup called = %v", called)
-			}
-			if c.running {
-				t.Fatal("setup did not release the action lock")
-			}
-		})
-	}
-}
-
-func TestSSHSetupExcludesOtherActionsAndReleasesLockOnFailure(t *testing.T) {
-	c, _ := newController(&fakeSystemd{}, nil)
-	c.ssh = sshSetupFunc(func(context.Context, protocol.Secret, netip.Addr) error {
-		for _, action := range Supported {
-			if _, err := c.Begin(context.Background(), request(action)); code(err) != CodeBusy {
-				t.Fatalf("%s was not excluded", action)
-			}
-		}
-		if err := c.EnableSSH(context.Background(), protocol.NewSecret("another-password"), lanPeer); code(err) != CodeBusy {
-			t.Fatal("parallel SSH setup was admitted")
-		}
-		return errors.New("setup failed")
-	})
-	if c.EnableSSH(context.Background(), protocol.NewSecret("test-only-password"), lanPeer) == nil {
-		t.Fatal("failure was lost")
-	}
-	if err := perform(c, RestartCore); err != nil {
-		t.Fatalf("setup did not release the action lock: %v", err)
-	}
 }
 
 func code(err error) string {

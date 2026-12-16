@@ -1,6 +1,6 @@
 device:
   hostname: kalinka
-  # Locked. Anything but none keeps sudo, which SSH setup needs.
+  # Keep sudo for administrator logins configured on the boot partition.
   user1: kalinka
   user1sudo: passwd
 

@@ -38,7 +38,7 @@ verify_card_settings() {
   require_enabled multi-user.target "${CARD_SETTINGS_UNITS[@]}"
   verify_imager_first_run_ignored
   local tool
-  for tool in /usr/bin/nm-online /usr/sbin/useradd /usr/sbin/usermod /usr/sbin/chpasswd /usr/sbin/iw; do
+  for tool in /usr/bin/nm-online /usr/sbin/useradd /usr/sbin/usermod /usr/sbin/chpasswd /usr/bin/sudo /usr/sbin/iw; do
     [ -x "$ROOTFS$tool" ] || die "$tool is missing, which the card's settings need"
   done
   # The image's own Python, on a root with no card: nothing to apply, but every import made.

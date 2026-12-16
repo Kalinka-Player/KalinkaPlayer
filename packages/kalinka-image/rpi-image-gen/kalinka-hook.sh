@@ -54,7 +54,7 @@ printf '%s %s %s %s\n' "$(in_chroot dpkg-query -W -f='${Version}' kalinka-server
 stop_build_aids
 restore_mmdebstrap_policy
 
-# The supervisor turns SSH on when someone sets a password for it.
+# Only enable SSH when the boot partition requests it.
 in_chroot systemctl disable ssh.service
 # Keys baked in would be every box's; the openssh-server layer has each make its own on first boot.
 ! compgen -G "$ROOTFS/etc/ssh/ssh_host_*" > /dev/null || die 'the image carries SSH host keys'

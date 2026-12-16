@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"kalinka/supervisor/internal/coreconf"
+	"kalinka/supervisor/internal/soundcard"
 )
 
 func timerServer(t *testing.T, c Coordinator, handler http.HandlerFunc) *PowerOffTimer {
@@ -87,7 +88,7 @@ func TestPowerOffTimerRespectsBusyGuardsAndRechecksBeforeRetry(t *testing.T) {
 			case "reinstall":
 				systemd.units[ReinstallUnit] = UnitState{Active: "activating"}
 			case "helper":
-				systemd.units[helperUnits[0]] = UnitState{Active: "activating"}
+				systemd.units[soundcard.ApplyUnit] = UnitState{Active: "activating"}
 			}
 			controller, _ := newController(systemd, network)
 			due := true

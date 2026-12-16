@@ -10,14 +10,12 @@ import (
 	"mime"
 	"net"
 	"net/http"
-	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"kalinka/supervisor/internal/coreconf"
-	"kalinka/supervisor/internal/protocol"
 	"kalinka/supervisor/internal/soundcard"
 	"kalinka/supervisor/internal/timezone"
 )
@@ -104,7 +102,6 @@ type HandlerConfig struct {
 	Dashboard     func(context.Context) any
 	Reinstalls    Record
 	Removals      PluginRemovals
-	EnableSSH     func(context.Context, protocol.Secret, netip.Addr) error
 	// WiFiPowerSaving is nil where NetworkManager does not run the network.
 	WiFiPowerSaving WiFiPowerSaving
 	Simulated       bool
@@ -179,7 +176,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) string {
 		w.Header().Set("Allow", "GET, HEAD, POST, OPTIONS")
 		switch r.Method {
 		case http.MethodGet, http.MethodHead:
-			return h.page(w, r, http.StatusOK, "", "")
+			return h.page(w, r, http.StatusOK, "")
 		case http.MethodPost:
 			return h.form(w, r)
 		case http.MethodOptions:

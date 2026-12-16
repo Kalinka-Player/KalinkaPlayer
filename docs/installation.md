@@ -56,7 +56,7 @@ The file is about 450 MB. Do not unpack it.
 2. In Imager, choose your Pi model.
 3. For the operating system, scroll to the bottom of the list, choose **Use custom**, and pick the file you downloaded.
 4. Choose your card. Check its name and size: whatever you pick is erased.
-5. When Imager offers to customise the card, fill in your Wi-Fi, a host name, a login and your time zone here, and turn on **SSH** if you want to log in to the streamer. Kalinka applies them at the first start, as [Settings on the card](#settings-on-the-card) describes. You can also leave them out.
+5. Under **Customisation**, you can set a host name, Wi-Fi and a time zone. For optional SSH or SFTP access, choose a username and a unique password under **User**, then turn on **Enable SSH** under **Remote access** and select **Use password authentication** or add your public key. See [SSH access and password recovery](#ssh-access-and-password-recovery).
 6. Write, and wait until Imager has finished verifying.
 
 [balenaEtcher](https://etcher.balena.io/) works too: **Flash from file**, **Select target**, **Flash!** It offers none of these settings, but you can still give the streamer your Wi-Fi, a login and SSH with Raspberry Pi OS's own files, as [Settings on the card](#settings-on-the-card) describes.
@@ -76,7 +76,7 @@ This turns a spare PC into a Kalinka player. You write the image to a USB stick 
 **You need:** a 64-bit Intel or AMD PC, a USB stick or disk of 8 GB or more (**it is erased**; a small USB SSD lasts longer than a cheap stick), and a network cable if you can.
 
 1. **Download** the file that ends in **`-amd64.img.xz`** from the [image releases](https://github.com/Kalinka-Player/KalinkaPlayer/releases?q=kalinka-image-v&expanded=true). Do not unpack it.
-2. **Write it** to the USB stick with [balenaEtcher](https://etcher.balena.io/) or Raspberry Pi Imager (**Use custom**, as in [option A](#2-write-it-to-the-card), but without its settings: the PC image does not support them).
+2. **Write it** to the USB stick with [balenaEtcher](https://etcher.balena.io/) or Raspberry Pi Imager (**Use custom**, as in [option A](#2-write-it-to-the-card)). Skip Imager customisation for a PC. For SSH, put the [login files](#ssh-access-and-password-recovery) on the USB drive’s EFI partition after writing.
 3. **Start the PC from the stick.** Switch the PC on, press the boot menu key straight away (usually F12, F11, F10, F8 or Esc) and choose the USB drive. Secure Boot can stay on. To start from it every time, put USB first in the boot order.
 4. The first start takes a couple of minutes. Then [connect it to your network](#connect-your-streamer-to-the-network) if it has no cable, or go straight to [Open Kalinka](#open-kalinka).
 
@@ -303,7 +303,7 @@ Kalinka can read music from several places at once. Choose them during setup, an
 
 **Saved share passwords.** The server encrypts saved SMB credentials automatically. On the first start after an upgrade it converts the old settings in place. Playback and rescans still work without another login. Use a dedicated read-only account for your music folder. [Keep the configuration and key together when moving an installation](#moving-saved-settings).
 
-**Copied onto the streamer.** Every installation has a music folder, `/srv/kalinka/music`, that Kalinka reads from the start. Copy into it with a program that speaks **SFTP**. On an image you need a login first: the one you gave Raspberry Pi Imager, with SSH on, or one you create with **SSH access** on [the control page](#the-control-page).
+**Copied onto the streamer.** Every installation has a music folder, `/srv/kalinka/music`, that Kalinka reads from the start. Use **SFTP** to copy files to it. On an image, [set up an SSH login](#ssh-access-and-password-recovery) first.
 
 | On | Use |
 |---|---|
@@ -408,10 +408,26 @@ Open `http://<address>:8001` in a browser. It shows:
 - buttons to restart Kalinka, restart or power off the streamer, and reinstall Kalinka from kalinkaplayer.com. Reinstalling keeps your settings and music;
 - the installed plugins, each with a **Remove** button, so a plugin that stops Kalinka from starting can be taken away;
 - on a Raspberry Pi, the DAC HAT it found and the one it is set up for;
-- the time zone;
-- **SSH access**: enter a password of 12 characters or more to create the login `kalinka-admin`, with administrator rights. Connect with `ssh kalinka-admin@<address>` and use `sudo` for administrator commands. The page also checks OpenSSH's password authentication settings and reports a refusal or an incomplete check. Other SSH access rules still apply.
+- the time zone.
 
-The page answers anyone on your home network, over plain HTTP, and nobody outside it. Anyone who can open it can set the administrator password, so use it on a network you trust. To turn it off, add `KALINKA_CONTROL_API=0` to `/etc/default/kalinka-supervisor` and run `sudo systemctl restart kalinka-supervisor`. [The supervisor's control page and API](supervisor-control.md) describes it in full.
+The page uses plain HTTP and accepts requests from the local network. Use it on a network you trust. To turn it off, add `KALINKA_CONTROL_API=0` to `/etc/default/kalinka-supervisor` and run `sudo systemctl restart kalinka-supervisor`. [The supervisor's control page and API](supervisor-control.md) describes it in full.
+
+### SSH access and password recovery
+
+The control page cannot create logins, change passwords or enable SSH. Upgrading Supervisor keeps your existing accounts, keys and SSH service settings. If you set up a login through an older dashboard, its name is `kalinka-admin`.
+
+For a new Raspberry Pi, choose your credentials and enable SSH [before writing the image](#2-write-it-to-the-card). Once the streamer is online, open Terminal or PowerShell and run `ssh alex@kalinka.local`, replacing `alex` with your username and `kalinka.local` with your streamer's name or IP address. Use `passwd` to change a password you know.
+
+**Forgot the password or skipped setup?** On full Kalinka images from **4.3.0**, use the existing boot drive. An update to Supervisor alone cannot add this feature to an older image. On a Linux installation made with the install script, use the host's normal account recovery procedure.
+
+1. Shut the streamer down and connect its SD card or USB drive to a computer. Open the small boot partition. On a PC image, use the EFI system partition on the Kalinka drive. Decline any prompt to format the drive.
+2. In a terminal on your computer, run `openssl passwd -6` with OpenSSL 3. Enter your new password twice. Copy the entire hash starting with `$6$`.
+3. Create `userconf.txt` at the top level of the boot partition. Write one line containing the existing username, a colon and the hash, with no spaces. For an account named `alex`, the line starts with `alex:$6$`. A new username creates another administrator account. Keep the password itself out of the file.
+4. Create an empty `ssh.txt` beside it. Eject the drive, put it back and start the streamer. Kalinka applies and removes the files. Sign in with the new password.
+
+A password reset preserves key-only SSH. In that case, connect with your private key and use the new password for `sudo`. If you also need to [add a new SSH public key](#settings-on-the-card), finish the password reset first.
+
+Keep the boot drive secure. Anyone with write access to it can add an administrator.
 
 ## Settings on the card
 
@@ -419,7 +435,7 @@ The Raspberry Pi images apply what Raspberry Pi Imager writes onto the card, at 
 
 - the host name, which also names the streamer on your network as `<name>.local`;
 - your Wi-Fi network, hidden or not, with its country;
-- a login with administrator rights: your user name and password, your SSH public keys, or both. SSH is switched on if you asked for it. With **public-key authentication only**, that login takes no password over SSH. Call it `kalinka-admin`, and it is the login the control page's **SSH access** sets a password for, which removes that account's card-written password restriction. Other SSH policies still apply;
+- an administrator login with your username, password and optional SSH public keys. SSH starts if you enable it. With public-key authentication only, you still need the account password for `sudo`.
 - the time zone.
 
 The keyboard layout is not used, as there is no keyboard to type on, and neither is Raspberry Pi Connect.
@@ -428,9 +444,23 @@ Then the files Imager wrote are overwritten and removed: they hold your Wi-Fi an
 
 A `custom.toml` you write onto the card yourself, in the format Raspberry Pi OS reads (`config_version = 1`, with `[system]`, `[user]`, `[ssh]`, `[wlan]` and `[locale]` tables), is applied the same way at the next start. A login given only SSH keys can log in, but cannot use `sudo`, which asks for a password.
 
+**Add a new SSH public key.** Shut down the streamer and put a `custom.toml` file on the boot partition. Replace the username and the entire example key below with your own username and OpenSSH public key. On the next start, Kalinka adds the new key, keeps existing keys and enables key-only SSH for this account.
+
+```toml
+config_version = 1
+
+[user]
+name = "alex"
+
+[ssh]
+enabled = true
+password_authentication = false
+authorized_keys = ["ssh-ed25519 REPLACE_WITH_YOUR_PUBLIC_KEY"]
+```
+
 The files Raspberry Pi OS guides tell you to put on the card work too, so a card written with balenaEtcher, or with Imager but without its settings, can still have them. Once the card is written, take it out and put it back in, and save them onto the partition your computer opens:
 
-- `userconf.txt`: one line, your user name, a colon and your password's hash, which `echo 'your password' | openssl passwd -6 -stdin` prints. That gives a login with administrator rights, as above.
+- `userconf.txt` sets an administrator password using a username and password hash. See [SSH access and password recovery](#ssh-access-and-password-recovery).
 - `wpa_supplicant.conf`: your Wi-Fi, as below, with your country's two-letter code in place of `GB`. Add `scan_ssid=1` inside the braces for a hidden network. The password can also be its 64-digit key, without the quotes. Only the first network in the file is used.
 - an empty file called `ssh` or `ssh.txt`, which switches SSH on.
 
@@ -446,11 +476,7 @@ They are applied, overwritten and removed at the next start, as Imager's files a
 
 Images from the `kalinka-image-v4.2.0` release and older read none of these settings, and a card Imager customised may not finish their first start: write those without Imager's settings, or take a newer image.
 
-Without any of these settings, and always on the PC image, which does not support them, the streamer starts with no login and no Wi-Fi, and everything is set up after the first start:
-
-- Wi-Fi, over the [setup network or Bluetooth](#connect-your-streamer-to-the-network);
-- a login, with **SSH access** on [the control page](#the-control-page);
-- the time zone and, on a Raspberry Pi, a DAC HAT without an ID chip, in the app.
+Without these settings, the streamer starts with no login and no Wi-Fi. You can [connect over the setup network or Bluetooth](#connect-your-streamer-to-the-network), set the time zone and choose a DAC HAT in the app, and [add an administrator login](#ssh-access-and-password-recovery) on the boot drive later.
 
 A streamer takes its network address from your router. On a network that gives out no addresses, such as a switch with no router, nothing can reach it.
 
