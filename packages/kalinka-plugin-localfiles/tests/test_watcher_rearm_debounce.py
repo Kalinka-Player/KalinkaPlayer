@@ -3,9 +3,11 @@
 identity the library was indexed from re-arms its watches without the full
 rescan — however long it was gone, since remote changes are invisible to
 inotify anyway and the periodic scan covers them. A changed identity (media
-swap), a missing recorded identity, a deleted root, or startup deferral
-still owes a rescan.
+swap), another folder, a missing recorded identity, a deleted root, or
+startup deferral still owes a rescan.
 """
+
+from dataclasses import replace
 
 from kalinka_plugin_localfiles.indexer.indexer import rearm_needs_rescan
 from kalinka_plugin_localfiles.storage import RootStatus
@@ -48,3 +50,13 @@ def test_a_library_recorded_before_uuids_still_matches():
     same_node = _status("vfat uuid:3A1F-9C2B", "vfat /dev/sda1")
 
     assert rearm_needs_rescan(True, same_node, "vfat /dev/sda1") is False
+
+
+def test_a_folder_numbered_afresh_rescans():
+    """FAT numbers a folder anew on every mount: the rescan records the new
+    number before the purge guard compares it."""
+    replugged = replace(_status("vfat uuid:3A1F-9C2B"), folder_id="7")
+
+    assert rearm_needs_rescan(True, replugged, "vfat uuid:3A1F-9C2B", "3") is True
+    assert rearm_needs_rescan(True, replugged, "vfat uuid:3A1F-9C2B", "7") is False
+    assert rearm_needs_rescan(True, replugged, "vfat uuid:3A1F-9C2B", None) is False

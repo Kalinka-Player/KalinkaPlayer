@@ -869,17 +869,27 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
             )
             await conn.commit()
 
-    async def set_root_signature(self, root: str, identity: str) -> None:
+    async def set_root_signature(
+        self, root: str, identity: str, folder_id: Optional[str] = None
+    ) -> None:
         """Remember which mounted filesystem a music root was indexed from
-        ("nfs4 192.168.1.5:/export"); the cleanup refuses to purge under a
-        root whose current mount no longer matches."""
+        ("nfs4 192.168.1.5:/export") and, where the storage names it, which
+        folder on it (:attr:`RootStatus.folder_id`); the cleanup refuses to
+        purge under a root whose current mount or folder no longer matches."""
+        rows = [(f"root_signature:{root}", identity)]
+        if folder_id:
+            rows.append((f"root_folder:{root}", folder_id))
         async with self._open() as conn:
-            await conn.execute(
+            await conn.executemany(
                 "INSERT OR REPLACE INTO indexer_state (key, value) "
                 "VALUES (?, ?)",
-                (f"root_signature:{root}", identity),
+                rows,
             )
             await conn.commit()
+
+    async def get_root_folder(self, root: str) -> Optional[str]:
+        """The folder ID stored by :meth:`set_root_signature`, or None."""
+        return await self.get_indexer_state(f"root_folder:{root}")
 
     async def get_root_signature(self, root: str) -> Optional[str]:
         """The identity stored by :meth:`set_root_signature`, or None."""

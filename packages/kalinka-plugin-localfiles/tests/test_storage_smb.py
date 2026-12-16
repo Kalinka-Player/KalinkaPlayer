@@ -610,6 +610,18 @@ class TestAvailability:
         assert not status.is_autofs
         assert status.fs_type == "smb"
         assert status.identity == "smb //nas/music 305419896"
+        assert status.folder_id == "42"
+
+    @pytest.mark.asyncio
+    async def test_a_server_that_numbers_no_files_names_no_folder(
+        self, fake_client
+    ):
+        """A zero would match the zero of whatever folder answers next."""
+        fake_client(stats={r"\\nas\music": stat_result(is_dir=True, ino=0)})
+        status = await _storage().probe_root("smb://nas/music")
+
+        assert status.available
+        assert status.folder_id is None
 
     @pytest.mark.asyncio
     async def test_a_reachable_share_is_not_listed_to_say_so(self, fake_client):

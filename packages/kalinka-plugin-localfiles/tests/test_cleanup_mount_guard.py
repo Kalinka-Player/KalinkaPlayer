@@ -2,13 +2,15 @@
 """The stale-track cleanup must never mistake an unmounted share for a
 deleted library.
 
-A root that is missing, unresponsive, or present-but-empty (the signature of
-a mountpoint with nothing mounted on it) blocks purging of the rows under
-it; and a root that goes offline between the sweep and the deletions is
-caught by the pre-delete re-probe.
+A root that is missing, unresponsive, present-but-empty (the signature of
+a mountpoint with nothing mounted on it), or another folder than the one
+indexed blocks purging of the rows under it; a root that goes offline
+between the sweep and the deletions is caught by the pre-delete re-probe;
+and a source reporting most of its music missing at once keeps it.
 """
 
 import os
+import shutil
 import time
 
 import pytest
@@ -33,6 +35,20 @@ async def _index_file(fi, path, **meta):
     path.write_bytes(b"x")
     fi._extract_metadata = lambda _s, _p, m=meta: _meta(**m)
     await fi.process_file(str(path))
+
+
+async def _index_album(fi, folder, count):
+    for n in range(count):
+        await _index_file(
+            fi, folder / f"{n:02}.mp3", artist="A", album=folder.name, title=str(n)
+        )
+
+
+async def _record_storage(fi, music):
+    status = await LocalStorage().probe_root(str(music))
+    await fi.db_manager.set_root_signature(
+        str(music), status.identity, status.folder_id
+    )
 
 
 def _make_indexer(tmp_path, folders):
@@ -190,6 +206,7 @@ async def test_run_scan_records_the_mount_identity(tmp_path, fast_probe):
 
     signature = await fi.db_manager.get_root_signature(str(music))
     assert signature  # e.g. "tmpfs tmpfs" or "ext4 /dev/..."
+    assert await fi.db_manager.get_root_folder(str(music)) == str(music.stat().st_ino)
 
 
 @pytest.mark.asyncio
@@ -315,3 +332,139 @@ async def test_incremental_cleanup_guards_nested_sources_too(tmp_path, fast_prob
 
     assert removed["tracks"] == 0
     assert len(await fi.db_manager.get_all_tracks()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_root_that_names_another_folder_keeps_its_rows(tmp_path, fast_probe):
+    """A share whose server lost the drive behind it: the storage and the
+    path are the ones indexed, but the bare directory left in the drive's
+    place answers for them. Empty, it would otherwise read as a library
+    deleted on purpose."""
+    music = tmp_path / "music"
+    fi = _make_indexer(tmp_path, [music])
+    await init_db(fi.db_manager.db_path)
+    await _index_file(fi, music / "a.mp3", artist="A", album="AA", title="a")
+    await _record_storage(fi, music)
+
+    music.rename(tmp_path / "drive")
+    music.mkdir()
+    removed = await fi.cleanup_stale_tracks()
+
+    assert removed["tracks"] == 0
+    assert len(await fi.db_manager.get_all_tracks()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_source_reporting_most_of_its_music_missing_keeps_it(
+    tmp_path, fast_probe, caplog
+):
+    """What a share does when the drive under its server drops out: the root
+    answers, and every file in a folder below it is reported missing."""
+    music = tmp_path / "music"
+    fi = _make_indexer(tmp_path, [music])
+    await init_db(fi.db_manager.db_path)
+    await _index_file(fi, music / "single.mp3", artist="S", album="SS", title="s")
+    await _index_album(fi, music / "Album", 20)
+    await fi.db_manager.record_failure(str(music / "Album" / "bad.mp3"), 1, 1, "boom")
+
+    shutil.rmtree(music / "Album")
+    removed = await fi.cleanup_stale_tracks()
+
+    assert removed["tracks"] == 0
+    assert len(await fi.db_manager.get_all_tracks()) == 21
+    assert await fi.db_manager.get_failure_paths() == [str(music / "Album" / "bad.mp3")]
+    assert "reports 20 of its 21 track(s) missing" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_source_losing_half_of_its_music_purges_it(tmp_path, fast_probe):
+    music = tmp_path / "music"
+    fi = _make_indexer(tmp_path, [music])
+    await init_db(fi.db_manager.db_path)
+    await _index_album(fi, music / "Kept", 20)
+    await _index_album(fi, music / "Deleted", 20)
+
+    shutil.rmtree(music / "Deleted")
+    removed = await fi.cleanup_stale_tracks()
+
+    assert removed["tracks"] == 20
+    assert len(await fi.db_manager.get_all_tracks()) == 20
+
+
+@pytest.mark.asyncio
+async def test_too_few_missing_tracks_to_hold_purge(tmp_path, fast_probe):
+    music = tmp_path / "music"
+    fi = _make_indexer(tmp_path, [music])
+    await init_db(fi.db_manager.db_path)
+    await _index_album(fi, music / "Album", indexer_mod.HELD_REMOVAL_MIN_TRACKS - 1)
+    await _record_storage(fi, music)
+
+    shutil.rmtree(music / "Album")
+    removed = await fi.cleanup_stale_tracks()
+
+    assert removed["tracks"] == indexer_mod.HELD_REMOVAL_MIN_TRACKS - 1
+    assert await fi.db_manager.get_all_tracks() == []
+
+
+@pytest.mark.asyncio
+async def test_an_incremental_cleanup_weighs_the_whole_source(tmp_path, fast_probe):
+    """What one notification finds missing counts against all of the source's
+    tracks, not only those it names."""
+    music = tmp_path / "music"
+    fi = _make_indexer(tmp_path, [music])
+    await init_db(fi.db_manager.db_path)
+    await _index_album(fi, music / "Kept", 15)
+    await _index_album(fi, music / "Deleted", 20)
+
+    shutil.rmtree(music / "Deleted")
+    removed = await fi.cleanup_stale_tracks(affected_paths={str(music / "Deleted")})
+
+    assert removed["tracks"] == 0
+    assert len(await fi.db_manager.get_all_tracks()) == 35
+
+
+@pytest.mark.asyncio
+async def test_an_outage_reported_folder_by_folder_keeps_the_library(
+    tmp_path, fast_probe, caplog
+):
+    """Each notification names too few tracks to hold back on its own; the
+    rest of the source turns out to be gone as well."""
+    music = tmp_path / "music"
+    fi = _make_indexer(tmp_path, [music])
+    await init_db(fi.db_manager.db_path)
+    for album in ("One", "Two", "Three"):
+        await _index_album(fi, music / album, 12)
+    await _record_storage(fi, music)
+
+    for album in ("One", "Two", "Three"):
+        shutil.rmtree(music / album)
+    removed = await fi.cleanup_stale_tracks(affected_paths={str(music / "One")})
+
+    assert removed["tracks"] == 0
+    assert len(await fi.db_manager.get_all_tracks()) == 36
+    assert "reports 36 of its 36 track(s) missing" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_folder_deleted_from_an_intact_source_is_purged_cheaply(
+    tmp_path, fast_probe, monkeypatch
+):
+    music = tmp_path / "music"
+    fi = _make_indexer(tmp_path, [music])
+    await init_db(fi.db_manager.db_path)
+    for n in range(30):
+        await _index_album(fi, music / f"{n:02}", 2)
+    await _record_storage(fi, music)
+    asked = []
+    is_gone = LocalStorage.is_gone
+    monkeypatch.setattr(
+        LocalStorage, "is_gone", lambda self, path: asked.append(path) or is_gone(self, path)
+    )
+
+    shutil.rmtree(music / "00")
+    removed = await fi.cleanup_stale_tracks(affected_paths={str(music / "00")})
+
+    assert removed["tracks"] == 2
+    assert len(await fi.db_manager.get_all_tracks()) == 58
+    elsewhere = {os.path.dirname(path) for path in asked} - {str(music / "00")}
+    assert len(elsewhere) <= indexer_mod.SPOT_CHECKED_FOLDERS

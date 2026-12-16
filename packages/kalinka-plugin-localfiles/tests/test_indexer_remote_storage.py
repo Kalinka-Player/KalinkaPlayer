@@ -30,6 +30,7 @@ from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_schema import init_db
 from kalinka_plugin_localfiles.indexer.indexer import (
     TAG_READ_AHEAD_BYTES,
+    SPOT_CHECKED_FOLDERS,
     FileIndexer,
 )
 from kalinka_plugin_localfiles.indexer.indexer_db import AsyncIndexerDb
@@ -1048,18 +1049,27 @@ class TestIncrementalRemoteChanges:
         assert vault.trips == [("stat", unavailable), ("probe", ROOT)]
 
     @pytest.mark.asyncio
-    async def test_removing_a_directory_checks_only_its_descendants(self, library, tmp_path):
+    async def test_removing_a_directory_checks_few_tracks_beyond_it(self, library, tmp_path):
+        """Beyond its descendants, one track in each of a few other folders,
+        to see that the rest of the source is still there."""
         indexer, vault, _ = library
         removed = vault.add(f"{ROOT}/Album/a.flac", _flac(tmp_path, {"title": "A"}))
-        kept = vault.add(f"{ROOT}/Album Two/b.flac", _flac(tmp_path, {"title": "B"}))
+        kept = [
+            vault.add(f"{ROOT}/Album {n:02}/{side}.flac", _flac(tmp_path, {"title": f"{n}{side}"}))
+            for n in range(12)
+            for side in "bc"
+        ]
         await indexer.run_scan()
         vault.remove(removed)
         vault.trips.clear()
 
         await indexer.handle_incremental_changes({("path_removed", f"{ROOT}/Album")})
 
-        assert [t["file_path"] for t in await indexer.db_manager.get_all_tracks()] == [kept]
-        assert kept not in _audio_trips(vault, "stat", "open")
+        assert sorted(t["file_path"] for t in await indexer.db_manager.get_all_tracks()) == kept
+        asked = set(_audio_trips(vault, "stat", "open")) & set(kept)
+        assert len(asked) <= SPOT_CHECKED_FOLDERS
+        assert len({path.rsplit("/", 1)[0] for path in asked}) == len(asked)
+        assert not set(_audio_trips(vault, "open")) & set(kept)
 
     @pytest.mark.asyncio
     async def test_an_offline_notification_does_not_delete_tracks(self, library, tmp_path):

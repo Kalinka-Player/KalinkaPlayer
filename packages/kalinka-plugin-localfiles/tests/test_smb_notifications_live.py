@@ -5,107 +5,47 @@ KALINKA_SMB_TEST=1 .venv/bin/python -m pytest \
 """
 
 import asyncio
-import os
-import shutil
-import subprocess
 import time
-import uuid
-from pathlib import Path
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
 import smbclient
-import soundfile as sf
-from mutagen.flac import FLAC
 
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_schema import init_db
 from kalinka_plugin_localfiles.indexer import indexer as module
 from kalinka_plugin_localfiles.indexer.indexer_db import AsyncIndexerDb
 from kalinka_plugin_localfiles.storage.smb import SmbCredentials, SmbStorage
+from samba_container import ACCOUNT, CONTEXT, audio, only_when_enabled, podman, samba
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("KALINKA_SMB_TEST") != "1",
-    reason="set KALINKA_SMB_TEST=1 for Samba tests",
-)
-
-
-def podman(*args, check=True):
-    result = subprocess.run(
-        ["podman", *args], capture_output=True, text=True, timeout=180
-    )
-    if check and result.returncode:
-        raise RuntimeError(result.stderr)
-    return result.stdout.strip()
+pytestmark = only_when_enabled
 
 
 @pytest.fixture
 def share(tmp_path):
-    if shutil.which("podman") is None:
-        pytest.fail("SMB integration tests need rootless podman")
-    image = "localhost/kalinka-system-test-smb:latest"
-    context = Path(__file__).resolve().parents[3] / "tests/system/smb"
-    if subprocess.run(["podman", "image", "exists", image]).returncode:
-        podman("build", "-q", "-t", image, str(context))
     music = tmp_path / "music"
     music.mkdir()
     conf = tmp_path / "smb.conf"
     # Only the account share is writable; public remains guest/read-only.
     conf.write_text(
-        (context / "smb.conf")
+        (CONTEXT / "smb.conf")
         .read_text()
         .replace("read only = yes", "read only = no", 1)
     )
-    name = "kalinka-notify-test-" + uuid.uuid4().hex[:10]
-    storage = SmbStorage(SmbCredentials(username="kalinka", password="kalinka-pass"))
     cache = {}
-    try:
-        podman(
-            "run",
-            "-d",
-            "--name",
-            name,
-            "-p",
-            "127.0.0.1::445",
-            "-v",
-            f"{music}:/music:Z",
-            "-v",
-            f"{conf}:/etc/samba/smb.conf:ro,Z",
-            image,
-        )
-        port = int(podman("port", name, "445/tcp").rsplit(":", 1)[-1])
-        root = f"smb://127.0.0.1:{port}/music"
-        deadline = time.monotonic() + 20
-        while not storage.probe_root_blocking(root).available:
-            if time.monotonic() > deadline:
-                pytest.fail(podman("logs", name))
-            time.sleep(0.1)
-        yield SimpleNamespace(
-            name=name,
-            music=music,
-            root=root,
-            port=port,
-            login=dict(
-                username="kalinka",
-                password="kalinka-pass",
-                port=port,
-                connection_cache=cache,
-            ),
-        )
-    finally:
-        storage.close()
-        smbclient.reset_connection_cache(connection_cache=cache, fail_on_error=False)
-        podman("rm", "-f", name, check=False)
-
-
-def audio(tmp_path, title):
-    path = tmp_path / "track.flac"
-    sf.write(path, np.zeros(4410, dtype="float32"), 44100, format="FLAC")
-    tags = FLAC(path)
-    tags["title"], tags["artist"], tags["album"] = title, "Artist", "Album"
-    tags.save()
-    return path.read_bytes()
+    with samba(music, conf) as served:
+        try:
+            yield SimpleNamespace(
+                name=served.name,
+                music=music,
+                root=served.root,
+                port=served.port,
+                login=dict(**ACCOUNT, port=served.port, connection_cache=cache),
+            )
+        finally:
+            smbclient.reset_connection_cache(
+                connection_cache=cache, fail_on_error=False
+            )
 
 
 def unc(relative):

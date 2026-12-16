@@ -137,6 +137,27 @@ def test_probe_classifies_mounted_network_share(tmp_path):
     assert status.is_network
     assert status.is_autofs
     assert status.identity == "nfs4 host:/export"
+    assert status.folder_id == str(tmp_path.stat().st_ino)
+
+
+def test_the_folder_is_named_apart_from_its_storage(tmp_path):
+    """The bare directory a server leaves when its drive does not mount is
+    on the same storage, as the share presents it, but another folder."""
+    mounts = [Mount(mount_point="/", fs_type="nfs4", source="host:/export")]
+    indexed = probe_root(str(tmp_path), mounts)
+    (tmp_path / "drive").mkdir()
+    bare = probe_root(str(tmp_path / "drive"), mounts)
+
+    assert bare.matches(indexed.identity)
+    assert not bare.same_folder(indexed.folder_id)
+    assert bare.same_folder(bare.folder_id)
+    assert bare.same_folder(None)
+
+
+def test_an_unavailable_root_names_no_folder(tmp_path):
+    status = probe_root(str(tmp_path / "missing"), [])
+    assert not status.available
+    assert status.folder_id is None
 
 
 def test_format_root_status_recommends_for_autofs_share():
