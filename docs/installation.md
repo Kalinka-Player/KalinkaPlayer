@@ -301,6 +301,8 @@ Kalinka can read music from several places at once. Choose them during setup, an
 - Kalinka looks for new and changed music on a share once a night, between 3 and 6 in the morning. Turn **Daily rescan** off in the **My Library** settings to have it look only when Kalinka starts and when you choose **Rescan library**.
 - Recycle bins, snapshots, thumbnail folders and hidden folders are skipped.
 
+**Saved share passwords.** The server encrypts saved SMB credentials automatically. On the first start after an upgrade it converts the old settings in place. Playback and rescans still work without another login. Use a dedicated read-only account for your music folder. [Keep the configuration and key together when moving an installation](#moving-saved-settings).
+
 **Copied onto the streamer.** Every installation has a music folder, `/srv/kalinka/music`, that Kalinka reads from the start. Copy into it with a program that speaks **SFTP**. On an image you need a login first: the one you gave Raspberry Pi Imager, with SSH on, or one you create with **SSH access** on [the control page](#the-control-page).
 
 | On | Use |
@@ -465,6 +467,17 @@ sudo systemctl enable --now kalinka-renderer-upgrade.timer
 Kalinka does not update the operating system. On an image, log in and run `sudo apt update && sudo apt full-upgrade`.
 
 Kalinka used to install a C compiler and Python's development files for Smart Search as well, about 300 MB that nothing uses any more. An update leaves them in place, so unless you compile software on the streamer yourself, remove them with `sudo apt-get remove build-essential python3-dev`, then `sudo apt-get autoremove` for what they brought with them. That second command offers every package nothing needs any more, not only theirs, so read its list before you agree.
+
+### Moving saved settings
+
+A normal upgrade keeps the settings and the encryption key on the streamer. Before replacing a drive or reinstalling, stop the server and save both files in a secure backup.
+
+- `/etc/kalinka/kalinka_conf.cfg` holds your settings.
+- `/var/lib/kalinka/private/config.key` is created when the server first encrypts settings. Keep this key private. Anyone with both files can read the saved passwords.
+
+Restore the matching files before starting the server. On packaged installations the service account `kalusr` must own both files (mode `0600`) and the `private` directory (mode `0700`). If the key is missing or the settings are damaged, the server stops to preserve the file. Restore the matching pair. A newly generated key cannot recover old credentials.
+
+Older server versions cannot read the encrypted settings. Keep any pre-upgrade copies secure because they may still contain plaintext passwords. This change protects a copy of the configuration file. It leaves network traffic and access by the running server unchanged.
 
 ## Troubleshooting
 

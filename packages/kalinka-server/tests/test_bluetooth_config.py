@@ -1,6 +1,5 @@
 """Bluetooth latency settings are judged as a batch before persistence."""
 
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,6 +10,7 @@ from kalinka_plugin_bluetooth import BluetoothConfig, KalinkaPluginBluetooth
 from kalinka_plugin_sdk import ModuleHealthState, paths
 from kalinka_plugin_sdk.live_audio import LivePolicy
 from kalinka_server.config_model import KalinkaConfig
+from kalinka_server.config_overrides import load_overrides
 from kalinka_server.config_route import register_config_routes
 from kalinka_server.config_schema_processor import build_presentation
 
@@ -123,7 +123,7 @@ def test_valid_settings_save_together_even_if_one_field_alone_would_be_invalid(
     saved = api.put("/server/config", json=body)
     assert saved.status_code == 200
     assert saved.json()["issues"] == []
-    persisted = json.loads((tmp_path / "overrides.json").read_text())
+    persisted = load_overrides(str(tmp_path / "overrides.json"))
     for field, value in changes.items():
         assert getattr(config, field) == value
         assert persisted[PREFIX + field] == value

@@ -13,6 +13,8 @@ seal_rootfs() {
 
 # What installing Kalinka leaves that no box flashed from the image may start with.
 seal_kalinka() {
+  # A running server may have already sealed settings with this installation's key.
+  [ ! -e "$ROOTFS/var/lib/kalinka/private/config.key" ] || die 'a configuration key was generated during the image build'
   # pip's cache from bootstrap.sh, of wheels already installed; systemd recreates it.
   rm -rf "$ROOTFS/var/cache/kalinka"
   # The server's postinst made it; one left here would be every box's, with one set of the app's pins.

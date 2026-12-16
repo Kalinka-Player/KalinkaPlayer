@@ -17,11 +17,12 @@ import json
 import os
 import sys
 
+from kalinka_server.config_overrides import save_overrides
+
 with open(sys.argv[1]) as template:
     config = json.load(template)
 config["input_modules.jamendo.client_id"] = os.environ["JAMENDO_CLIENT_ID"]
-with open(sys.argv[2], "w") as out:
-    json.dump(config, out, indent=2)
+save_overrides(sys.argv[2], config)
 PY
 unset JAMENDO_CLIENT_ID
 

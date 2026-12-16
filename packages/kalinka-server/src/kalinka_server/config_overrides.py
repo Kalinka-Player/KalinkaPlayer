@@ -1,6 +1,7 @@
 """User configuration overrides.
 
-A single JSON file holds only the values the user has explicitly set,
+A single JSON file holds only the values the user has explicitly set.
+Plugin and credential settings share an encrypted record. In memory they are
 keyed by the same dotted paths the ``/server/config`` PUT endpoint
 accepts (``base_config.*``, ``input_modules.<name>.*``,
 ``devices.<name>.*``). Everything not in this file falls back to the
@@ -15,8 +16,10 @@ import enum
 import json
 import logging
 import os
+import stat
 import tempfile
 import types
+from pathlib import Path
 from typing import (
     Annotated,
     Any,
@@ -33,6 +36,8 @@ from typing import (
 from kalinka_plugin_sdk.module_config import ModuleConfig
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
+
+from .device_secrets import DeviceKeyError, ENVELOPE, seal, sync_directory, unseal
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -211,46 +216,70 @@ def set_by_path(model: BaseModel, attrs: List[str], value: Any) -> None:
     setattr(current, field, coerce_field_value(current, field, value))
 
 
-def load_overrides(path: str) -> Dict[str, Any]:
-    """Read overrides from disk. Missing/unreadable file yields ``{}``."""
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict:
+    # Migration must not silently discard an earlier value with the same name.
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate configuration field.")
+    return fields
+
+
+def read_settings(path: Path) -> dict:
+    """Only an absent file means defaults. Preserve unreadable settings for recovery."""
     try:
-        with open(path, "r") as f:
-            data = json.load(f)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise DeviceKeyError("Expected a regular configuration file.")
+            data = json.load(f, object_pairs_hook=_unique_fields)
     except FileNotFoundError:
         return {}
-    except (OSError, json.JSONDecodeError) as exc:
-        logger.warning(
-            "Cannot read overrides file %s: %s. Starting with defaults.",
-            path,
-            exc,
-        )
-        return {}
+    except (ValueError, RecursionError):
+        raise DeviceKeyError("Invalid configuration file.") from None
     if not isinstance(data, dict):
-        logger.warning(
-            "Overrides file %s is not a JSON object. Ignoring.", path
-        )
-        return {}
+        raise DeviceKeyError("Invalid configuration file.")
     return data
 
 
+def load_overrides(path: str) -> Dict[str, Any]:
+    """Migrate legacy settings only after the whole file has been read successfully."""
+    config = Path(path)
+    stored = read_settings(config)
+    values, migrate = unseal(config, stored)
+    if migrate:
+        save_overrides(path, values)
+    return values
+
+
+def encode_settings(config: Path, overrides: Mapping[str, Any], *, create: bool) -> bytes:
+    """Serialize overrides under the destination installation's key."""
+    sealed = seal(config, overrides, create=create)
+    return json.dumps(sealed, indent=2, sort_keys=True, allow_nan=False).encode()
+
+
 def save_overrides(path: str, overrides: Mapping[str, Any]) -> None:
-    """Atomically rewrite the overrides file."""
-    config_dir = os.path.dirname(path)
-    if config_dir:
-        os.makedirs(config_dir, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(
-        prefix=".overrides-", suffix=".tmp", dir=config_dir or "."
-    )
+    """Atomically rewrite the configuration, refusing to replace unreadable secrets."""
+    config = Path(path)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    previous = read_settings(config)
+    if ENVELOPE in previous:
+        unseal(config, previous)
+    data = encode_settings(config, overrides, create=ENVELOPE not in previous)
+    fd, tmp_path = tempfile.mkstemp(prefix=".overrides-", suffix=".tmp", dir=config.parent)
     try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(dict(overrides), f, indent=2, sort_keys=True)
-        os.replace(tmp_path, path)
-    except Exception:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, config)
+    except BaseException:
+        Path(tmp_path).unlink(missing_ok=True)
         raise
+    try:
+        sync_directory(config.parent)
+    except OSError:
+        # The rename is visible already. Keep the running configuration in sync.
+        logger.warning("Settings saved, but the directory could not be synced to disk")
 
 
 def store_override(

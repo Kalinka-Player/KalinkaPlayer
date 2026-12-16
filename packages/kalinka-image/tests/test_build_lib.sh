@@ -125,6 +125,12 @@ echo '{}' > "$ROOTFS/var/lib/kalinka/last_install.json"
 assert_no_file "the box flashed from it makes its own" "$ROOTFS/var/lib/kalinka/server_id"
 assert_no_file "and starts without the build's pip cache" "$ROOTFS/var/cache/kalinka"
 assert_file "but keeps what bootstrap recorded of the venv" "$ROOTFS/var/lib/kalinka/last_install.json"
+mkdir -p "$ROOTFS/var/lib/kalinka/private"
+touch "$ROOTFS/var/lib/kalinka/private/config.key"
+if ( seal_kalinka ) >/dev/null 2>&1; then
+  fail "refuse to distribute an image with a shared configuration key"
+fi
+
 # rpi-image-gen's root is never given to seal_rootfs, whose restore_dns would take its resolv.conf.
 hook="$(cat "$PKG_DIR/rpi-image-gen/kalinka-hook.sh")"
 # After the last install, or a later one would put an id back.

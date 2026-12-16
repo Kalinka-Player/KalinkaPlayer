@@ -79,6 +79,8 @@ kalinka-player-*
 *.deb
 
 # Configuration files (may contain sensitive information)
+.kalinka-private/
+**/var/lib/kalinka/private/
 *.cfg
 *.yaml
 *.yml
