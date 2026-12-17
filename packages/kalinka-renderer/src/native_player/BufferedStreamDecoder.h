@@ -77,7 +77,7 @@ private:
   const size_t startOffsetMs;
   Signal<size_t> seekSignal;
   Signal<bool> ready;
-  std::atomic<long> startFrame{0}, bytesRead{0};
+  std::atomic<long> startFrame{0}, bytesRead{0}, bytesWritten{0};
   std::atomic<unsigned> frameBytes{0};
   StreamInfo info{};
   /// The seek being handled and not yet answered; worker-only.

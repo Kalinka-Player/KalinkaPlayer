@@ -116,6 +116,38 @@ private:
   void seekSource(uint64_t) override {}
 };
 
+/// A block of silence, then the end, which it counts so a reader can take the
+/// block just as the worker marks the end; a seek plays it again.
+class EndingDecoder final : public BufferedStreamDecoder {
+public:
+  static constexpr uint16_t FRAMES = 4;
+
+  EndingDecoder() : AudioGraphNode(1), BufferedStreamDecoder(64, 0) {
+    start();
+  }
+  ~EndingDecoder() override { stop(); }
+
+  std::atomic<int> endings{0};
+
+private:
+  bool written = false;
+
+  std::string name() const override { return "Ending"; }
+  StreamInfo open() override {
+    return {{RATE, 1, 16, PCM16_LE}, StreamType::FRAMES, FRAMES};
+  }
+  bool decodeNext() override {
+    if (written) {
+      ++endings;
+      return false;
+    }
+    write(std::array<uint8_t, FRAMES * 2>{});
+    written = true;
+    return true;
+  }
+  void seekSource(uint64_t) override { written = false; }
+};
+
 std::vector<uint16_t> drain(BufferedStreamDecoder &node) {
   std::vector<uint16_t> samples;
   std::array<uint8_t, 33> data;
@@ -270,6 +302,27 @@ TEST(BufferedStreamDecoder, ASourceFailureCarriesTheSourceError) {
   EXPECT_EQ(state.error->source, StreamErrorSource::HTTP_STREAM);
   EXPECT_EQ(state.error->message, "Source went away");
   EXPECT_EQ(node.seekTo(0), size_t(-1));
+}
+
+// The race is nanoseconds wide, so this replays the ending until it lines up.
+TEST(BufferedStreamDecoder, FinishesAtTheLastFrameWhenTheEndMeetsARead) {
+  EndingDecoder node;
+  std::array<uint8_t, EndingDecoder::FRAMES * 2> data;
+  for (int round = 1; round <= 20000; ++round) {
+    if (round > 1)
+      ASSERT_EQ(node.seekTo(0), 0u);
+    const auto deadline = std::chrono::steady_clock::now() + 1s;
+    while (node.endings < round &&
+           std::chrono::steady_clock::now() < deadline) {
+    }
+    ASSERT_EQ(node.read(data.data(), data.size()), data.size());
+    while (node.getState().state != AudioGraphNodeState::FINISHED &&
+           std::chrono::steady_clock::now() < deadline) {
+    }
+    const auto state = node.getState();
+    ASSERT_EQ(state.state, AudioGraphNodeState::FINISHED) << "round " << round;
+    ASSERT_EQ(state.position, EndingDecoder::FRAMES) << "round " << round;
+  }
 }
 
 TEST(BufferedStreamDecoder, AFrameHalfWrittenIsHeldBackUntilItIsWhole) {
