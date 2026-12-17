@@ -11,7 +11,7 @@ BufferedStreamDecoder::BufferedStreamDecoder(size_t bufferSize,
 
 void BufferedStreamDecoder::start() {
   info = {};
-  startFrame = bytesRead = 0;
+  startFrame = bytesRead = bytesWritten = 0;
   frameBytes = 0;
   seekSignal.reopen();
   ready.reopen();
@@ -39,11 +39,15 @@ std::optional<long> BufferedStreamDecoder::streamReadPosition() const {
 }
 
 void BufferedStreamDecoder::finishIfDrained() {
-  const auto state = getState();
-  if (buffer.isEof() && !buffer.size() &&
-      state.state == AudioGraphNodeState::STREAMING)
-    setState({AudioGraphNodeState::FINISHED, *streamReadPosition(),
-              state.streamInfo});
+  updateState([this](const StreamState &state) -> std::optional<StreamState> {
+    if (state.state != AudioGraphNodeState::STREAMING || !buffer.isEof() ||
+        buffer.size())
+      return std::nullopt;
+    // A reader that has just drained the buffer may not have counted it yet.
+    return StreamState{AudioGraphNodeState::FINISHED,
+                       startFrame + bytesWritten / long(frameBytes),
+                       state.streamInfo};
+  });
 }
 
 size_t BufferedStreamDecoder::read(void *dest, size_t size) {
@@ -93,8 +97,10 @@ void BufferedStreamDecoder::write(std::span<const uint8_t> frames) {
     if (combined.get_token().stop_requested())
       throw Interrupted{};
     space -= space % frameBytes;
-    written += buffer.write(frames.data() + written,
-                            std::min(space, frames.size() - written));
+    const auto count = buffer.write(frames.data() + written,
+                                    std::min(space, frames.size() - written));
+    written += count;
+    bytesWritten += count;
   }
 }
 
@@ -128,7 +134,7 @@ void BufferedStreamDecoder::seek(size_t frame) {
   buffer.discard();
   buffer.resetEof();
   startFrame = frame;
-  bytesRead = 0;
+  bytesRead = bytesWritten = 0;
   seeking = frame;
   seekSource(frame);
   setState({AudioGraphNodeState::STREAMING, long(frame), info});
