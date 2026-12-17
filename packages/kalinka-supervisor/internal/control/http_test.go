@@ -26,6 +26,8 @@ const (
 
 type fakeCoordinator struct {
 	begun    []Request
+	held     []Request
+	released int
 	refuse   error
 	run      func(context.Context) (Target, error)
 	shutdown func(context.Context) error
@@ -60,6 +62,14 @@ func (f *fakeCoordinator) Begin(_ context.Context, r Request) (Operation, error)
 	}
 	return fakeOperation{f, r}, nil
 }
+func (f *fakeCoordinator) Hold(_ context.Context, r Request) (func(), error) {
+	f.held = append(f.held, r)
+	if f.refuse != nil {
+		return nil, f.refuse
+	}
+	return func() { f.released++ }, nil
+}
+
 func (f *fakeCoordinator) Status(context.Context) (Status, error) {
 	if f.refuse != nil {
 		return Status{}, f.refuse
@@ -106,6 +116,8 @@ type testBox struct {
 	noCore           bool
 	cards            Soundcards
 	zones            Timezones
+	addressing       Addressing
+	saved            SavedNetworks
 }
 
 func pi() *fakeSoundcards {
@@ -143,6 +155,8 @@ func newBoxHandler(t *testing.T, coord Coordinator, box testBox) http.Handler {
 		CoreInstalled: func() bool { return !box.noCore },
 		Soundcards:    box.cards,
 		Timezones:     box.zones,
+		Addressing:    box.addressing,
+		SavedNetworks: box.saved,
 		CorePort:      func() int { return 8000 },
 		Setup:         func() string { return "waiting" },
 		Dashboard:     func(context.Context) any { return map[string]string{"host": "kalinka"} },

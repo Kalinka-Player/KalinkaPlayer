@@ -44,7 +44,10 @@ links to progress or logs when available.
   opens Kalinka. Use **Enable Wi-Fi** to switch the radio on or off. To turn
   it off, connect the streamer to Ethernet and open Supervisor using its
   Ethernet IP address. This keeps the dashboard reachable. On systems with
-  NetworkManager you can also change **Wi-Fi power saving**.
+  NetworkManager you can also change **Wi-Fi power saving**, and give the
+  Ethernet and Wi-Fi connections a fixed IP address under **IP addresses**.
+  After you apply a new address, the page opens the streamer at it to keep the
+  change; see [Fixed addresses](#fixed-addresses).
 - **Audio** appears on supported Raspberry Pis. It shows the detected hardware,
   boot configuration and active audio device. Choose a board and select
   **Apply** to change the configuration. The streamer restarts if needed.
@@ -108,7 +111,14 @@ reach it and what they can make it do:
   package other than the SDK, and the removal unit checks it again and
   refuses to take any other package along. `set_timezone` accepts one zone
   name, with no leading `/` and no `.`, that the streamer's tzdata has, and
-  timedated checks it again.
+  timedated checks it again. `set_ipv4` accepts IPv4 addresses for one
+  connection that is up, or for an Ethernet interface with nothing up, and
+  changes nothing else in its profile. `forget_network` deletes the saved
+  profiles of one Wi-Fi network, never the one in use.
+- **No lockout by a wrong address.** A new fixed address is only tried, and
+  kept once a client has reached the streamer at it; otherwise the streamer
+  goes back to its saved settings by itself. See
+  [Fixed addresses](#fixed-addresses).
 - **Local peers only.** The peer address must be loopback, link-local,
   private (RFC 1918) or in 100.64.0.0/10, where VPN overlays such as Tailscale
   put LAN peers. A forwarded port does not expose the API to the internet.
@@ -153,7 +163,7 @@ ordinary HTML forms without a preflight.
  "protocol": 1, "min_protocol": 1,
  "server_id": "ee4d496c-3f6c-4388-a02e-f6a2f17829cd",
  "renderer_id": "5c0ffee0-1d2e-4a3b-8c4d-5e6f7a8b9c0d",
- "actions": ["restart_core", "reboot", "poweroff", "reinstall", "set_soundcard", "remove_plugin", "set_timezone"],
+ "actions": ["restart_core", "reboot", "poweroff", "reinstall", "set_soundcard", "remove_plugin", "set_timezone", "set_ipv4", "forget_network"],
  "poweroff_timer": true,
  "poweroff_schedule": true}
 ```
@@ -170,9 +180,10 @@ ordinary HTML forms without a preflight.
   created one. It is the `renderer_id` Core lists the renderer under.
 - `actions` lists what this streamer can do. A streamer without Core offers no
   `restart_core` or `reinstall`, only a Raspberry Pi offers
-  `set_soundcard`, and only a streamer with tzdata and an unmasked
-  systemd-timedated offers `set_timezone`. An older supervisor lists no
-  `set_timezone`.
+  `set_soundcard`, only a streamer with tzdata and an unmasked
+  systemd-timedated offers `set_timezone`, and only one whose network
+  NetworkManager runs offers `set_ipv4` and `forget_network`. An older
+  supervisor lists no `set_timezone`, `set_ipv4` or `forget_network`.
 
 **Negotiation** works like the renderer's Hello range. A client that speaks
 protocols `a` to `b` uses `v = min(b, protocol)`. It is compatible when
@@ -224,6 +235,8 @@ invokes systemd.
 | GET, HEAD | `/v1/plugin-removal/log` | The same for the last plugin removal |
 | GET, HEAD | `/v1/soundcard` | The sound card object below |
 | GET, HEAD | `/v1/timezones` | `{"timezones": ["Africa/Abidjan", …, "UTC"]}`, the zones to choose from for `set_timezone`, on a streamer that offers it |
+| GET, HEAD | `/v1/network` | The connections and the last address change, on a streamer that offers `set_ipv4`; see [Fixed addresses](#fixed-addresses) |
+| GET, HEAD | `/v1/saved_networks` | The Wi-Fi networks the streamer has saved, on a streamer that offers `forget_network`; see [Saved networks](#saved-networks) |
 | POST | `/v1/actions/restart_core` | 202 `{"action": "restart_core"}` once systemd has queued the restart |
 | POST | `/v1/actions/reboot` | 202 `{"action": "reboot"}`, then the streamer reboots |
 | POST | `/v1/actions/poweroff` | 202 `{"action": "poweroff"}`, then the streamer powers off |
@@ -234,6 +247,9 @@ invokes systemd.
 | POST | `/v1/actions/remove_plugin` | 202 `{"action": "remove_plugin", "package": "..."}` once the removal has been queued; the body also names the `package` |
 | POST | `/v1/actions/set_soundcard` | 202 `{"action": "set_soundcard", "reboot": true}` once the card is set up; when `reboot` is true, the streamer then restarts |
 | POST | `/v1/actions/set_timezone` | 202 `{"action": "set_timezone", "timezone": "Asia/Kolkata"}` once the streamer is on that zone; the body also names the `timezone` |
+| POST | `/v1/actions/set_ipv4` | 202 with the change's `token` before the connection changes, or with `state` `kept` once Ethernet with nothing up has saved them; the body names the `interface` and its new settings |
+| POST | `/v1/actions/confirm_ipv4` | 202 once a fixed address is saved; sent to the streamer at that address, with the `token` |
+| POST | `/v1/actions/forget_network` | 202 `{"action": "forget_network", "ssid": "Cafe"}` once its profiles are deleted; the body names the `ssid` |
 | OPTIONS | any API path | CORS preflight |
 
 The three sleep-timer routes require `poweroff_schedule: true` in `/info`.
@@ -297,7 +313,9 @@ An action's body names the streamer. On a streamer with Core it is
 `{"server_id": "<id from /info>"}`, and may add the `renderer_id` too. On a
 streamer that runs only a renderer it is `{"renderer_id": "<id from /info>"}`.
 While `/info` reports neither, it is `{}`. `remove_plugin` adds `"package"`
-and `set_timezone` adds `"timezone"`, and no other action accepts either:
+and `set_timezone` adds `"timezone"`, and no other action accepts either.
+`set_ipv4` and `confirm_ipv4` take the fields
+[Fixed addresses](#fixed-addresses) lists:
 
 ```sh
 curl -H 'Content-Type: application/json' \
@@ -532,13 +550,141 @@ timedated reads it, so a zone set with `dietpi-config` shows there too.
 `GET /v1/timezones` lists UTC and every zone in tzdata's `zone.tab` that the
 streamer has, sorted: one per country and region, the list people choose from.
 
+## Fixed addresses
+
+A streamer usually gets its address from the router, which can hand it a
+different one later and leave bookmarks and firewall rules pointing nowhere.
+`set_ipv4` gives one of its connections a fixed IPv4 address instead, or
+hands it back to DHCP. It is offered where NetworkManager runs the network.
+IPv6 keeps whatever its profile says.
+
+**`GET /v1/network`** lists the managed Ethernet and Wi-Fi interfaces,
+Ethernet first, and whether each is `connected`. For a connected interface,
+`connection` is the profile it is up with, or `null` while what is up gets
+its address some other way, as the setup hotspot does. For Ethernet with
+nothing up, it is the profile the interface is bringing up, as it is while
+it waits for DHCP, else the saved one it would come up with: one bound to it
+by name, else one for any Ethernet device its hardware address allows, the
+last used first; `null` if it has none yet. `ipv4` is what the
+profile says, and `current` what the interface holds now:
+
+```json
+{"interfaces": [
+  {"interface": "end0", "kind": "wired", "connected": false, "connection": {
+    "name": "Wired connection 1",
+    "ipv4": {"method": "auto", "address": null, "prefix": null, "gateway": null, "dns": []},
+    "current": {"address": null, "prefix": null, "gateway": null, "dns": []}}},
+  {"interface": "wlan0", "kind": "wifi", "connected": true, "connection": {
+    "name": "Kalinka setup 3d6aea79", "ssid": "Home",
+    "ipv4": {"method": "auto", "address": null, "prefix": null, "gateway": null, "dns": []},
+    "current": {"address": "192.168.1.24", "prefix": 24, "gateway": "192.168.1.1", "dns": ["192.168.1.1"]}}}],
+ "change": {"state": "confirming", "interface": "wlan0", "method": "manual",
+            "address": "192.168.1.50", "remaining_seconds": 97, "reason": null}}
+```
+
+`change` is the last change since the supervisor started, or `null`. Its
+`state` is `applying`, `confirming`, `reverting`, `kept` or `reverted`;
+`address` is where it is confirmed, which for an automatic change stays
+`null` until DHCP gives one; `remaining_seconds` counts down while it is
+`confirming`, and `reason` says
+why a change was reverted: `not_applied` (NetworkManager refused it),
+`not_confirmed`, `no_address` (DHCP gave none), `not_saved` or `interrupted`
+(the supervisor stopped during the change). The token is never listed.
+
+**`set_ipv4`** takes the streamer's identity, the `interface`, and a
+`method`. `auto` takes nothing else. `manual` takes the `address` and its
+`prefix`, from 8 to 30, which must make the address a host on its network
+(not the network's own address or its broadcast address, nor a loopback,
+link-local, multicast or reserved one); an optional `gateway`, another host
+on that network; and `dns`, up to three name servers. Each part has its own
+refusal, so a client can point at the field that is wrong:
+
+```sh
+curl -H 'Content-Type: application/json' \
+  -d '{"server_id": "…", "interface": "wlan0", "method": "manual",
+       "address": "192.168.1.50", "prefix": 24, "gateway": "192.168.1.1",
+       "dns": ["192.168.1.1"]}' \
+  http://192.168.1.24:8001/v1/actions/set_ipv4
+```
+
+The reply comes before anything changes, since the change can take away the
+address it would travel by: `{"action": "set_ipv4", "interface": "wlan0",
+"method": "manual", "address": "192.168.1.50", "token": "…",
+"confirm_within": 120}`. The supervisor then reapplies the running
+connection with the new settings, and with the address it had as well, so a
+client can follow the change from where it started. NetworkManager does that
+without touching the saved profile, and takes the saved one back the next
+time the connection comes up.
+
+A change is kept once `confirm_ipv4` arrives **at the new address** with the
+token, `{"server_id": "…", "token": "…"}`, within `confirm_within` seconds.
+Arriving there proves a client can reach the streamer at it. A confirmation
+by any other address is `wrong_address`.
+
+- **A fixed address** is known from the start. The page navigates to
+  `http://<address>:8001/` with the token in the URL fragment, which the
+  browser never sends, and confirms from there.
+- **An automatic address** is known once DHCP gives one, within 60 seconds,
+  or the change is reverted. The client watches `GET /v1/network` at the old
+  address until `change.address` names it, then confirms there within the
+  2 minutes that follow; `confirm_within` is 180, the two together.
+
+The player can send its user to the page with `then=player` beside the
+token in the fragment; once the change is kept, the page opens the player
+on the same host, at Core's port.
+
+**Ethernet with nothing up** has no connection to try a change on, and none
+to lose, so `set_ipv4` saves the settings to the profile it would come up
+with straight away, making one bound to the interface if there is none. A
+profile still coming up, as one waiting for a DHCP server that is not there
+is, is brought up again with them, so they take effect at once. The
+reply says so, with no token: `{"action": "set_ipv4", "interface": "end0",
+"method": "manual", "address": "192.168.1.50", "state": "kept", "token":
+null, "confirm_within": 0}`. A change on a connection that is up has `state`
+`applying`. Wi-Fi with nothing up is `no_connection`.
+
+Keeping writes the profile to disk, then reapplies it, which drops the old
+address. Until then the change holds the network:
+reboot, power-off, reinstall, a sound card change and another address change
+are refused with `network_change_in_progress`, and nearby setup refuses a
+join, a change of network and switching Wi-Fi off or on as `busy`. Where
+Core listens on one interface, the control API listens at every IPv4
+address the interface has, so the confirmation reaches it at the new
+address while the old one is still there. A change not kept in time
+goes back to the saved profile, and so does one the supervisor was in the
+middle of when it stopped, as soon as it starts again. A reboot reverts it
+too, since nothing was saved. If Core listens on the interface that changed,
+rather than on every interface, the supervisor restarts it once the change
+is kept, because Core binds the address its interface had when it started;
+a restart refused for now, as one moments before is, is asked for again
+until it runs.
+
+## Saved networks
+
+Each Wi-Fi network the streamer joins is saved, so it can join it again
+after a reboot or once it comes back in range. Where NetworkManager runs the
+network, the supervisor lists them and can forget one.
+
+**`GET /v1/saved_networks`** lists each network once, however many times it
+was joined, the one in use first, then the last used:
+
+```json
+{"networks": [{"ssid": "Home", "in_use": true}, {"ssid": "Cafe", "in_use": false}]}
+```
+
+**`forget_network`** takes the streamer's identity and the `ssid`, and
+deletes every profile saved for it. It refuses the network in use with
+`network_in_use`, since that would drop the streamer off it, and one never
+saved with `unknown_network`. Like an address change, it waits for a Wi-Fi
+join or an address change to finish.
+
 ## Refusals
 
 Every error has Core's shape, `{"detail": {"code": "...", "message": "..."}}`:
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `invalid_request` | The body is not a JSON object with only the streamer's identity and, for `set_soundcard`, a `soundcard` name, for `remove_plugin`, a `package`, or, for `set_timezone`, a `timezone` name, or is over 1 KiB |
+| 400 | `invalid_request` | The body is not a JSON object with only the streamer's identity and, for `set_soundcard`, a `soundcard` name, for `remove_plugin`, a `package`, for `set_timezone`, a `timezone` name, for `set_ipv4`, an `interface` and a `method` of `auto` (alone) or `manual`, for `confirm_ipv4`, a `token`, or, for `forget_network`, an `ssid`, or is over 1 KiB |
 | 400 | `unknown_timezone` | A time zone the streamer's tzdata has neither as a zone nor as a link to one |
 | 403 | `not_local` | The peer is not on a local network |
 | 403 | `host_not_allowed` | The `Host` name could be a DNS-rebinding page's |
@@ -551,13 +697,21 @@ Every error has Core's shape, `{"detail": {"code": "...", "message": "..."}}`:
 | 409 | `upgrade_in_progress` | `kalinka-reinstall.service`, `kalinka-plugin-removal.service`, `kalinka-upgrade.service` or `kalinka-renderer-upgrade.service` is running, stopping or queued |
 | 400 | `invalid_package` | `remove_plugin` named something other than a `kalinka-plugin-*` package, or named the SDK |
 | 409 | `not_installed` | `remove_plugin` named a package dpkg does not list as installed |
-| 409 | `network_change_in_progress` | Reboot, power-off or reinstall while nearby setup is joining a network or rolling one back |
+| 409 | `network_change_in_progress` | Reboot, power-off, reinstall, a sound card change, an address change or forgetting a network while nearby setup is joining a network or rolling one back, or while an address change waits to be kept |
+| 409 | `no_connection` | `set_ipv4` named an interface with no connection that can change |
+| 409 | `network_in_use` | `forget_network` named the network the streamer is connected to |
+| 404 | `unknown_network` | `forget_network` named a network the streamer has not saved |
+| 409 | `no_change` | `confirm_ipv4` with a token of no fixed address waiting to be kept |
+| 409 | `wrong_address` | `confirm_ipv4` that did not arrive at the new address |
+| 409 | `not_kept` | The new address was confirmed, but could not be saved; the streamer went back to its saved settings |
 | 415 | `unsupported_media_type` | An action without `Content-Type: application/json` |
 | 422 | `unknown_soundcard` | A sound card this streamer does not offer |
+| 422 | `invalid_address`, `invalid_gateway`, `invalid_dns` | That part of a fixed address breaks the rules in [Fixed addresses](#fixed-addresses) |
 | 429 | `too_soon` | A `restart_core` within 15 s of one that succeeded; `Retry-After` says when |
 | 500 | `log_unreadable` | The reinstall or removal log exists but could not be read |
 | 500 | `soundcard_failed` | The sound card helper failed; the supervisor's journal has its output |
 | 503 | `unavailable` | systemd or timedated did not answer, or refused |
+| 503 | `network_unavailable` | NetworkManager did not answer, or the change could not be recorded |
 
 The upgrade refusal protects package installs. The upgrade and reinstall
 units run apt or pip with no timeout, and cutting them off can leave a broken
@@ -565,8 +719,8 @@ installation. A wedged one needs SSH or a power cycle. Core itself starting
 does **not** block a reboot or a reinstall, because a `bootstrap.sh` stuck
 installing packages is one of the main reasons to use either.
 
-Reboot, power-off, reinstall and a sound card change wait for a Wi-Fi join
-or rollback to finish. A restart of Core and a time zone change do not, as
+Reboot, power-off, reinstall, a sound card change and an address change wait
+for a Wi-Fi join or rollback, or an address change, to finish. A restart of Core and a time zone change do not, as
 they leave the network alone.
 
 ## Where it listens
@@ -576,7 +730,8 @@ configuration file. The file is reread when it changes, checked every two
 seconds:
 
 - **Interface.** `base_config.server.interface` set to `all` (the default)
-  binds `0.0.0.0:8001`. A named interface binds that interface's IPv4 address.
+  binds `0.0.0.0:8001`. A named interface binds each of that interface's IPv4
+  addresses, as it holds two while a new address is tried.
   Until the interface has one, the API waits rather than failing.
 - **Port.** If Core is configured to use the API's own port, the API
   releases it and waits until Core moves. The API must never stop Core from
@@ -700,6 +855,12 @@ belongs in that change's threat model.
   - the time zone: the names accepted, links resolved through `tzdata.zi`,
     the zone list and the current zone against a staged tzdata, and the
     timedated call and the display's restart against fake buses;
+  - fixed addresses: the rules for an address, gateway and name servers; a
+    change kept on confirmation at the new address, a lease's included, and
+    reverted when unconfirmed, refused, unsaved or left open by a stopped
+    supervisor; and the NetworkManager calls against a fake bus in the
+    shapes NetworkManager 1.52 answers with: a trial that reapplies without
+    saving, a keep that saves without secrets, and a revert;
   - the dashboard against a staged streamer;
   - the binding, and the composed process serving and stopping.
 

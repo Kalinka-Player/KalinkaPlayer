@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"kalinka/supervisor/internal/addressing"
 	"kalinka/supervisor/internal/control"
 	"kalinka/supervisor/internal/coreconf"
 	"kalinka/supervisor/internal/dashboard"
@@ -35,6 +37,8 @@ const (
 	defaultListenPort = 8001
 	dietpiConfig      = "/boot/dietpi.txt"
 	tick              = 2 * time.Second
+	// coreRestartRetry is the least wait before asking again for a Core restart refused for now.
+	coreRestartRetry = 5 * time.Second
 )
 
 type options struct {
@@ -150,6 +154,39 @@ func systemdFor(o options) control.Systemd {
 	return control.NewSystemdBus()
 }
 
+func newAddressChanges(state string, simulated bool, kept func(iface string)) (*addressing.Changes, addressing.Saved) {
+	if simulated {
+		return addressing.NewSimulated(state), addressing.NewSimulatedSaved()
+	}
+	network := addressing.NewNetworkManager()
+	return addressing.New(network, state, kept), network
+}
+
+// restartCore moves Core, which binds the address its interface had when it
+// started, to the one the interface was given. A restart refused for now, as
+// one moments ago or another action under way is, is asked for again until
+// the controller takes it or ctx ends; after is time.After but in tests.
+func restartCore(ctx context.Context, controller *control.Controller, after func(time.Duration) <-chan time.Time) {
+	for {
+		op, err := controller.Begin(ctx, control.Request{Action: control.RestartCore})
+		if err == nil {
+			_, err = op.Run(ctx)
+		}
+		var refusal *control.Refusal
+		if err == nil || !errors.As(err, &refusal) || refusal.Code == control.CodeShuttingDown || refusal.Code == control.CodeUnavailable {
+			if err != nil {
+				slog.Warn("Core keeps its old address until it restarts", "error", err)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-after(max(refusal.RetryAfter, coreRestartRetry)):
+		}
+	}
+}
+
 func run(ctx context.Context, o options, setupOn, apiOn bool) error {
 	if err := system.PrivateDir(o.Runtime); err != nil {
 		return err
@@ -183,13 +220,29 @@ func run(ctx context.Context, o options, setupOn, apiOn bool) error {
 	defer components.Wait()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var controller *control.Controller
+	var changes *addressing.Changes
+	var saved control.SavedNetworks
+	if apiOn && o.Backend == "nm" {
+		var networks addressing.Saved
+		changes, networks = newAddressChanges(o.State, simulated, func(iface string) {
+			if core.Current().Interface == iface {
+				components.Go(func() { restartCore(ctx, controller, time.After) })
+			}
+		})
+		saved = networks
+	}
 	setup := &componentState{name: "Nearby setup"}
 	var service *provision.Service
-	var network control.NetworkActivity
+	var network control.NetworkActivities
 	var networkSetup control.NetworkSetup
 	if setupOn {
-		service = provision.New(o.Options, func() uint16 { return uint16(corePort()) })
-		network = service
+		options := o.Options
+		if changes != nil {
+			options.Elsewhere = changes.ChangingNetwork
+		}
+		service = provision.New(options, func() uint16 { return uint16(corePort()) })
+		network = append(network, service)
 		networkSetup = service
 		components.Go(func() {
 			supervise(ctx, component{
@@ -219,7 +272,12 @@ func run(ctx context.Context, o options, setupOn, apiOn bool) error {
 		components.Go(func() { board.Run(ctx, 5*time.Second) })
 		cards := soundcard.New("/", soundcard.OpenI2C)
 		removals := control.NewPluginRemovals(o.State)
-		controller := control.NewController(control.Config{
+		var addresses control.Addressing
+		if changes != nil {
+			network = append(network, changes)
+			addresses = changes
+		}
+		controller = control.NewController(control.Config{
 			Systemd:    systemd,
 			Network:    network,
 			Reinstalls: reinstalls,
@@ -229,6 +287,9 @@ func run(ctx context.Context, o options, setupOn, apiOn bool) error {
 			Timezone:   timezone.NewSetter(simulated),
 			Now:        time.Now,
 		})
+		if changes != nil {
+			components.Go(func() { changes.Run(ctx) })
+		}
 		var powerSaving control.WiFiPowerSaving
 		if o.Backend == "nm" {
 			powerSaving = wifi.NewPowerSaving("/", simulated)
@@ -254,6 +315,8 @@ func run(ctx context.Context, o options, setupOn, apiOn bool) error {
 			Reinstalls:      reinstalls,
 			Removals:        removals,
 			WiFiPowerSaving: powerSaving,
+			Addressing:      addresses,
+			SavedNetworks:   saved,
 			Simulated:       simulated,
 		}))
 		defer binding.Close()

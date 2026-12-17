@@ -164,6 +164,49 @@
         {{if eq .Result "saved"}}<p class="notice notice-wait" role="status">Wi-Fi power saving will be {{.State}} from the next time this streamer connects or restarts. The running connection could not be changed now.</p>{{end}}
         {{if $.Simulated}}<p class="notice notice-wait">Preview mode: the choice is simulated. No network setting changes.</p>{{end}}
         {{end}}
+        <div id="addresses" {{if .Simulated}}data-simulated{{end}} hidden>
+          <h3>IP addresses</h3>
+          <div id="address-rows"></div>
+          <p class="notice" id="address-change" role="status" hidden></p>
+          <p class="footnote">A fixed address keeps the streamer at the same IP address. Choose one your router does not hand out to other devices.</p>
+          {{if .Simulated}}<p class="notice notice-wait">Preview mode: address changes are simulated. No network setting changes.</p>{{end}}
+        </div>
+        <dialog class="sheet" id="address-dialog" aria-labelledby="address-title">
+          <header>
+            <div>
+              <h2 class="sheet-title" id="address-title" tabindex="-1"></h2>
+              <p id="address-connection"></p>
+            </div>
+            <button class="sheet-close" id="address-close" type="button" aria-label="Close">
+              <svg class="glyph" aria-hidden="true"><use href="#i-close"/></svg>
+            </button>
+          </header>
+          <form class="sheet-body" id="address-form" novalidate>
+            <fieldset class="choices" aria-label="How the streamer gets its address">
+              <label>
+                <input type="radio" name="address-method" value="auto" checked>
+                <span><strong>Automatic (DHCP)</strong>Your router assigns the address. It can change over time.</span>
+              </label>
+              <label>
+                <input type="radio" name="address-method" value="manual">
+                <span><strong>Fixed address</strong>The streamer always uses the address you enter.</span>
+              </label>
+            </fieldset>
+            <div class="fields" id="address-fixed" hidden>
+              <label class="wide">IP address<input id="address-ip" inputmode="decimal" autocomplete="off" spellcheck="false" required></label>
+              <label class="wide">Subnet mask<select id="address-prefix"></select></label>
+              <label class="wide">Gateway<input id="address-gateway" inputmode="decimal" autocomplete="off" spellcheck="false"></label>
+              <label>DNS server<input id="address-dns1" inputmode="decimal" autocomplete="off" spellcheck="false"></label>
+              <label>Second DNS server<input id="address-dns2" inputmode="decimal" autocomplete="off" spellcheck="false"></label>
+            </div>
+            <p id="address-hint"></p>
+            <p class="notice notice-error" role="alert" id="address-error" hidden></p>
+          </form>
+          <footer>
+            <button class="button neutral" type="button" id="address-cancel">Cancel</button>
+            <button class="button accent" type="submit" form="address-form" id="address-apply">Apply</button>
+          </footer>
+        </dialog>
         <div id="network-setup">
           <a class="shortcut" href="/setup" target="_blank" rel="noopener">Network setup <svg class="glyph" aria-hidden="true"><use href="#i-open"/></svg></a>
         </div>
@@ -244,7 +287,7 @@
                   <p>You’ll need this key to restore your backup. The next step shows how to copy it from your SD card or USB drive.</p>
                 </div>
               </div>
-              <fieldset class="backup-scopes" aria-label="What to back up">
+              <fieldset class="choices" aria-label="What to back up">
                 <label>
                   <input type="radio" name="backup-mode" value="full" id="backup-full" checked>
                   <span>

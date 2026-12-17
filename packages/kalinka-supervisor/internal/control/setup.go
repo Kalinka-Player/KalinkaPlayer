@@ -150,6 +150,7 @@ func (h *handler) setupCommand(w http.ResponseWriter, r *http.Request) string {
 	}
 	defer clear(raw)
 	var command struct {
+		identity
 		Version int    `json:"v"`
 		Op      string `json:"op"`
 		Name    string `json:"name"`
@@ -170,7 +171,8 @@ func (h *handler) setupCommand(w http.ResponseWriter, r *http.Request) string {
 	case command.Op == "enable_wifi":
 		err = h.cfg.NetworkSetup.EnableWiFi(r.Context())
 	case command.Op == "disable_wifi":
-		if h.coord == nil || !sameOrigin(r) {
+		// The dashboard's own page needs no identity; the player names the server it means.
+		if h.coord == nil || !sameOrigin(r) && (command.ServerID == nil || !h.identified(command.identity)) {
 			return fail(w, "origin_not_allowed")
 		}
 		if !h.wiredDashboard(r) {

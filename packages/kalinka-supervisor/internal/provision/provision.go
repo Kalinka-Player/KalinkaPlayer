@@ -32,6 +32,9 @@ type Options struct {
 	TestResult, TestAddress                      string
 	// KeepCountry leaves the host's Wi-Fi country alone, as a laptop under test needs.
 	KeepCountry bool
+	// Elsewhere reports a network change made outside nearby setup, such as
+	// an address being tried, which a join or a radio switch would undo.
+	Elsewhere func() bool
 }
 
 // Service runs nearby setup until it fails or its context ends. Run is called
@@ -185,7 +188,7 @@ func (s *Service) Run(ctx context.Context) error {
 			}
 		}
 	}
-	m := machine.New(ctx, backend, machine.Config{IdentityFile: o.IdentityFile, Marker: marker, Port: s.port, Test: o.Test, AlwaysAdvertise: o.AlwaysAdvertise})
+	m := machine.New(ctx, backend, machine.Config{IdentityFile: o.IdentityFile, Marker: marker, Port: s.port, Test: o.Test, AlwaysAdvertise: o.AlwaysAdvertise, Elsewhere: o.Elsewhere})
 	s.machine.Store(m)
 	defer s.machine.Store(nil)
 	// Closing waits out a rollback, which must stay visible to ChangingNetwork until then.

@@ -330,24 +330,32 @@ func TestDisableWiFiRequiresWiredDashboard(t *testing.T) {
 	const wired = "192.168.1.30"
 	const wireless = "192.168.1.40"
 	const dashboard = "http://kalinka.local:8001"
+	const player = "http://kalinka.local:8000"
+	serverID := filepath.Join(t.TempDir(), "server_id")
+	if err := os.WriteFile(serverID, []byte("srv-1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
-		name, addr, origin, routes string
-		activation                 bool
-		status                     int
+		name, addr, origin, routes, body string
+		activation                       bool
+		status                           int
 	}{
-		{"wired", wired, dashboard, wifitest.EthDefault, false, 202},
-		{"wireless", wireless, dashboard, wifitest.EthDefault + wifitest.WlanDefault, false, 409},
-		{"no route", wired, dashboard, wifitest.WlanDefault, false, 409},
-		{"no socket", "", dashboard, wifitest.EthDefault, false, 409},
-		{"no origin", wired, "", wifitest.EthDefault, false, 403},
-		{"player origin", wired, "http://kalinka.local:8000", wifitest.EthDefault, false, 403},
-		{"activation listener", wired, dashboard, wifitest.EthDefault, true, 403},
+		{"wired", wired, dashboard, wifitest.EthDefault, "", false, 202},
+		{"the player naming the server", wired, player, wifitest.EthDefault, `,"server_id":"srv-1"`, false, 202},
+		{"the player naming another server", wired, player, wifitest.EthDefault, `,"server_id":"srv-2"`, false, 403},
+		{"the player over Wi-Fi", wireless, player, wifitest.EthDefault + wifitest.WlanDefault, `,"server_id":"srv-1"`, false, 409},
+		{"wireless", wireless, dashboard, wifitest.EthDefault + wifitest.WlanDefault, "", false, 409},
+		{"no route", wired, dashboard, wifitest.WlanDefault, "", false, 409},
+		{"no socket", "", dashboard, wifitest.EthDefault, "", false, 409},
+		{"no origin", wired, "", wifitest.EthDefault, "", false, 403},
+		{"the player without an identity", wired, player, wifitest.EthDefault, "", false, 403},
+		{"activation listener", wired, dashboard, wifitest.EthDefault, "", true, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := machine.New(context.Background(), &wifi.DryRun{}, machine.Config{})
 			defer m.Close()
 			setup := &switchSetup{setupFake: setupFake{m}}
-			h := NewHandler(&fakeCoordinator{}, HandlerConfig{CorePort: func() int { return 8000 }, NetworkSetup: setup}).(*handler)
+			h := NewHandler(&fakeCoordinator{}, HandlerConfig{CorePort: func() int { return 8000 }, NetworkSetup: setup, ServerIDFile: serverID}).(*handler)
 			if tc.activation {
 				h.coord = nil
 			}
@@ -369,7 +377,7 @@ func TestDisableWiFiRequiresWiredDashboard(t *testing.T) {
 					t.Fatalf("unexpected availability: %d %s", res.Code, res.Body.String())
 				}
 			}
-			res := serve(h, "POST", "/v1/setup", `{"v":1,"op":"disable_wifi"}`, edit)
+			res := serve(h, "POST", "/v1/setup", `{"v":1,"op":"disable_wifi"`+tc.body+`}`, edit)
 			wantCalls := 0
 			if tc.status == 202 {
 				wantCalls = 1

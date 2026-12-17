@@ -307,6 +307,7 @@ function renderStatus() {
   if (status) open.href = `${location.protocol}//${location.hostname}:${status.core_port}/`;
   renderNotices();
   renderConnection();
+  renderAddresses();
   lockActions();
   byId("soundcard-apply").disabled = locked() || !soundcardChanged();
   renderTimezone();
@@ -411,6 +412,7 @@ function initNavigation() {
   window.addEventListener("hashchange", () => {
     closeConfirm();
     closeMenu();
+    if (byId("address-dialog").open) closeAddress();
     const backup = byId("backup-dialog");
     if (backup?.open) {
       // Back can hide the dialog's parent. Allow a pending restore to cancel
@@ -511,7 +513,298 @@ async function refreshNetwork() {
   renderConnection();
 }
 
+let addresses = null;
+let hostName = "";
+let editing = null;
+// A change being sent goes on whatever the page does, so the dialog stays until the answer.
+let applyingAddress = false;
+
+const CHANGE_REASONS = {
+  not_applied: "The network service refused the new settings.",
+  not_confirmed: "The new address was not confirmed in time.",
+  no_address: "The router did not give the streamer an address.",
+  not_saved: "The new settings could not be saved.",
+  interrupted: "The supervisor restarted during the change.",
+};
+
+function changeOpen() {
+  return ["applying", "confirming", "reverting"].includes(addresses?.change?.state);
+}
+
+function interfaceLabel(iface) {
+  const label = iface.kind === "wifi" ? "Wi-Fi" : "Ethernet";
+  const alike = addresses.interfaces.filter((other) => other.kind === iface.kind).length;
+  return alike > 1 ? `${label} (${iface.interface})` : label;
+}
+
+// The streamer's name on the network, which follows it to any address.
+function nameAddress() {
+  const port = location.port ? `:${location.port}` : "";
+  return hostName ? `http://${hostName}.local${port}` : "the streamer by its .local name";
+}
+
+function mask(prefix) {
+  const bits = (0xffffffff << (32 - prefix)) >>> 0;
+  return [24, 16, 8, 0].map((shift) => (bits >>> shift) & 255).join(".");
+}
+
+function addressRow(iface) {
+  const row = document.createElement("div");
+  row.className = "line";
+  const text = document.createElement("div");
+  const name = document.createElement("h4");
+  name.textContent = interfaceLabel(iface);
+  const detail = document.createElement("p");
+  const c = iface.connection;
+  const method = c && (c.ipv4.method === "manual" ? `Fixed ${c.ipv4.address}` : "Automatic");
+  detail.textContent = iface.connected && c
+    ? [method, c.current.address !== c.ipv4.address && c.current.address, c.ssid].filter(Boolean).join(" · ")
+    : [method, "Not connected"].filter(Boolean).join(" · ");
+  text.append(name, detail);
+  const change = document.createElement("button");
+  change.className = "button neutral";
+  change.type = "button";
+  change.textContent = "Change";
+  change.setAttribute("aria-label", `Change the ${name.textContent} address`);
+  change.disabled = !changeable(iface) || locked() || changeOpen();
+  change.addEventListener("click", () => openAddress(iface, change));
+  row.append(text, change);
+  return row;
+}
+
+// Ethernet with nothing up keeps its settings for when a cable goes in; Wi-Fi with nothing up has nowhere to keep them.
+function changeable(iface) {
+  return iface.connected ? Boolean(iface.connection) : iface.kind === "wired";
+}
+
+let addressesShown = "";
+function renderAddresses() {
+  byId("addresses").hidden = !addresses;
+  if (!addresses) return;
+  // Rebuilt only on a change, so a focused Change button keeps its focus.
+  const shown = JSON.stringify([addresses.interfaces, addresses.change?.state, addresses.change?.interface, locked()]);
+  if (shown === addressesShown) return;
+  addressesShown = shown;
+  byId("address-rows").replaceChildren(...addresses.interfaces.map(addressRow));
+  const note = byId("address-change");
+  const c = addresses.change;
+  note.hidden = !changeOpen();
+  if (!changeOpen()) return;
+  note.className = "notice notice-wait";
+  const label = interfaceLabel(addresses.interfaces.find((i) => i.interface === c.interface) || { kind: "", interface: c.interface });
+  note.textContent = c.state === "reverting" ? `The ${label} connection is going back to its saved settings.`
+    : `The ${label} connection is trying a new address. It goes back to its saved settings unless the change is confirmed.`;
+}
+
+async function refreshAddresses() {
+  try {
+    addresses = await getJSON("/v1/network");
+  } catch (_) {
+    return;
+  }
+  renderAddresses();
+}
+
+function addressMethod() {
+  return byId("address-form").elements["address-method"].value;
+}
+
+function describeAddress() {
+  const manual = addressMethod() === "manual";
+  const offline = editing && !editing.iface.connected;
+  byId("address-fixed").hidden = !manual;
+  const missing = [];
+  if (manual && !byId("address-gateway").value.trim()) missing.push("a gateway");
+  if (manual && !byId("address-dns1").value.trim() && !byId("address-dns2").value.trim()) missing.push("a DNS server");
+  byId("address-hint").textContent = missing.length
+    ? `Without ${missing.join(" or ")}, the streamer cannot reach streaming services or updates. It can still play music from your network.`
+    : offline ? "The streamer saves these settings now and uses them when a cable is connected."
+    : !manual
+      ? "Your router assigns the address. This page follows the streamer to it. If your device cannot reach it there, the streamer goes back to its current settings within 3 minutes."
+      : "After you apply, this page opens the streamer at its new address. If that fails, the streamer goes back to its current settings within 2 minutes.";
+}
+
+function openAddress(iface, opener) {
+  editing = { iface, opener };
+  const c = iface.connection;
+  const blank = { address: null, prefix: null, gateway: null, dns: [] };
+  const saved = !c ? blank : c.ipv4.method === "manual" ? c.ipv4 : c.current;
+  byId("address-title").textContent = `${interfaceLabel(iface)} address`;
+  byId("address-connection").textContent = !iface.connected ? "Not connected. The settings apply when a cable is connected."
+    : [c.ssid ? `Network ${c.ssid}` : c.name, c.current.address && `now ${c.current.address}`].filter(Boolean).join(" · ");
+  const form = byId("address-form");
+  form.elements["address-method"].value = c ? c.ipv4.method : "auto";
+  byId("address-ip").value = saved.address || "";
+  byId("address-prefix").value = String(saved.prefix || 24);
+  byId("address-gateway").value = saved.gateway || "";
+  byId("address-dns1").value = saved.dns[0] || "";
+  byId("address-dns2").value = saved.dns[1] || "";
+  byId("address-error").hidden = true;
+  byId("address-ip").removeAttribute("aria-invalid");
+  holdAddress(false);
+  describeAddress();
+  byId("address-dialog").showModal();
+  byId("address-title").focus();
+}
+
+function holdAddress(held) {
+  applyingAddress = held;
+  for (const id of ["address-apply", "address-cancel", "address-close"]) byId(id).disabled = held;
+}
+
+function closeAddress() {
+  if (applyingAddress) return;
+  byId("address-dialog").close();
+  editing?.opener.focus();
+  editing = null;
+}
+
+async function applyAddress(event) {
+  event.preventDefault();
+  const error = byId("address-error");
+  const method = addressMethod();
+  const { iface } = editing;
+  const body = { interface: iface.interface, method };
+  if (method === "manual") {
+    const ip = byId("address-ip");
+    if (!ip.value.trim()) {
+      ip.setAttribute("aria-invalid", "true");
+      error.textContent = "Enter the address the streamer should use.";
+      error.hidden = false;
+      ip.focus();
+      return;
+    }
+    body.address = ip.value.trim();
+    body.prefix = Number(byId("address-prefix").value);
+    const gateway = byId("address-gateway").value.trim();
+    if (gateway) body.gateway = gateway;
+    body.dns = [byId("address-dns1").value.trim(), byId("address-dns2").value.trim()].filter(Boolean);
+  }
+  holdAddress(true);
+  let result;
+  try {
+    result = await post("set_ipv4", body);
+  } catch (e) {
+    error.textContent = e.message;
+    error.hidden = false;
+    return;
+  } finally {
+    holdAddress(false);
+  }
+  const label = interfaceLabel(iface);
+  byId("address-dialog").close();
+  editing = null;
+  if (result.state === "kept") {
+    ++flow;
+    showProgress({ title: "Settings saved", body: "" });
+    finishProgress({ ok: true, title: "Settings saved", body: `The streamer uses them when ${label} is connected.` });
+    refreshAddresses();
+  } else if (method === "manual") followFixedAddress(result);
+  else followAutomaticAddress(result);
+}
+
+function followFixedAddress(result) {
+  // Time for the network to take the address, and for this page's server to listen on it.
+  moveTo(result.address, result.token, result.confirm_within, 5000);
+}
+
+// moveTo opens this page at the streamer's new address, which keeps the change token names.
+async function moveTo(address, token, within, settle) {
+  const step = ++flow;
+  const target = new URL(location.href);
+  // A preview moves to no address, so it confirms where it is.
+  if (!byId("addresses").hasAttribute("data-simulated")) target.hostname = address;
+  target.search = "";
+  // In the fragment, the token never reaches a server log or a Referer.
+  target.hash = `confirm_ipv4=${token}`;
+  showProgress({
+    title: `Moving to ${address}`,
+    body: `This page opens the streamer at its new address to keep it. If your device cannot reach that address, the streamer goes back to its previous settings within ${duration(within)} and answers here again.`,
+  });
+  await sleep(settle);
+  if (step !== flow) return;
+  // A page already at the new address would only change its fragment, and load nothing.
+  if (target.origin === location.origin) confirmAddress(token);
+  else location.assign(target);
+}
+
+async function followAutomaticAddress(result) {
+  const step = ++flow;
+  showProgress({
+    title: "Switching to an automatic address",
+    body: "The streamer is asking your router for an address. This page follows it there.",
+  });
+  const started = Date.now();
+  while (step === flow) {
+    await sleep(2000);
+    let report = null;
+    try {
+      report = await getJSON("/v1/network");
+    } catch (_) {
+      // Its old address goes once the change settles, which another client may have done.
+    }
+    const c = report?.change;
+    if (c?.state === "confirming" && c.address) {
+      moveTo(c.address, result.token, c.remaining_seconds, 0);
+      return;
+    }
+    if (c?.state === "kept") {
+      addresses = report;
+      renderAddresses();
+      finishProgress({ ok: true, title: "Automatic address kept", body: "The router assigns the streamer its address from now on." });
+      return;
+    }
+    if (c?.state === "reverted") {
+      addresses = report;
+      renderAddresses();
+      finishProgress({ ok: false, title: "The fixed address stays", body: `${CHANGE_REASONS[c.reason] || "The change did not work."} The streamer went back to its previous settings.` });
+      return;
+    }
+    if (Date.now() - started > (result.confirm_within + 30) * 1000) {
+      finishProgress({ ok: true, title: "The streamer has a new address", body: `This address no longer answers. Open ${nameAddress()} to reach the streamer.` });
+      return;
+    }
+  }
+}
+
+async function confirmAddress(token, thenPlayer = false) {
+  ++flow;
+  showProgress({ title: "Keeping the new address", body: "The streamer answered at its new address. Saving the settings…" });
+  try {
+    const result = await post("confirm_ipv4", { token });
+    await Promise.all([refreshDashboard(), refreshStatus()]);
+    if (thenPlayer && status?.core === "active") {
+      showProgress({ title: "New address kept", body: `The streamer now uses ${result.address}. Opening the player there…` });
+      location.assign(`${location.protocol}//${location.hostname}:${status.core_port}/`);
+      return;
+    }
+    finishProgress({ ok: true, title: "New address kept", body: `The streamer now uses ${result.address}. Update your bookmarks, or open it by name: ${nameAddress()}.` });
+  } catch (e) {
+    finishProgress({ ok: false, title: "The address was not kept", body: `${e.message.replace(/\.$/, "")}. The streamer goes back to its previous settings.` });
+  }
+  refreshAddresses();
+}
+
+function initAddresses() {
+  const select = byId("address-prefix");
+  for (let prefix = 30; prefix >= 8; prefix--) {
+    select.add(new Option(`${mask(prefix)} (/${prefix})`, String(prefix)));
+  }
+  const form = byId("address-form");
+  form.addEventListener("input", describeAddress);
+  form.addEventListener("change", describeAddress);
+  form.addEventListener("submit", applyAddress);
+  byId("address-ip").addEventListener("input", (e) => e.target.removeAttribute("aria-invalid"));
+  byId("address-close").addEventListener("click", closeAddress);
+  byId("address-cancel").addEventListener("click", closeAddress);
+  byId("address-dialog").addEventListener("cancel", (e) => {
+    e.preventDefault();
+    closeAddress();
+  });
+}
+
 function renderHero(h) {
+  hostName = h.hostname || "";
   byId("hero-title").textContent = h.hostname || "Kalinka";
   const model = h.model.replace(/ Rev [0-9.]+$/, "");
   const os = h.dietpi ? "DietPi " + h.dietpi : h.os.replace(/^Debian GNU\/Linux (\d+) \(.*\)$/, "Debian $1");
@@ -1350,7 +1643,7 @@ function initBackups() {
   byId("backup-close").onclick = dismiss;
   byId("backup-cancel").onclick = dismiss;
   byId("backup-done").onclick = dismiss;
-  dialog.querySelector(".backup-scopes").onchange = describeSize;
+  dialog.querySelector(".choices").onchange = describeSize;
   byId("backup-create").onclick = () => request("create");
   byId("backup-previous").onclick = () => request("previous");
   byId("backup-choose").onclick = () => file.click();
@@ -1368,7 +1661,13 @@ function initBackups() {
 }
 
 function init() {
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  const confirmation = fragment.get("confirm_ipv4");
+  // The player sends its user here to keep a change, and back once it is kept.
+  const thenPlayer = fragment.get("then") === "player";
+  if (confirmation) history.replaceState(null, "", `${location.pathname}#network`);
   initNavigation();
+  initAddresses();
   if (byId("backups")) initBackups();
   for (const button of document.querySelectorAll("[data-action]")) {
     button.addEventListener("click", () => {
@@ -1402,6 +1701,8 @@ function init() {
       renderStatus();
       poll(refreshSoundcard, 15000);
       loadTimezones();
+      if (i.actions.includes("set_ipv4")) poll(refreshAddresses, 15000);
+      if (confirmation) confirmAddress(confirmation, thenPlayer);
     })
     .catch(() => {
       byId("unreachable").hidden = false;

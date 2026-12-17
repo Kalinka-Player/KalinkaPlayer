@@ -31,6 +31,9 @@ type Config struct {
 	Test, AlwaysAdvertise                bool
 	Now                                  func() time.Time
 	BootGrace, LossGrace, HandoffTimeout time.Duration
+	// Elsewhere reports a network change made outside nearby setup, such as
+	// an address being tried, which a join or a radio switch would undo.
+	Elsewhere func() bool
 }
 
 // Machine serializes input and guards all state shared with backend workers.
@@ -135,7 +138,7 @@ func (m *Machine) changeRadio(parent context.Context, enable bool) error {
 		m.mu.Unlock()
 		return ErrClosed
 	}
-	if m.switchingRadio || m.state == protocol.Joining || m.scanState == "scanning" || m.resetting {
+	if m.switchingRadio || m.state == protocol.Joining || m.scanState == "scanning" || m.resetting || m.elsewhere() {
 		m.mu.Unlock()
 		return protocol.Busy
 	}
@@ -290,7 +293,13 @@ func (m *Machine) Command(device string, raw []byte) error {
 	return m.command(device, cmd)
 }
 
+func (m *Machine) elsewhere() bool { return m.cfg.Elsewhere != nil && m.cfg.Elsewhere() }
+
 func (m *Machine) command(device string, cmd protocol.Command) error {
+	if (cmd.Op == "join" || cmd.Op == "change_network") && m.elsewhere() {
+		cmd.Password.Clear()
+		return protocol.Busy
+	}
 	if cmd.Op == "change_network" {
 		m.owner = device
 		m.targetSSID = ""

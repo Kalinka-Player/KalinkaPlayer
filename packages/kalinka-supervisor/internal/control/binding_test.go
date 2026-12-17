@@ -3,8 +3,10 @@ package control
 import (
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,22 +27,27 @@ func (r *recordingListener) listen(addr string) (net.Listener, error) {
 	return net.Listen("tcp4", "127.0.0.1:0")
 }
 
-func newTestBinding(h http.Handler, addresses map[string]string) (*Binding, *recordingListener) {
+func newTestBinding(h http.Handler, addresses map[string][]string) (*Binding, *recordingListener) {
 	rec := &recordingListener{}
 	b := NewBinding(8001, h)
 	b.listen = rec.listen
-	b.resolve = func(iface string) (string, error) {
-		ip, ok := addresses[iface]
+	b.resolve = func(iface string) ([]string, error) {
+		ips, ok := addresses[iface]
 		if !ok {
-			return "", errors.New("no such interface")
+			return nil, errors.New("no such interface")
 		}
-		return ip, nil
+		return ips, nil
 	}
 	return b, rec
 }
 
+// bound is where b listens, in order.
+func (b *Binding) bound() string {
+	return strings.Join(slices.Sorted(maps.Keys(b.listeners)), ",")
+}
+
 func TestBindingFollowsCore(t *testing.T) {
-	addresses := map[string]string{"eth0": "192.168.1.5", "wlan0": ""}
+	addresses := map[string][]string{"eth0": {"192.168.1.5"}, "wlan0": nil}
 	b, rec := newTestBinding(http.NotFoundHandler(), addresses)
 	defer b.Close()
 	steps := []struct {
@@ -62,12 +69,35 @@ func TestBindingFollowsCore(t *testing.T) {
 		if got := b.Reconcile(step.core); got != step.status {
 			t.Fatalf("step %d: status %q", i, got)
 		}
-		if b.addr != step.bound {
-			t.Fatalf("step %d: bound to %q", i, b.addr)
+		if b.bound() != step.bound {
+			t.Fatalf("step %d: bound to %q", i, b.bound())
 		}
 		if got := rec.requested[before:]; strings.Join(got, ",") != strings.Join(step.listen, ",") {
 			t.Fatalf("step %d: listened on %v", i, got)
 		}
+	}
+}
+
+func TestBindingListensAtEveryAddressOfTheInterface(t *testing.T) {
+	addresses := map[string][]string{"eth0": {"192.168.1.5"}}
+	b, rec := newTestBinding(http.NotFoundHandler(), addresses)
+	defer b.Close()
+	core := coreconf.Config{Interface: "eth0", Port: 8000}
+	b.Reconcile(core)
+	first := b.listeners["192.168.1.5:8001"]
+	addresses["eth0"] = []string{"192.168.1.5", "192.168.1.60"}
+	if got := b.Reconcile(core); got != "listening on 192.168.1.5:8001, 192.168.1.60:8001" {
+		t.Fatalf("status %q", got)
+	}
+	addresses["eth0"] = []string{"192.168.1.60"}
+	if got := b.Reconcile(core); got != "listening on 192.168.1.60:8001" || b.bound() != "192.168.1.60:8001" {
+		t.Fatalf("status %q, bound %q", got, b.bound())
+	}
+	if want := []string{"192.168.1.5:8001", "192.168.1.60:8001"}; !slices.Equal(rec.requested, want) {
+		t.Fatalf("listened on %v; want %v", rec.requested, want)
+	}
+	if _, err := first.Accept(); err == nil {
+		t.Fatal("the listener of an address gone still accepts")
 	}
 }
 

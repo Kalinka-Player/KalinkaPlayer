@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -14,17 +15,22 @@ import (
 type Action string
 
 const (
-	RestartCore  Action = "restart_core"
-	Reboot       Action = "reboot"
-	PowerOff     Action = "poweroff"
-	Reinstall    Action = "reinstall"
-	SetSoundcard Action = "set_soundcard"
-	RemovePlugin Action = "remove_plugin"
-	SetTimezone  Action = "set_timezone"
+	RestartCore   Action = "restart_core"
+	Reboot        Action = "reboot"
+	PowerOff      Action = "poweroff"
+	Reinstall     Action = "reinstall"
+	SetSoundcard  Action = "set_soundcard"
+	RemovePlugin  Action = "remove_plugin"
+	SetTimezone   Action = "set_timezone"
+	SetIPv4       Action = "set_ipv4"
+	ForgetNetwork Action = "forget_network"
 )
 
 // Supported lists every action this protocol version serves, in the order /info reports them.
-var Supported = []Action{RestartCore, Reboot, PowerOff, Reinstall, SetSoundcard, RemovePlugin, SetTimezone}
+var Supported = []Action{RestartCore, Reboot, PowerOff, Reinstall, SetSoundcard, RemovePlugin, SetTimezone, SetIPv4, ForgetNetwork}
+
+// heldOnly are carried out by their handlers under Hold; the controller has nothing of its own to run for them.
+var heldOnly = []Action{SetIPv4, ForgetNetwork}
 
 // Request is an admitted action's input: the action, the card set_soundcard
 // makes the box's own, the installed plugin package remove_plugin takes away,
@@ -99,6 +105,13 @@ type NetworkActivity interface {
 	ChangingNetwork() bool
 }
 
+// NetworkActivities is changing the network while any of them is.
+type NetworkActivities []NetworkActivity
+
+func (n NetworkActivities) ChangingNetwork() bool {
+	return slices.ContainsFunc(n, NetworkActivity.ChangingNetwork)
+}
+
 // Operation is an admitted action. Exactly one Run must follow Begin. Run
 // names the shutdown the action ends in, or "" for none; a named one is
 // started by exactly one Shutdown, once the reply is on the wire. The
@@ -131,7 +144,7 @@ type Status struct {
 // Config is what a Controller drives and consults.
 type Config struct {
 	Systemd Systemd
-	// Network is nil when nearby setup is off.
+	// Network is what changes the network, such as nearby setup; nil for nothing.
 	Network    NetworkActivity
 	Reinstalls Record
 	Removals   PluginRemovals
@@ -171,6 +184,9 @@ func NewController(c Config) *Controller {
 
 // Begin admits r, or returns a *Refusal saying why it may not run now.
 func (c *Controller) Begin(ctx context.Context, r Request) (Operation, error) {
+	if slices.Contains(heldOnly, r.Action) {
+		return nil, refuse(CodeUnavailable)
+	}
 	if r.Action == RemovePlugin {
 		if !RemovablePackage(r.Package) {
 			return nil, refuse(CodeInvalidPackage)
@@ -179,14 +195,30 @@ func (c *Controller) Begin(ctx context.Context, r Request) (Operation, error) {
 			return nil, refuse(CodeNotInstalled)
 		}
 	}
-	if err := c.reserve(r.Action); err != nil {
-		return nil, err
-	}
-	if err := c.admit(ctx, r); err != nil {
-		c.release(nil)
+	if err := c.acquire(ctx, r); err != nil {
 		return nil, err
 	}
 	return &operation{c: c, req: r}, nil
+}
+
+// Hold admits r as Begin does, for an action its caller carries out itself;
+// nothing else is admitted until release.
+func (c *Controller) Hold(ctx context.Context, r Request) (release func(), err error) {
+	if err := c.acquire(ctx, r); err != nil {
+		return nil, err
+	}
+	return func() { c.release(nil) }, nil
+}
+
+func (c *Controller) acquire(ctx context.Context, r Request) error {
+	if err := c.reserve(r.Action); err != nil {
+		return err
+	}
+	if err := c.admit(ctx, r); err != nil {
+		c.release(nil)
+		return err
+	}
+	return nil
 }
 
 func (c *Controller) reserve(a Action) error {

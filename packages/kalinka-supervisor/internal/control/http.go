@@ -39,7 +39,17 @@ var outcomes = map[string]struct {
 	status  int
 	message string
 }{
-	"invalid_request":        {http.StatusBadRequest, "The request body must be a JSON object with only the streamer's identity and, for set_soundcard, a sound card name, for remove_plugin, a package name, for set_timezone, a time zone name, or, for schedule_poweroff, minutes of 30, 60 or 90"},
+	"invalid_request":        {http.StatusBadRequest, "The request body must be a JSON object with only the streamer's identity and, for set_soundcard, a sound card name, for remove_plugin, a package name, for set_timezone, a time zone name, for schedule_poweroff, minutes of 30, 60 or 90, for set_ipv4, an interface and a method of auto or manual, for confirm_ipv4, its token, or, for forget_network, an ssid"},
+	"invalid_address":        {http.StatusUnprocessableEntity, "The address must be a host on a network of /8 to /30, neither the network's own address nor its broadcast address"},
+	"invalid_gateway":        {http.StatusUnprocessableEntity, "The gateway must be another host on the address's network"},
+	"invalid_dns":            {http.StatusUnprocessableEntity, "Give up to three different IPv4 addresses of name servers"},
+	"no_connection":          {http.StatusConflict, "No connection is up on that interface; /v1/network lists the ones that can change"},
+	"no_change":              {http.StatusConflict, "No address change is waiting for this confirmation"},
+	"wrong_address":          {http.StatusConflict, "Confirm from the streamer's new address"},
+	"not_kept":               {http.StatusConflict, "The streamer could not keep the new settings and went back to its saved ones"},
+	"network_unavailable":    {http.StatusServiceUnavailable, "NetworkManager did not answer, or the change could not be recorded"},
+	"network_in_use":         {http.StatusConflict, "The streamer is connected to that network; join another before forgetting it"},
+	"unknown_network":        {http.StatusNotFound, "The streamer has no network of that name saved"},
 	"backup_mode":            {400, "Choose Settings only or Full recovery."},
 	"backup_key":             {409, "Cannot read or create kalinka-recovery.key. Check the boot drive. To restore, copy the original key to its boot partition while the streamer is off."},
 	"backup_invalid":         {422, "The backup is damaged or uses a different recovery key. Use the original kalinka-recovery.key on the boot partition."},
@@ -63,7 +73,7 @@ var outcomes = map[string]struct {
 	CodeBusy:                 {http.StatusConflict, "Another action is in progress"},
 	CodeShuttingDown:         {http.StatusConflict, "The streamer is already restarting or powering off"},
 	CodeUpgrade:              {http.StatusConflict, "An upgrade is installing packages; try again when it finishes"},
-	CodeNetworkChange:        {http.StatusConflict, "Nearby setup is changing the network; try again when it finishes"},
+	CodeNetworkChange:        {http.StatusConflict, "The streamer's network is changing; try again when that finishes"},
 	CodeTooSoon:              {http.StatusTooManyRequests, "Core was restarted moments ago"},
 	CodeUnavailable:          {http.StatusServiceUnavailable, "systemd did not carry out the request"},
 	CodeSoundcard:            {http.StatusInternalServerError, "The sound card could not be set up; the supervisor's journal says why"},
@@ -79,6 +89,8 @@ const pagePolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img
 // Coordinator admits and runs privileged operations; Controller is the production one.
 type Coordinator interface {
 	Begin(context.Context, Request) (Operation, error)
+	// Hold admits an action its caller carries out itself, until release.
+	Hold(context.Context, Request) (release func(), err error)
 	Status(context.Context) (Status, error)
 }
 
@@ -123,6 +135,10 @@ type HandlerConfig struct {
 	ServerName    ServerName
 	PowerOffTimer *PowerOffTimer
 	Backups       *Backups
+	// Addressing is nil where NetworkManager does not run the network.
+	Addressing Addressing
+	// SavedNetworks is nil where NetworkManager does not run the network.
+	SavedNetworks SavedNetworks
 }
 
 type handler struct {
@@ -247,6 +263,16 @@ func (h *handler) route(path string) (route, bool) {
 		return route{http.MethodGet, h.soundcard}, true
 	case path == "/v1/timezones" && slices.Contains(h.actions(), SetTimezone):
 		return route{http.MethodGet, h.timezones}, true
+	case path == "/v1/network" && h.cfg.Addressing != nil:
+		return route{http.MethodGet, h.network}, true
+	case path == "/v1/actions/set_ipv4" && h.cfg.Addressing != nil:
+		return route{http.MethodPost, h.setIPv4}, true
+	case path == "/v1/actions/confirm_ipv4" && h.cfg.Addressing != nil:
+		return route{http.MethodPost, h.confirmIPv4}, true
+	case path == "/v1/saved_networks" && h.cfg.SavedNetworks != nil:
+		return route{http.MethodGet, h.savedNetworks}, true
+	case path == "/v1/actions/forget_network" && h.cfg.SavedNetworks != nil:
+		return route{http.MethodPost, h.forgetNetwork}, true
 	case strings.HasPrefix(path, "/v1/actions/"):
 		a := Action(strings.TrimPrefix(path, "/v1/actions/"))
 		if !slices.Contains(h.actions(), a) {
@@ -261,8 +287,9 @@ func (h *handler) route(path string) (route, bool) {
 }
 
 // actions is what this box can do: one without Core has no Core to restart
-// or reinstall, only a Raspberry Pi has a sound card to choose, and only a
-// box with tzdata and timedated can change its time zone.
+// or reinstall, only a Raspberry Pi has a sound card to choose, only a box
+// with tzdata and timedated can change its time zone, and only one whose
+// network NetworkManager runs can change its addresses.
 func (h *handler) actions() []Action {
 	return slices.DeleteFunc(slices.Clone(Supported), func(a Action) bool {
 		switch a {
@@ -270,6 +297,10 @@ func (h *handler) actions() []Action {
 			return h.cfg.Soundcards == nil || !h.cfg.Soundcards.Supported()
 		case SetTimezone:
 			return h.cfg.Timezones == nil || !h.cfg.Timezones.Supported()
+		case SetIPv4:
+			return h.cfg.Addressing == nil
+		case ForgetNetwork:
+			return h.cfg.SavedNetworks == nil
 		}
 		return a.needsCore() && h.cfg.CoreInstalled != nil && !h.cfg.CoreInstalled()
 	})

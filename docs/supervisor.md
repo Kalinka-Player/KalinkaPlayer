@@ -180,7 +180,7 @@ listener, `wifi_can_disable` indicates whether the dashboard connection uses
 the address of an active physical Ethernet interface with a default route
 and the setup hotspot is off.
 
-`POST /v1/setup` accepts the existing unframed v1 JSON commands, an extra `{"v":1,"op":"open"}` to explicitly open a setup window on an online streamer, and the two renames above. `{"v":1,"op":"enable_wifi"}` explicitly enables Wi-Fi, including before opening setup. It completes within ten seconds and returns 202 on success, 409 with `busy` for an overlapping setup operation, or 409 with `radio_hard_blocked` for a hardware switch; other enable failures return 503. The dashboard can send `{"v":1,"op":"disable_wifi"}` from its own origin. Supervisor checks the local socket address again and returns 409 with `ethernet_required` if the connection is unsuitable. An active setup hotspot or network change returns 409 with `busy`. NetworkManager switches off Wi-Fi globally. DietPi soft-blocks the selected radio. Both preserve saved networks.
+`POST /v1/setup` accepts the existing unframed v1 JSON commands, an extra `{"v":1,"op":"open"}` to explicitly open a setup window on an online streamer, and the two renames above. `{"v":1,"op":"enable_wifi"}` explicitly enables Wi-Fi, including before opening setup. It completes within ten seconds and returns 202 on success, 409 with `busy` for an overlapping setup operation, or 409 with `radio_hard_blocked` for a hardware switch; other enable failures return 503. The dashboard can send `{"v":1,"op":"disable_wifi"}` from its own origin, and the player can send it with `"server_id"` naming the server. Supervisor checks the local socket address again and returns 409 with `ethernet_required` if the connection is unsuitable. An active setup hotspot or network change returns 409 with `busy`. NetworkManager switches off Wi-Fi globally. DietPi soft-blocks the selected radio. Both preserve saved networks.
 
 The existing BLE protocol is unchanged. Clients supply a random, stable
 `X-Kalinka-Setup-Client` of 16–64 ASCII letters/digits/hyphens. JSON bodies are limited to 512 bytes. The LAN endpoint
@@ -228,6 +228,7 @@ absent there.
 | `internal/dashboard` | What runs on the streamer and what it costs, from /proc, cgroups, dpkg and Core's environment; never from Core itself |
 | `internal/soundcard` | The sound cards a Pi can be set up for, which one it has, from the device tree, ALSA and the HAT's I2C bus, and applying a choice through the packaged helper |
 | `internal/timezone` | The zones the streamer's tzdata offers, the one `/etc/localtime` names, and setting one through systemd-timedated |
+| `internal/addressing` | A connection's IPv4 addresses through NetworkManager: tried, then kept or reverted, with a record that outlives a restart |
 | `internal/devicetree` | The board model and HAT identity the firmware leaves in the device tree |
 | `internal/coreconf` | Core's interface, port and identity, the renderer's identity, and whether Core is installed, read from files without either running |
 | `internal/dbusx` | The system-bus call surface shared by NetworkManager, systemd and timedated |
@@ -283,6 +284,12 @@ same adapter/interface.
   `/etc/NetworkManager/conf.d`, which the unit opens for writing. It then asks
   NetworkManager to reread its configuration over D-Bus and runs `iw` on the
   interface names sysfs lists. The only input is `on` or `off`.
+- An address change is a NetworkManager reapply of the running connection,
+  which leaves the saved profile alone, so a reboot or a supervisor that
+  stops mid-change brings the saved settings back. Only a confirmed change
+  is written to the profile, by NetworkManager over D-Bus, without its
+  secrets passing through the supervisor. The one file it writes is a record
+  of the open change in its state directory.
 - The control page and API answer local peers only, cannot be framed by other
   sites, and offer a closed set of typed actions;
   [their trust model](supervisor-control.md#trust-model) lists the rest.
