@@ -110,6 +110,24 @@ func TestEnablingWiFiExcludesSetupOperationsAndHonorsCancellation(t *testing.T) 
 	}
 }
 
+func TestAChangeElsewhereHoldsOffJoinsAndRadioSwitches(t *testing.T) {
+	changing := true
+	m := New(context.Background(), &fakeWifi{}, Config{Test: true, Elsewhere: func() bool { return changing }})
+	defer m.Close()
+	_, _ = m.Tick(context.Background())
+	for _, raw := range []string{joinCommand, `{"v":1,"op":"change_network"}`} {
+		if err := m.Command("phone", []byte(raw)); err != protocol.Busy {
+			t.Fatalf("%s during a change elsewhere = %v", raw, err)
+		}
+	}
+	if err := m.DisableWiFi(context.Background()); err != protocol.Busy {
+		t.Fatalf("disable during a change elsewhere = %v", err)
+	}
+	if err := m.Command("phone", []byte(`{"v":1,"op":"scan","country":"GB"}`)); err != nil {
+		t.Fatalf("scan during a change elsewhere = %v", err)
+	}
+}
+
 func TestJoinSurvivesDisconnectAndExcludesSecondPhone(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{})

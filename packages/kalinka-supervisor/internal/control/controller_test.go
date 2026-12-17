@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -151,6 +152,13 @@ func request(a Action) Request {
 
 // perform carries a out as the HTTP layer does: Run, then the shutdown it names.
 func perform(c *Controller, a Action) error {
+	if slices.Contains(heldOnly, a) {
+		release, err := c.Hold(context.Background(), request(a))
+		if err == nil {
+			release()
+		}
+		return err
+	}
 	op, err := c.Begin(context.Background(), request(a))
 	if err != nil {
 		return err
@@ -221,7 +229,7 @@ func TestCoreStartingDoesNotBlockShutdown(t *testing.T) {
 }
 
 func TestNetworkChangeBlocksAllButRestart(t *testing.T) {
-	for _, a := range []Action{Reboot, PowerOff, Reinstall, SetSoundcard} {
+	for _, a := range []Action{Reboot, PowerOff, Reinstall, SetSoundcard, SetIPv4, ForgetNetwork} {
 		c, _ := newController(&fakeSystemd{}, fakeNetwork(true))
 		if got := code(perform(c, a)); got != CodeNetworkChange {
 			t.Fatalf("%s: %q", a, got)
@@ -330,6 +338,38 @@ func TestFailedRestartCanBeRetriedAtOnce(t *testing.T) {
 	s.actErr = nil
 	if err := perform(c, RestartCore); err != nil {
 		t.Fatalf("retry after a failed restart: %v", err)
+	}
+}
+
+func TestAnyNetworkActivityHoldsTheNetwork(t *testing.T) {
+	if (NetworkActivities{}).ChangingNetwork() || (NetworkActivities{fakeNetwork(false), fakeNetwork(false)}).ChangingNetwork() {
+		t.Fatal("changing the network with nothing changing it")
+	}
+	c, _ := newController(&fakeSystemd{}, NetworkActivities{fakeNetwork(false), fakeNetwork(true)})
+	if got := code(perform(c, Reboot)); got != CodeNetworkChange {
+		t.Fatalf("reboot while the second activity changes the network = %q", got)
+	}
+}
+
+func TestAnAddressChangeIsHeldNotRun(t *testing.T) {
+	s := &fakeSystemd{}
+	c, _ := newController(s, nil)
+	if got := code(func() error { _, err := c.Begin(context.Background(), request(SetIPv4)); return err }()); got != CodeUnavailable {
+		t.Fatalf("Begin(set_ipv4) = %q", got)
+	}
+	release, err := c.Hold(context.Background(), request(SetIPv4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := code(perform(c, Reboot)); got != CodeBusy {
+		t.Fatalf("reboot while an address change is admitted = %q", got)
+	}
+	release()
+	if len(s.calls) != 0 {
+		t.Fatalf("holding reached systemd: %v", s.calls)
+	}
+	if err := perform(c, Reboot); err != nil {
+		t.Fatalf("controller not released: %v", err)
 	}
 }
 

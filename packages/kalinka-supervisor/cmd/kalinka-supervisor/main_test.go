@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"kalinka/supervisor/internal/control"
 	"kalinka/supervisor/internal/wifi"
 )
 
@@ -269,5 +270,41 @@ func TestHTTPSetupRunsWithoutBluetooth(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("setup did not stop")
+	}
+}
+
+type restartingSystemd struct{ restarts int }
+
+func (s *restartingSystemd) RestartCore(context.Context) error { s.restarts++; return nil }
+func (s *restartingSystemd) Reinstall(context.Context) error   { return nil }
+func (s *restartingSystemd) RemovePlugin(context.Context) error {
+	return nil
+}
+func (s *restartingSystemd) RestartKiosk(context.Context) error                { return nil }
+func (s *restartingSystemd) CheckTarget(context.Context, control.Target) error { return nil }
+func (s *restartingSystemd) Shutdown(context.Context, control.Target) error    { return nil }
+func (s *restartingSystemd) Unit(context.Context, string) (control.UnitState, error) {
+	return control.UnitState{Active: "inactive"}, nil
+}
+
+func TestCoreRestartRefusedForNowIsAskedForAgain(t *testing.T) {
+	systemd := &restartingSystemd{}
+	now := time.Unix(1000, 0)
+	controller := control.NewController(control.Config{Systemd: systemd, Now: func() time.Time { return now }})
+	op, err := controller.Begin(context.Background(), control.Request{Action: control.RestartCore})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := op.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var waited []time.Duration
+	restartCore(context.Background(), controller, func(d time.Duration) <-chan time.Time {
+		waited = append(waited, d)
+		now = now.Add(d)
+		return time.After(0)
+	})
+	if systemd.restarts != 2 || len(waited) != 1 || waited[0] < coreRestartRetry {
+		t.Fatalf("restarts %d, waited %v", systemd.restarts, waited)
 	}
 }

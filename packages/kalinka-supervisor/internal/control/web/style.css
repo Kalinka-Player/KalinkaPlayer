@@ -467,23 +467,23 @@ html:has(.sheet[open]) { overflow: hidden; }
 #backup-body summary { font-weight: 500; padding-block: 10px; color: var(--text); }
 #backup-body summary::marker { color: var(--backup-link); }
 #backup-body details p { padding-bottom: 12px; }
-#backup-dialog footer {
+.sheet footer {
   display: flex; align-items: center; justify-content: flex-end; gap: 12px;
   padding: 18px var(--inset); border-top: 1px solid var(--border);
   background: var(--surface-input);
 }
 #backup-playback { margin: 0 auto 0 0; color: var(--backup-copy); text-wrap: balance; }
 #backup-create { flex-shrink: 0; }
-.backup-scopes { display: grid; gap: 12px; padding: 0; margin: 0; min-width: 0; border: 0; }
-.backup-scopes label {
+.choices { display: grid; gap: 12px; padding: 0; margin: 0; min-width: 0; border: 0; }
+.choices label {
   display: flex; align-items: flex-start; gap: 12px;
   padding: 3px 0; cursor: pointer;
 }
-.backup-scopes input {
+.choices input {
   flex: none; margin: 4px 0 0; width: 20px; height: 20px;
   cursor: pointer; accent-color: var(--accent);
 }
-#backup-body .backup-scopes strong { display: block; margin: 0 0 3px; font-size: 17px; font-weight: 500; }
+.choices strong, #backup-body .choices strong { display: block; margin: 0 0 3px; font-size: 17px; font-weight: 500; }
 .backup-attention, .backup-hint {
   display: flex; align-items: flex-start; gap: 12px;
   padding: 16px; border-radius: 14px; background: var(--surface-elevated);
@@ -519,9 +519,9 @@ html:has(.sheet[open]) { overflow: hidden; }
   .sheet { --inset: 18px; border-radius: 20px; width: calc(100% - 20px); max-height: calc(100dvh - 20px); }
   .sheet header { padding-bottom: 14px; }
   .sheet-title { font-size: 1.45rem; }
-  #backup-dialog footer { padding-block: 14px; gap: 10px; flex-wrap: wrap; }
+  .sheet footer { padding-block: 14px; gap: 10px; flex-wrap: wrap; }
   #backup-playback { flex-basis: 100%; text-align: center; }
-  #backup-dialog footer .button { flex: 1 auto; }
+  .sheet footer .button { flex: 1 auto; }
   .backup-attention, .backup-hint { padding: 14px; gap: 10px; }
   #backup-body code { font-family: var(--sans); font-weight: 600; }
 }
@@ -583,6 +583,26 @@ button.switch-line { width: 100%; color: inherit; background: none; border-width
 .switch-line:has(input:disabled) { color: var(--text-secondary); cursor: default; }
 .switch-line input:disabled { opacity: .5; cursor: default; }
 #network-setup { border-top: 1px solid var(--border); padding-top: 14px; }
+#addresses { margin-top: 28px; }
+#addresses h3 { margin: 0 0 6px; font: 500 1.125rem/1.4 var(--sans); }
+#addresses h4 { margin: 0; font: 500 17px/1.5 var(--sans); }
+#addresses .line .button { flex: none; padding: 8px 16px; border-radius: 10px; font-size: 15px; }
+#address-change { margin: 14px 0 0; }
+#address-connection { margin: 6px 0 0; color: var(--text-secondary); }
+#address-form { display: grid; gap: 20px; color: var(--copy); }
+#address-form p { margin: 0; }
+#address-form p:empty { display: none; }
+.fields { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 12px; }
+.fields label { display: grid; gap: 6px; color: var(--text-label); font-size: 15px; min-width: 0; }
+.fields .wide { grid-column: 1 / -1; }
+.fields :is(input, select) {
+  width: 100%; padding: 11px 12px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface-input); color: var(--text); font: 1rem/1.4 var(--mono);
+}
+.fields select { font-family: var(--sans); }
+.fields :is(input, select):focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+.fields input[aria-invalid=true] { border-color: var(--danger); }
+@media (max-width: 420px) { .fields { grid-template-columns: 1fr; } }
 #network-setup .shortcut { gap: 8px; }
 @media (forced-colors: active){
   .switch-line input { appearance: auto; }

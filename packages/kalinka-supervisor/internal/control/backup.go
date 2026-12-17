@@ -227,13 +227,11 @@ func (b *Backups) maintenance(restore bool, work func() string) (code string, er
 	c := b.controller
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err = c.reserve(RestartCore); err != nil {
+	release, err := c.Hold(ctx, Request{Action: RestartCore})
+	if err != nil {
 		return "", err
 	}
-	defer c.release(nil)
-	if err = c.admit(ctx, Request{Action: RestartCore}); err != nil {
-		return "", err
-	}
+	defer release()
 	unit, err := c.systemd.Unit(ctx, CoreUnit)
 	if err != nil {
 		return "", err
