@@ -20,6 +20,8 @@ type hotspotFake struct {
 	countries            []string
 	joinError            error
 	hold, joining        chan struct{}
+	// backDuringScan is the address a network comes back with while the hotspot scans.
+	backDuringScan string
 }
 
 func (f *hotspotFake) Address(context.Context) (string, error) {
@@ -31,6 +33,9 @@ func (f *hotspotFake) Address(context.Context) (string, error) {
 func (f *hotspotFake) Scan(_ context.Context, country string) ([]protocol.Network, error) {
 	f.scans++
 	f.countries = append(f.countries, country)
+	if f.backDuringScan != "" {
+		f.address = f.backDuringScan
+	}
 	return []protocol.Network{{SSID: "Home", Security: "wpa2"}}, nil
 }
 func (f *hotspotFake) Join(context.Context, protocol.Command, func(byte)) (string, error) {
@@ -133,6 +138,17 @@ func TestHotspotListsUnderTheCountryNearbyAccessPointsAnnounce(t *testing.T) {
 	}
 	if _, err := h.Scan(ctx, "DE"); err != nil || len(f.countries) != 2 {
 		t.Fatalf("the list under DE was not the one kept: %q", f.countries)
+	}
+}
+func TestHotspotStaysOffForANetworkBackDuringItsScan(t *testing.T) {
+	f := &hotspotFake{backDuringScan: "192.168.1.8"}
+	h := NewHotspot(f, f, "Kalinka-Setup-ABCD")
+	h.NearbyCountry = func(context.Context, string) string { return "" }
+	if err := h.Reconcile(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if f.scans == 0 || f.starts != 0 || h.Active() {
+		t.Fatalf("AP started over a network that came back: scans %d, starts %d", f.scans, f.starts)
 	}
 }
 func TestHotspotReconcileDoesNotInterruptJoin(t *testing.T) {

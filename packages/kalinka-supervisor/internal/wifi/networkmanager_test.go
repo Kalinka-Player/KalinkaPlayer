@@ -37,6 +37,14 @@ type nmFake struct {
 	wirelessEnabled              bool
 	wirelessSets                 int
 	refuseWireless               string
+	// comingBack is what the restored profile's activation reports, one state per poll; activated once spent.
+	comingBack []uint32
+	// previousFails has the restored profile's activation leave the bus once comingBack is spent.
+	previousFails bool
+	// stuck keeps the restored profile's activation activating.
+	stuck bool
+	// withoutIPv4 is how many reads find the restored profile up with no IPv4 address yet.
+	withoutIPv4 int
 }
 
 func (b *nmFake) Close() error { return nil }
@@ -56,8 +64,22 @@ func (b *nmFake) Call(ctx context.Context, path dbus.ObjectPath, method string, 
 			}
 			return []any{map[string]dbus.Variant{"DeviceType": v(uint32(2)), "Managed": v(true), "State": v(b.state), "StateReason": v([]any{b.state, b.reason}), "ActiveConnection": v(b.active), "Ip4Config": v(dbus.ObjectPath("/ipv4"))}}, nil
 		case nm + ".Connection.Active":
-			return []any{map[string]dbus.Variant{"Uuid": v("previous")}}, nil
+			state := uint32(activeConnectionActivated)
+			if b.restored {
+				if b.stuck {
+					state = 1
+				} else if len(b.comingBack) > 0 {
+					state, b.comingBack = b.comingBack[0], b.comingBack[1:]
+				} else if b.previousFails {
+					return nil, dbus.NewError("org.freedesktop.DBus.Error.UnknownObject", nil)
+				}
+			}
+			return []any{map[string]dbus.Variant{"Uuid": v("previous"), "State": v(state)}}, nil
 		case nm + ".IP4Config":
+			if b.restored && b.withoutIPv4 > 0 {
+				b.withoutIPv4--
+				return []any{map[string]dbus.Variant{"AddressData": v([]map[string]dbus.Variant{})}}, nil
+			}
 			return []any{map[string]dbus.Variant{"AddressData": v([]map[string]dbus.Variant{{"address": v("192.0.2.5")}})}}, nil
 		case nmWireless:
 			return []any{map[string]dbus.Variant{"LastScan": v(b.scans)}}, nil
@@ -103,6 +125,7 @@ func (b *nmFake) Call(ctx context.Context, path dbus.ObjectPath, method string, 
 		if args[0] == dbus.ObjectPath("/previous") {
 			b.restored = true
 			b.active = "/activePrevious"
+			b.state = 100
 		} else {
 			b.active = "/activeCandidate"
 			if b.cancel != nil {
@@ -141,7 +164,7 @@ func TestNMStagingAndRollback(t *testing.T) {
 			n.RegulatoryConf = filepath.Join(t.TempDir(), "kalinka-regdom.conf")
 			var commands [][]string
 			n.Run = recordCommands(&commands, nil)
-			b := &nmFake{t: t, state: 100, active: "/activePrevious", profiles: map[dbus.ObjectPath]settings{"/previous": {"connection": {"uuid": v("previous")}}}, states: []uint32{60, 70, 100}, commands: &commands}
+			b := &nmFake{t: t, state: 100, active: "/activePrevious", profiles: map[dbus.ObjectPath]settings{"/previous": {"connection": {"uuid": v("previous")}}}, states: []uint32{60, 70, 100}, commands: &commands, comingBack: []uint32{1, 1}}
 			if scenario == "wrong_password" {
 				b.states = []uint32{120}
 				b.reason = 7
@@ -180,6 +203,9 @@ func TestNMStagingAndRollback(t *testing.T) {
 				if err == nil || b.committed || !b.deleted || !b.restored {
 					t.Fatalf("rollback failed %v", err)
 				}
+				if len(b.comingBack) != 0 {
+					t.Fatal("rollback returned while the previous network was still coming back")
+				}
 				if b.rollbackRemaining <= 50*time.Second || b.rollbackRemaining > RollbackTimeout {
 					t.Fatal("rollback must use the shared 55-second budget independently of join cancellation")
 				}
@@ -192,6 +218,47 @@ func TestNMStagingAndRollback(t *testing.T) {
 				if _, err := os.Stat(n.RegulatoryConf); !os.IsNotExist(err) {
 					t.Fatal("a failed join kept its country")
 				}
+			}
+			if _, err := os.Stat(n.Journal); !os.IsNotExist(err) {
+				t.Fatal("journal remained")
+			}
+		})
+	}
+}
+func TestNMRollbackWaitsForThePreviousNetwork(t *testing.T) {
+	for name, b := range map[string]*nmFake{
+		"up on IPv6 before IPv4": {withoutIPv4: 3},
+		"deactivated":            {comingBack: []uint32{1, 4}},
+		"gone":                   {comingBack: []uint32{1}, previousFails: true},
+		"too slow":               {stuck: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := NewNetworkManager("wlan0", t.TempDir())
+			n.Poll = time.Millisecond
+			n.Timeout = time.Second
+			n.Settle = 50 * time.Millisecond
+			n.RegulatoryConf = ""
+			n.Run = recordCommands(&[][]string{}, nil)
+			b.t, b.state, b.reason, b.active, b.states = t, 100, 7, "/activePrevious", []uint32{120}
+			b.profiles = map[dbus.ObjectPath]settings{"/previous": {"connection": {"uuid": v("previous")}}}
+			n.Bus = b
+			if err := n.Recover(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			cmd := protocol.Command{SSID: "home", Country: "GB", Password: protocol.NewSecret("dummy-passphrase")}
+			defer cmd.Password.Clear()
+			done := make(chan error, 1)
+			go func() {
+				_, err := n.Join(context.Background(), cmd, func(byte) {})
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err != protocol.WrongPassword || !b.restored || len(b.comingBack) != 0 || b.withoutIPv4 != 0 {
+					t.Fatalf("rollback reported %v, restored %v, returned with %d states and %d reads without IPv4 left", err, b.restored, len(b.comingBack), b.withoutIPv4)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("rollback outwaited its budget")
 			}
 			if _, err := os.Stat(n.Journal); !os.IsNotExist(err) {
 				t.Fatal("journal remained")

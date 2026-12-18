@@ -66,10 +66,13 @@ and web UI.
 
 After the existing offline grace period (30 seconds on a new streamer, five
 minutes on a previously networked streamer), the supervisor opens `Kalinka-Setup-XXXX` when
-no usable home-network address exists. A working Ethernet connection suppresses
-the hotspot. The AP's own address is excluded from this decision. The hotspot
-uses WPA2 with the public setup password `kalinka-setup`; proximity authorizes
-setup, and this shared password is not proof of ownership.
+no usable home-network address exists. Setup opened from the home network skips
+the grace period. The supervisor checks for an address again after the scan it
+makes before opening the hotspot, since a network can come back meanwhile. A
+working Ethernet connection suppresses the hotspot. The AP's own address is
+excluded from this decision. The hotspot uses WPA2 with the public setup
+password `kalinka-setup`; proximity authorizes setup, and this shared password
+is not proof of ownership.
 
 Radio soft blocks are preserved by default. Losing Ethernet, waiting for DHCP,
 opening setup, scanning and joining do not authorize clearing a block. A refused
@@ -237,8 +240,13 @@ absent there.
 The machine depends on a small networking interface, not D-Bus or shell tools.
 Backend failures return fixed reason codes. Cancellation does not open a new
 attempt until the previous backend has finished rollback. NetworkManager stages
-a new profile and persists it only after DHCP; DietPi snapshots its fixed set
-of configuration files and restores them on failure or interrupted startup.
+a new profile and persists it only after DHCP. Its rollback brings the previous
+profile back and returns once that has an IPv4 address or has failed, so the
+hotspot, which starts when no network is up, cannot take the radio from one
+coming back. It waits 15 seconds at most, since a failed join may first wait out
+its 75 seconds and the app waits 100 for the outcome. DietPi
+snapshots its fixed set of configuration files and restores them on failure or
+interrupted startup.
 The old Python DietPi rollback directory is recovered before accepting commands.
 
 State lives in `/var/lib/kalinka-supervisor`, runtime sockets/lock in
