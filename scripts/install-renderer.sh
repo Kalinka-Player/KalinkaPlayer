@@ -7,7 +7,9 @@
 # renderer, a server box may run no renderer at all. This script installs the
 # package matching THIS machine — the .deb on Debian/Ubuntu, the .rpm on
 # Fedora — for its architecture, and the package's systemd unit starts the
-# renderer immediately and on every boot.
+# renderer immediately and on every boot. Where no native package fits, as on
+# Ubuntu before 26.04 or a system with neither dpkg nor rpm, it names the
+# release's Flatpak bundle for the machine, if any, and exits 69.
 #
 # Usage:
 #   ./install-renderer.sh                          # latest renderer release

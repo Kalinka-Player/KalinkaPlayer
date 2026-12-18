@@ -38,7 +38,8 @@ curl -fsSL https://raw.githubusercontent.com/$repo/main/scripts/install-renderer
 
 Picks the right package for this machine — deb on Debian/Ubuntu, rpm
 on Fedora — and installs it (drop the \`-s -- $version\` to always get
-the latest renderer release instead).
+the latest renderer release instead). Where none fits, as on Ubuntu
+24.04, it names this release's Flatpak bundle for the machine, if any.
 
 **Manual install — Debian 13 / Raspberry Pi OS or Ubuntu 26.04, arm64 or amd64,
 or 32-bit Raspberry Pi OS (armhf):**
