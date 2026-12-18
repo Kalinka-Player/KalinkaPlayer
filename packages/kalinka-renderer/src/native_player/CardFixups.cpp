@@ -10,6 +10,8 @@ namespace {
 constexpr unsigned kSyncWaitMs = 500;
 
 constexpr CardFixups kHdmi{kSyncWaitMs, false, "HDMI outputs"};
+// A receiver on optical or coax locks to each new format as one on HDMI does.
+constexpr CardFixups kSpdif{kSyncWaitMs, false, "S/PDIF outputs"};
 
 // The PCM's name holds `pcm`, whatever its case, and the card's id and driver
 // start with `id` and `driver`; an empty one is any, but one that is not
@@ -32,6 +34,10 @@ constexpr KnownOutput kKnownOutputs[] = {
     {"", "sndrpi", "", {kSyncWaitMs, false, "audio boards on a Raspberry Pi"}},
     // The Pi's HDMI PCM is named after its audio interface ("MAI PCM").
     {"", "", "vc4-hdmi", kHdmi},
+    // After the boards, whose own S/PDIF PCMs are named "...-spdif-0".
+    {"digital", "", "", kSpdif},
+    {"iec958", "", "", kSpdif},
+    {"spdif", "", "", kSpdif},
     {"", "", "USB-Audio", {0, false, "USB audio devices"}},
     {"", "", "HDA-Intel", {0, false, "built-in sound cards"}},
 };

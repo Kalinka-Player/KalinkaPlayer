@@ -282,8 +282,9 @@ page can warn first.
 per output. Each time the graph is built, the renderer opens `output.device`
 for a moment and asks it which PCM and card it plays through, so an alias or
 `pcm.!default` in asound.conf answers for the device it leads to. The PCM's name
-and the card's id and driver are then looked up. HDMI outputs wait 500 ms, as
-a TV or receiver locks to each new format, whatever card they are on.
+and the card's id and driver are then looked up. HDMI and S/PDIF outputs
+wait 500 ms, as a TV or receiver locks to each new format, whatever card they
+are on.
 HiFiBerry and other Raspberry Pi audio boards wait 500 ms for their clock. USB
 audio devices and built-in HD Audio cards wait 0 ms. PipeWire is reopened for
 a new format and keeps the wait. A card not in the list waits 0 ms on a USB or

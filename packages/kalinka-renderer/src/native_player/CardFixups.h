@@ -9,8 +9,8 @@
  * @brief What an output needs around a format change unless told otherwise.
  *
  * An I2S board on a Raspberry Pi drops the first audio while its clock syncs,
- * and a TV or receiver on HDMI while it locks to the new format, so the
- * renderer waits before playing; PipeWire's ALSA plugin keeps the format a
+ * and a TV or receiver on HDMI or S/PDIF while it locks to the new format, so
+ * the renderer waits before playing; PipeWire's ALSA plugin keeps the format a
  * stream was opened with, so it is reopened for a new one. Outputs are looked
  * up by the PCM's name and the card's id and driver in a table that grows from
  * reports. One the table lacks is judged by its card's bus, USB and PCI
