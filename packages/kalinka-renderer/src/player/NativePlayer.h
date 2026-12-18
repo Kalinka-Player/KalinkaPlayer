@@ -55,7 +55,8 @@ struct FirFilterBank;
  * The format-change wait and reopen default per output (see CardFixups): the
  * device is asked what it plays through each time the graph is built, so a new
  * device brings its own. Written by hand, they keep their value on every device
- * until the selected output's own default is written back.
+ * until the selected output's own default is written back; while the output
+ * does not open, every value written counts as written by hand.
  *
  * The config plane's paths are the renderer's own; the keys the graph is built
  * with are the backend's, and stay behind them.
@@ -198,6 +199,8 @@ private:
   CardFixups cardFixups_ = cardFixups(std::nullopt);
   /// The device cardFixups_ were chosen for.
   std::string fixupsDevice_;
+  /// Whether that device opened to say what it plays through.
+  bool outputOpened_ = false;
   /// Settings an output decides that were written by hand.
   std::set<std::string> handSet_;
   std::map<std::string, std::string> settings_ = defaults();

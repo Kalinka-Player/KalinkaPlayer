@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -744,7 +745,8 @@ TEST_F(NativePlayerSettingsTest, TheCardIsGivenTimeToSyncAfterAFormatChange) {
   EXPECT_EQ(delay->default_value(), "500");
 }
 
-// Outputs a stand-in lookup tells, each a null sink to ALSA.
+// Outputs a stand-in lookup tells, each a null sink to ALSA. One that is busy
+// does not open for the lookup, as one in use elsewhere would not.
 class CardDefaultsTest : public NativePlayerStreamTest {
 protected:
   static constexpr const char *kDelay = "output.format_change_delay_ms";
@@ -760,7 +762,9 @@ protected:
   void restart() {
     player_.reset();
     player_ = std::make_shared<NativePlayer>(
-        ioc_, [](const std::string &pcm) -> std::optional<AlsaOutput> {
+        ioc_, [this](const std::string &pcm) -> std::optional<AlsaOutput> {
+          if (busy_.contains(pcm))
+            return std::nullopt;
           const AlsaCard pch{"PCH", "HDA Intel PCH", {}, "HDA-Intel", 0, "pci"};
           if (pcm == "hat")
             return AlsaOutput{AlsaCard{"sndrpihifiberry",
@@ -778,6 +782,8 @@ protected:
             return AlsaOutput{pch, "ALC3246 Analog"};
           if (pcm == "tv")
             return AlsaOutput{pch, "HDMI 0"};
+          if (pcm == "null")
+            return AlsaOutput{std::nullopt, "null"};
           return std::nullopt;
         });
   }
@@ -826,6 +832,7 @@ protected:
                          "pcm.dac { type null }\npcm.xonar { type null }\n"
                          "pcm.speakers { type null }\npcm.tv { type null }\n"};
   renderer_pb::ConfigSection page_;
+  std::set<std::string> busy_;
 };
 
 TEST_F(CardDefaultsTest, AUsbDacStartsAtOnceAndTheSettingsPageSaysWhy) {
@@ -879,6 +886,34 @@ TEST_F(CardDefaultsTest, AnOutputWithNoCardToTellKeepsTheWait) {
   EXPECT_EQ(knob(kDelay).default_value(), "500");
   EXPECT_THAT(knob(kDelay).help_details(),
               ::testing::EndsWith("as for outputs Kalinka does not recognise."));
+}
+
+TEST_F(CardDefaultsTest, AnOutputThatDoesNotOpenKeepsTheWaitAndSaysWhy) {
+  busy_.insert("dac");
+  select("dac");
+
+  EXPECT_EQ(knob(kDelay).value(), "500");
+  EXPECT_EQ(knob(kDelay).default_value(), "500");
+  EXPECT_THAT(knob(kDelay).help_details(),
+              ::testing::EndsWith(
+                  "as for outputs Kalinka could not open to identify."));
+}
+
+// 500 is only a stand-in for the busy DAC's default, which is 0 once it opens.
+TEST_F(CardDefaultsTest, AValueSetWhileTheOutputDoesNotOpenIsKeptOnceItDoes) {
+  busy_.insert("dac");
+  select("dac");
+  set(kDelay, "500");
+  set(kReopen, "false");
+  EXPECT_EQ(saved(kDelay), "500");
+  EXPECT_EQ(saved(kReopen), "false");
+
+  busy_.clear();
+  restart();
+
+  EXPECT_EQ(knob(kDelay).value(), "500");
+  EXPECT_EQ(knob(kDelay).default_value(), "0");
+  EXPECT_EQ(saved(kDelay), "500");
 }
 
 TEST_F(CardDefaultsTest, EachDeviceBringsItsOwnDefault) {

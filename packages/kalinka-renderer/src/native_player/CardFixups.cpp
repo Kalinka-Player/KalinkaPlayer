@@ -53,14 +53,14 @@ bool matches(const KnownOutput &known, const AlsaOutput &output) {
 }  // namespace
 
 CardFixups cardFixups(const std::optional<AlsaOutput> &output) {
-  if (output) {
-    for (const KnownOutput &known : kKnownOutputs) {
-      if (matches(known, *output)) return known.fixups;
-    }
-    if (output->card && output->card->bus == "usb")
-      return {0, false, "USB audio devices"};
-    if (output->card && output->card->bus == "pci")
-      return {0, false, "PCI sound cards"};
+  if (!output)
+    return {kSyncWaitMs, false, "outputs Kalinka could not open to identify"};
+  for (const KnownOutput &known : kKnownOutputs) {
+    if (matches(known, *output)) return known.fixups;
   }
+  if (output->card && output->card->bus == "usb")
+    return {0, false, "USB audio devices"};
+  if (output->card && output->card->bus == "pci")
+    return {0, false, "PCI sound cards"};
   return {kSyncWaitMs, false, "outputs Kalinka does not recognise"};
 }
