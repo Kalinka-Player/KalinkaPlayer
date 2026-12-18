@@ -64,7 +64,8 @@ if [ "$FORMAT" = deb ] && [ "$ID" = ubuntu ] && dpkg --compare-versions "${VERSI
   FORMAT=flatpak
 fi
 
-if [ "${KALINKA_SUPERVISOR:-0}" = 1 ]; then
+# A platform without a native renderer hands off below, before the supervisor.
+if [ "${KALINKA_SUPERVISOR:-0}" = 1 ] && [ "$FORMAT" != flatpak ]; then
   [ "$FORMAT" = deb ] \
     || die "the supervisor is packaged for Debian-based systems only; leave KALINKA_SUPERVISOR unset"
   [ "$ARCH" != armhf ] \
@@ -89,6 +90,16 @@ download() {  # download <url> <dest>
   else wget -O "$dest" "$url"; fi
 }
 
+# No retry brings a native renderer to a platform without one, so hand off anyway.
+release_unreadable() {  # release_unreadable <why>
+  [ "$FORMAT" = flatpak ] || die "$1"
+  echo "error: $1" >&2
+  echo ">> There is no native renderer for $PLATFORM ($ARCH)." >&2
+  echo "   The renderer Flatpak, for releases that include one: $FLATPAK_README" >&2
+  echo "   Or use the browser player or a renderer on another machine." >&2
+  exit 69
+}
+
 # --- resolve the release ------------------------------------------------------
 if [ -n "$REQUEST" ]; then
   case "$REQUEST" in
@@ -97,10 +108,10 @@ if [ -n "$REQUEST" ]; then
     *)                   TAG="kalinka-renderer-v$REQUEST" ;;
   esac
   echo ">> Looking up release $TAG in $REPO ..."
-  json="$(fetch "$API/tags/$TAG")" || die "release '$TAG' not found in $REPO"
+  json="$(fetch "$API/tags/$TAG")" || release_unreadable "release '$TAG' not found in $REPO"
 else
   echo ">> Looking up the latest kalinka-renderer-v* release in $REPO ..."
-  json="$(fetch "$API?per_page=30")" || die "could not query releases for $REPO"
+  json="$(fetch "$API?per_page=30")" || release_unreadable "could not query releases for $REPO"
 fi
 
 # Prints the tag, native package URL and matching Flatpak URL on separate lines. Debs are
@@ -151,7 +162,7 @@ print(choice or "")
 print(names.get(f"kalinka-renderer-{bundle_arch}.flatpak", ""))
 PY
 parsed="$(printf '%s' "$json" | python3 "$PARSER" "$FORMAT" "$ARCH" "$PLATFORM")" \
-  || die "failed to pick a package from the release"
+  || release_unreadable "failed to pick a package from the release"
 
 TAG="$(printf '%s\n' "$parsed" | sed -n '1p')"
 URL="$(printf '%s\n' "$parsed" | sed -n '2p')"
