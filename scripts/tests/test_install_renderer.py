@@ -38,6 +38,7 @@ class RendererInstallerTests(unittest.TestCase):
             NO_APT_UPDATE="1",
             GITHUB_TOKEN="",
             APT_FAILS="0",
+            RELEASES_FAIL="0",
             DPKG_ARCH="amd64",
         )
         self.installer = self.root / "install-renderer.sh"
@@ -63,6 +64,8 @@ url = next(a for a in args if a.startswith("https://"))
 with (root / "requests.jsonl").open("a") as log:
     log.write(json.dumps(url) + "\\n")
 if "api.github.com" in url:
+    if os.environ["RELEASES_FAIL"] == "1":
+        sys.exit(22)
     print((root / "release.json").read_text())
 else:
     pathlib.Path(args[args.index("-o") + 1]).write_text(url)
@@ -155,6 +158,34 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
                 else:
                     self.assertIn("browser player", result.stderr)
                     self.assertNotIn(FLATPAK_README, result.stderr)
+
+    @NEEDS_DPKG
+    def test_older_ubuntu_hands_off_before_checking_the_supervisor(self):
+        self.platform("ubuntu", "24.04")
+        self.env["KALINKA_SUPERVISOR"] = "1"
+        for arch in ["arm64", "armhf"]:
+            with self.subTest(arch=arch):
+                self.env["DPKG_ARCH"] = arch
+                result = self.run_installer()
+                self.assertEqual(result.returncode, 69, result.stderr)
+                self.assertNotIn("supervisor", result.stderr)
+
+    @NEEDS_DPKG
+    def test_older_ubuntu_hands_off_when_the_release_cannot_be_read(self):
+        self.platform("ubuntu", "24.04")
+        self.env["RELEASES_FAIL"] = "1"
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 69, result.stderr)
+        self.assertIn("could not query releases", result.stderr)
+        self.assertIn(FLATPAK_README, result.stderr)
+
+    def test_native_platform_fails_when_the_release_cannot_be_read(self):
+        self.platform("debian", "13")
+        self.env["RELEASES_FAIL"] = "1"
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("could not query releases", result.stderr)
+        self.assertNotIn(FLATPAK_README, result.stderr)
 
     @NEEDS_DPKG
     def test_ubuntu_2604_installs_only_its_native_package(self):
