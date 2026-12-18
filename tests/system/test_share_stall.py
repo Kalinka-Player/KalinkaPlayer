@@ -120,7 +120,7 @@ def test_playback_waits_out_a_share_that_stops_answering(
         return [
             text
             for level, text in kalinka.log_records(log_from)
-            if level == "WARNING" and f" smb_transport: {location} sent nothing" in text
+            if level == "WARNING" and f" smb_transport: {location} stopped answering" in text
         ]
 
     wait_until(

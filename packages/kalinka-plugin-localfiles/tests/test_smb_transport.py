@@ -148,8 +148,8 @@ class TestABrokenStream:
         assert allocations() < 16 * _MiB
 
 
-def _silence(silent_s: float = 30.4) -> ServerSilent:
-    return ServerSilent("recv idle for 15.0s (0/4 bytes)", "127.0.0.1", 1445, silent_s)
+def _silence() -> ServerSilent:
+    return ServerSilent("recv idle for 15.0s (0/4 bytes)", "127.0.0.1", 1445)
 
 
 def _worker_died(error, *, cause=None, context=None) -> logging.LogRecord:
@@ -173,9 +173,7 @@ class TestASilentServer:
     asleep or switched off, and the next request connects again, so one
     warning of the plugin's own says it instead."""
 
-    def test_a_receive_that_hears_nothing_says_from_where_and_for_how_long(
-        self, link
-    ):
+    def test_a_receive_that_hears_nothing_says_from_where(self, link):
         transport, peer = link
         peer.sendall(frame(b"first"))
         assert transport.recv(5) == b"first"
@@ -183,12 +181,11 @@ class TestASilentServer:
         with pytest.raises(ServerSilent) as silent:
             transport.recv(0)
 
-        assert 1 <= silent.value.silent_s < 3
         assert silent.value.location == f"smb://127.0.0.1:{transport.port}"
 
     def test_the_location_reads_as_a_share_s_starts(self):
-        assert ServerSilent("", "nas", 445, 0).location == "smb://nas"
-        assert ServerSilent("", "fe80::1", 1445, 0).location == "smb://[fe80::1]:1445"
+        assert ServerSilent("", "nas", 445).location == "smb://nas"
+        assert ServerSilent("", "fe80::1", 1445).location == "smb://[fe80::1]:1445"
 
     @pytest.mark.parametrize(
         "record",
@@ -206,7 +203,7 @@ class TestASilentServer:
         [warning] = caplog.records
         assert (warning.name, warning.levelno) == ("smb_transport", logging.WARNING)
         assert warning.getMessage().startswith(
-            "smb://127.0.0.1:1445 sent nothing for 30 s"
+            "smb://127.0.0.1:1445 stopped answering"
         )
         assert warning.exc_info is None
 
@@ -255,5 +252,5 @@ class TestASilentServer:
             ("smb_transport", logging.WARNING)
         ]
         assert reported[0].getMessage().startswith(
-            f"smb://127.0.0.1:{port} sent nothing for 1 s"
+            f"smb://127.0.0.1:{port} stopped answering"
         )
