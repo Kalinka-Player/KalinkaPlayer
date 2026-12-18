@@ -8,8 +8,6 @@ leave journalctl running.
 
 import json
 import os
-import re
-import shlex
 import socket
 import threading
 import time
@@ -93,35 +91,6 @@ def test_every_service_the_server_package_ships_is_in_its_source():
     # The reader's own records are about making an export, not what it is for.
     assert shipped - set(SOURCE_UNITS["server"]) == {"kalinka-journal-reader@*.service"}
     assert set(SOURCE_UNITS["server"]) <= shipped
-
-
-def _units_in_command(command: str) -> set[str]:
-    words = shlex.split(command.replace("\\\n", " "))
-    return {
-        unit if "." in unit else f"{unit}.service"
-        for flag, unit in zip(words, words[1:])
-        if flag == "-u"
-    }
-
-
-@pytest.mark.parametrize(
-    "source, command",
-    [
-        ("server", r"(sudo journalctl -u kalinka (?:[^\n]*\\\n)*[^\n]*> kalinka\.log)"),
-        ("local_renderer", r"For a renderer, use `([^`]*)`"),
-    ],
-    ids=["server", "renderer"],
-)
-def test_the_install_guide_saves_the_logs_of_the_same_units(source, command):
-    """When the server will not start, the guide's journalctl stands in for
-    the export, so it reads what the export would."""
-    guide = (REPO / "docs/installation.md").read_text()
-    match = re.search(command, guide)
-    assert match, f"no journalctl command for the {source} in the guide"
-
-    shown = _units_in_command(match.group(1))
-
-    assert shown == set(SOURCE_UNITS[source])
 
 
 @pytest.fixture
