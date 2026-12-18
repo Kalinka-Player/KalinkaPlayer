@@ -11,11 +11,11 @@
  * An I2S board on a Raspberry Pi drops the first audio while its clock syncs,
  * and a TV or receiver on HDMI or S/PDIF while it locks to the new format, so
  * the renderer waits before playing; PipeWire's ALSA plugin keeps the format a
- * stream was opened with, so it is reopened for a new one. Outputs are looked
- * up by the PCM's name and the card's id and driver in a table that grows from
- * reports. One the table lacks is judged by its card's bus, USB and PCI
- * starting at once; anything else keeps the wait, as a missing one clips the
- * start of a track.
+ * stream was opened with, so it is reopened for a new one. PipeWire is told by
+ * its control device; other outputs are looked up by the PCM's name and the
+ * card's id and driver in a table that grows from reports. One the table lacks
+ * is judged by its card's bus, USB and PCI starting at once; anything else
+ * keeps the wait, as a missing one clips the start of a track.
  */
 struct CardFixups {
   /// How long to wait after the card takes a format, before playing.

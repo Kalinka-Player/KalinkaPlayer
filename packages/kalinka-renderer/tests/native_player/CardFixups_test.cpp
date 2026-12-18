@@ -30,7 +30,9 @@ const AlsaOutput kPiHdmi =
     output("MAI PCM i2s-hifi-0", "vc4hdmi0", "vc4-hdmi", "platform");
 const AlsaOutput kOnboardSpdif =
     output("ALC1220 Digital", "PCH", "HDA-Intel", "pci");
-const AlsaOutput kPipeWire{std::nullopt, "ALSA <-> PipeWire PCM I/O Plugin"};
+// pipewire-alsa's PCM names the stream it plays into.
+const AlsaOutput kPipeWire{std::nullopt, "alsa_playback.kalinka-renderer",
+                           "pipewire"};
 
 TEST(CardFixups, AHiFiBerryWaitsForItsClockWhicheverDriverItHas) {
   for (const AlsaOutput &hat : {kHifiberryDacPlus, kHifiberryDigi}) {
@@ -91,6 +93,16 @@ TEST(CardFixups, PipeWireIsReopenedForANewFormatAndKeepsTheWait) {
   EXPECT_EQ(cardFixups(kPipeWire), (CardFixups{500, true, "PipeWire"}));
 }
 
+// Its PCM's name is the stream's, the program's name in it.
+TEST(CardFixups, PipeWireIsToldByItsSoundServerNotItsPcmName) {
+  EXPECT_EQ(cardFixups(AlsaOutput{std::nullopt, "default", "pipewire"}),
+            cardFixups(kPipeWire));
+  EXPECT_EQ(cardFixups(AlsaOutput{std::nullopt,
+                                  "ALSA <-> PipeWire PCM I/O Plugin"})
+                .chosenFor,
+            "outputs Kalinka does not recognise");
+}
+
 TEST(CardFixups, ACardTheTableLacksIsJudgedByItsBus) {
   EXPECT_EQ(cardFixups(output("USB Audio", "Fire", "6fire", "usb")),
             (CardFixups{0, false, "USB audio devices"}));
@@ -107,7 +119,7 @@ TEST(CardFixups, AnythingElseKeepsTheWait) {
                               "bcm2835_headpho", "platform")),
             unknown);
   EXPECT_EQ(cardFixups(AlsaOutput{std::nullopt,
-                                  "ALSA <-> PulseAudio PCM I/O Plugin"}),
+                                  "alsa_playback.kalinka-renderer", "pulse"}),
             unknown);
   EXPECT_EQ(cardFixups(AlsaOutput{std::nullopt, "null"}), unknown);
 }
