@@ -1,6 +1,6 @@
 # Kalinka Renderer as a Flatpak
 
-Use the Flatpak on x86_64 or aarch64 Linux when the renderer release has no native package for your platform, such as Ubuntu 24.04. On platforms covered by a native package, use [the renderer installer](../../../scripts/install-renderer.sh) for installation, boot startup and upgrades. The Flatpak uses the Freedesktop 26.08 runtime and is tested on Ubuntu 26.04.
+Use the Flatpak on x86_64 or aarch64 Linux when the renderer release has no native package for your platform, such as Ubuntu 24.04. On platforms covered by a native package, use [the renderer installer](../../../scripts/install-renderer.sh) for installation, boot startup and upgrades. The Flatpak uses the Freedesktop 26.08 runtime.
 
 ## Install a release
 
