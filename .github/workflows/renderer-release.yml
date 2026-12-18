@@ -239,48 +239,7 @@ jobs:
           VERSION="${TAG#kalinka-renderer-v}"
           echo "Publishing $TAG"
 
-          cat > notes.md <<EOF
-          Network audio renderer for the Kalinka Music Player: runs on a
-          speaker-attached box, discovers your Kalinka server over mDNS and
-          plays through the local ALSA device.
-
-          ## Install
-
-          \`\`\`sh
-          curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/scripts/install-renderer.sh | sudo bash -s -- $VERSION
-          \`\`\`
-
-          Picks the right package for this machine — deb on Debian/Ubuntu, rpm
-          on Fedora — and installs it (drop the \`-s -- $VERSION\` to always get
-          the latest renderer release instead).
-
-          **Manual install — Debian 13 / Raspberry Pi OS or Ubuntu 26.04, arm64 or amd64,
-          or 32-bit Raspberry Pi OS (armhf):**
-          download the \`.deb\` whose name carries your distro and architecture
-          (e.g. \`kalinka-renderer-$VERSION.debian-13.arm64.deb\`) and
-          \`sudo apt install ./kalinka-renderer-*.deb\`. The debs are not
-          interchangeable between distros — each links its own library versions.
-
-          **Fedora:** download the matching \`.rpm\` and \`sudo dnf install ./kalinka-renderer-*.rpm\`.
-
-          The deb/rpm install a systemd service that starts immediately and on
-          every boot.
-          EOF
-
-          # The flatpak job is best-effort, so only promise a bundle that is
-          # actually here — release notes describing a missing asset are worse
-          # than notes that stay quiet about it.
-          if ls release/*.flatpak >/dev/null 2>&1; then
-            cat >> notes.md <<EOF
-
-          **Flatpak (any distro, Ubuntu 24.04 included):** \`flatpak install --user ./kalinka-renderer-<arch>.flatpak\`, then \`flatpak run io.github.Kalinka_Player.KalinkaRenderer\`. It needs the Flathub remote for its runtime and cannot register a system service: [the Flatpak README](https://github.com/$GITHUB_REPOSITORY/blob/main/packages/kalinka-renderer/flatpak/README.md) has the systemd user unit.
-          EOF
-          fi
-
-          cat >> notes.md <<EOF
-
-          Verify downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`.
-          EOF
+          bash scripts/renderer-release-notes.sh "$TAG" release > notes.md
 
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" \
