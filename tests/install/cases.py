@@ -56,6 +56,7 @@ RENDERER_WARNING = ">> note: the renderer could not be installed"
 # install-renderer.sh names what plays instead, so install-release.sh only goes on.
 NO_NATIVE_RENDERER = "has no compatible native renderer for {platform}"
 RENDERER_HANDED_OFF = ">> Continuing with the server install."
+RENDERER_APT = ">> Installing with apt ..."
 APP_LOOKUP = ">> Looking up the latest app packages"
 RELEASE_LOOKUP = ">> Looking up"
 MISSING_EXTRA = "could not be installed, so"
@@ -546,6 +547,7 @@ def bookworm():
             and RENDERER_HANDED_OFF in output,
             "no word that the renderer did not come",
         )
+        check(RENDERER_APT not in output, "the renderer installer still tried apt")
         check_installed(latest, output, web=True, renderer=False, left_out={BLUETOOTH})
         check_started("kalinka.service")
         check_server_answers(latest)

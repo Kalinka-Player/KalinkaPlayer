@@ -8,8 +8,8 @@
 # package matching THIS machine — the .deb on Debian/Ubuntu, the .rpm on
 # Fedora — for its architecture, and the package's systemd unit starts the
 # renderer immediately and on every boot. Where no native package fits, as on
-# Ubuntu before 26.04 or a system with neither dpkg nor rpm, it names the
-# release's Flatpak bundle for the machine, if any, and exits 69.
+# Ubuntu before 26.04, Debian before 13 or a system with neither dpkg nor rpm,
+# it names the release's Flatpak bundle for the machine, if any, and exits 69.
 #
 # Usage:
 #   ./install-renderer.sh                          # latest renderer release
@@ -63,9 +63,17 @@ else
   ARCH="$(uname -m)"
 fi
 
-# Older Ubuntu cannot load the libraries used by the native renderer.
-if [ "$FORMAT" = deb ] && [ "$ID" = ubuntu ] && dpkg --compare-versions "${VERSION_ID:-0}" lt 26.04; then
-  FORMAT=flatpak
+# Older Ubuntu and Debian cannot load the libraries used by the native renderer.
+# Debian testing and sid have no VERSION_ID, so they still try the deb.
+if [ "$FORMAT" = deb ]; then
+  case "$ID" in
+    ubuntu) floor=26.04 ;;
+    debian|raspbian) floor=13 ;;
+    *) floor="" ;;
+  esac
+  if [ -n "$floor" ] && [ -n "$VERSION_ID" ] && dpkg --compare-versions "$VERSION_ID" lt "$floor"; then
+    FORMAT=flatpak
+  fi
 fi
 
 # A platform without a native renderer hands off below, before the supervisor.
@@ -101,6 +109,7 @@ release_unreadable() {  # release_unreadable <why>
   echo ">> There is no native renderer for $PLATFORM ($ARCH)." >&2
   echo "   The renderer Flatpak, for releases that include one: $FLATPAK_README" >&2
   echo "   Or use the browser player or a renderer on another machine." >&2
+  [ "${KALINKA_SUPERVISOR:-0}" != 1 ] || echo "   The supervisor was not installed either." >&2
   exit 69
 }
 
@@ -185,6 +194,7 @@ no_native_package() {
   else
     echo "   This release has no Flatpak for $BUNDLE_ARCH${BUNDLES_FOR:+, only for $BUNDLES_FOR}. Use the browser player or a renderer on another machine." >&2
   fi
+  [ "${KALINKA_SUPERVISOR:-0}" != 1 ] || echo "   The supervisor was not installed either." >&2
   # EX_UNAVAILABLE lets install-release.sh continue without suggesting a retry.
   exit 69
 }
