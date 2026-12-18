@@ -76,6 +76,10 @@ jobs:
         run: . .venv/bin/activate && make lint
       - name: SDK, server and plugin tests
         run: . .venv/bin/activate && make test ARGS=-rfE
+      - name: End-to-end tests
+        # Also fails when the server logged an ERROR or a traceback.
+        if: matrix.python == '3.13'
+        run: . .venv/bin/activate && make e2e-test ARGS=-rfE
 
   playqueue:
     name: Play queue tests
