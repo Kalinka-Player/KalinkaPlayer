@@ -1027,6 +1027,7 @@ void NativePlayer::chooseCardFixups() {
         chosen.chosenFor);
   }
   cardFixups_ = chosen;
+  outputOpened_ = output.has_value();
   for (const auto &[path, value] : cardSettings(chosen)) {
     if (!handSet_.contains(path)) {
       settings_.at(path) = value;
@@ -1715,8 +1716,9 @@ bool NativePlayer::applySetting(const std::string &path,
   }
   const bool wasHandSet = handSet_.contains(path);
   if (cardDecides(path)) {
-    // The output's own default, written back, hands the setting to the output.
-    if (value == cardSettings(cardFixups_).at(path)) {
+    // The output's own default, written back, hands the setting to the output;
+    // one that did not open has no default of its own yet to hand it to.
+    if (outputOpened_ && value == cardSettings(cardFixups_).at(path)) {
       handSet_.erase(path);
     } else {
       handSet_.insert(path);

@@ -96,7 +96,13 @@ TEST(CardFixups, AnythingElseKeepsTheWait) {
                                   "ALSA <-> PulseAudio PCM I/O Plugin"}),
             unknown);
   EXPECT_EQ(cardFixups(AlsaOutput{std::nullopt, "null"}), unknown);
-  EXPECT_EQ(cardFixups(std::nullopt), unknown);
+}
+
+// One busy elsewhere, say, so what it plays through could not be asked.
+TEST(CardFixups, AnOutputThatDidNotOpenKeepsTheWaitAndSaysSo) {
+  EXPECT_EQ(
+      cardFixups(std::nullopt),
+      (CardFixups{500, false, "outputs Kalinka could not open to identify"}));
 }
 
 // A board's own entry outranks a bus that would zero the wait.

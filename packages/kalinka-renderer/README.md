@@ -291,7 +291,8 @@ PCI bus and 500 ms on any other. An output that does not open, or reaches no
 card, waits 500 ms too. The log names the PCM, the card and what was chosen,
 and the field's help says which default applies. A value written by hand stays
 on every device, saved even where an output's default matches it, until the
-selected output's own default is written back.
+selected output's own default is written back. While the output does not open,
+every value written counts as written by hand.
 
 The Core also adds **ReplayGain** (`core.output.replaygain`) to each renderer's
 settings: **Disabled** (default), **Album level**, or **Track level**. It works
