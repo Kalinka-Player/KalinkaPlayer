@@ -28,6 +28,8 @@ const AlsaOutput kOnboardHdmi = output("HDMI 0", "PCH", "HDA-Intel", "pci");
 const AlsaOutput kGraphicsHdmi = output("HDMI 2", "NVidia", "HDA-Intel", "pci");
 const AlsaOutput kPiHdmi =
     output("MAI PCM i2s-hifi-0", "vc4hdmi0", "vc4-hdmi", "platform");
+const AlsaOutput kOnboardSpdif =
+    output("ALC1220 Digital", "PCH", "HDA-Intel", "pci");
 const AlsaOutput kPipeWire{std::nullopt, "ALSA <-> PipeWire PCM I/O Plugin"};
 
 TEST(CardFixups, AHiFiBerryWaitsForItsClockWhicheverDriverItHas) {
@@ -71,6 +73,18 @@ TEST(CardFixups, TheTableNeedsNoBus) {
   EXPECT_EQ(cardFixups(output("ALC3246 Analog", "PCH", "HDA-Intel", ""))
                 .delayMs,
             0u);
+}
+
+// A receiver on optical or coax locks to each new format as one on HDMI does.
+TEST(CardFixups, AnSpdifOutputKeepsTheWaitWhateverCardItIsOn) {
+  const CardFixups spdif{500, false, "S/PDIF outputs"};
+  EXPECT_EQ(cardFixups(kOnboardSpdif), spdif);
+  EXPECT_EQ(cardFixups(output("C-Media PCI IEC958", "CMI8738", "CMI8738-MC6",
+                              "pci")),
+            spdif);
+  EXPECT_EQ(cardFixups(output("Allo DigiOne HiFi wm8804-spdif-0",
+                              "sndallodigione", "AlloDigiOne", "platform")),
+            spdif);
 }
 
 TEST(CardFixups, PipeWireIsReopenedForANewFormatAndKeepsTheWait) {
