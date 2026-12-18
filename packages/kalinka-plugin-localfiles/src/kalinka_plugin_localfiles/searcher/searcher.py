@@ -84,6 +84,18 @@ _FILLER_WORDS = frozenset({
     "really", "very", "more", "bit", "little", "kinda", "sorta", "stuff",
 })
 
+
+def clap_query(query: str) -> str:
+    """The text CLAP encodes for ``query``: trimmed, its first letter capitalised.
+
+    CLAP's tokenizer is case-sensitive, so "sad music" and "Sad music" would
+    rank differently; short queries rank best capitalised. The rest stays as
+    typed, for the acronyms and names in it.
+    """
+    query = query.strip()
+    return query[:1].upper() + query[1:]
+
+
 # ---------------------------------------------------------------------------
 # SearchWorker
 # ---------------------------------------------------------------------------
@@ -418,16 +430,16 @@ class SearchWorker:
         return await self._do_search(req["query"], req.get("limit", 20))
 
     async def _encode_query_blob(self, query: str) -> Optional[bytes]:
-        """Encode the query once (CLAP text via IPC), with the ASCII/queue
-        guards the KNN and mood legs share. Non-ASCII -> None (CLAP's English
-        tokenizer noises on Cyrillic/CJK)."""
+        """Encode the query once (CLAP text via IPC), as :func:`clap_query`
+        puts it, with the ASCII/queue guards the KNN and mood legs share.
+        Non-ASCII -> None (CLAP's English tokenizer noises on Cyrillic/CJK)."""
         if not query.isascii():
             logger.info("CLAP encode skipped: non-ASCII query %r", query)
             return None
         if self._embedder is None:
             return None
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self._encode_query_text, query)
+        return await loop.run_in_executor(None, self._encode_query_text, clap_query(query))
 
     # ------------------------------------------------------------------
     # Search handler (IPC)
