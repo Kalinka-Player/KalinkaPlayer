@@ -57,7 +57,7 @@ logger = logging.getLogger(__name__.split(".")[-1])
 # Bump when the piece tables / templates / scoring change: invalidates the
 # persisted attestation cache so stale scores for queries that no longer
 # exist (or were scored differently) are not served.
-DATA_VERSION = 1
+DATA_VERSION = 2
 
 # Tracks scored per candidate — the user-visible depth of a suggestion card.
 _ATTEST_TOP_K = 10
