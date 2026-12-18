@@ -166,24 +166,69 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
                     self.assertNotIn(FLATPAK_README, result.stderr)
 
     @NEEDS_DPKG
-    def test_older_ubuntu_hands_off_before_checking_the_supervisor(self):
-        self.platform("ubuntu", "24.04")
-        self.env["KALINKA_SUPERVISOR"] = "1"
-        for arch in ["arm64", "armhf"]:
-            with self.subTest(arch=arch):
+    def test_older_debian_and_raspbian_hand_off_without_apt(self):
+        for distro, arch, offered in [
+            ("debian", "arm64", "https://example.test/kalinka-renderer-aarch64.flatpak"),
+            ("debian", "amd64", "no Flatpak for x86_64, only for aarch64."),
+            ("raspbian", "armhf", "no Flatpak for armhf, only for aarch64."),
+        ]:
+            with self.subTest(distro=distro, arch=arch):
+                self.platform(distro, "12")
                 self.env["DPKG_ARCH"] = arch
                 result = self.run_installer()
                 self.assertEqual(result.returncode, 69, result.stderr)
-                self.assertNotIn("supervisor", result.stderr)
+                self.assertIn(
+                    f"no compatible native renderer for {distro}-12 ({arch})",
+                    result.stderr,
+                )
+                self.assertIn(offered, result.stderr)
+                self.assertEqual(self.calls("apt"), [])
+                self.assertFalse(
+                    any(url.endswith(".deb") for url in self.calls("requests"))
+                )
 
     @NEEDS_DPKG
-    def test_older_ubuntu_hands_off_when_the_release_cannot_be_read(self):
-        self.platform("ubuntu", "24.04")
+    def test_debian_13_and_testing_install_the_debian_13_deb(self):
+        for version in ["13", ""]:
+            with self.subTest(version=version or "testing"):
+                self.platform("debian", version)
+                result = self.run_installer()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                installed = [
+                    Path(a).name
+                    for call in self.calls("apt")
+                    for a in call
+                    if a.endswith(".deb")
+                ]
+                self.assertEqual(
+                    installed, ["kalinka-renderer-0.15.0.debian-13.amd64.deb"]
+                )
+
+    @NEEDS_DPKG
+    def test_older_systems_hand_off_before_checking_the_supervisor(self):
+        self.env["KALINKA_SUPERVISOR"] = "1"
+        for distro, version in [("ubuntu", "24.04"), ("debian", "12")]:
+            for arch in ["arm64", "armhf"]:
+                with self.subTest(distro=distro, arch=arch):
+                    self.platform(distro, version)
+                    self.env["DPKG_ARCH"] = arch
+                    result = self.run_installer()
+                    self.assertEqual(result.returncode, 69, result.stderr)
+                    self.assertNotIn("error:", result.stderr)
+                    self.assertIn(
+                        "The supervisor was not installed either.", result.stderr
+                    )
+
+    @NEEDS_DPKG
+    def test_older_systems_hand_off_when_the_release_cannot_be_read(self):
         self.env["RELEASES_FAIL"] = "1"
-        result = self.run_installer()
-        self.assertEqual(result.returncode, 69, result.stderr)
-        self.assertIn("could not query releases", result.stderr)
-        self.assertIn(FLATPAK_README, result.stderr)
+        for distro, version in [("ubuntu", "24.04"), ("debian", "12")]:
+            with self.subTest(distro=distro):
+                self.platform(distro, version)
+                result = self.run_installer()
+                self.assertEqual(result.returncode, 69, result.stderr)
+                self.assertIn("could not query releases", result.stderr)
+                self.assertIn(FLATPAK_README, result.stderr)
 
     def test_native_platform_fails_when_the_release_cannot_be_read(self):
         self.platform("debian", "13")
@@ -247,12 +292,13 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
         self.assertNotIn("Flatpak", result.stdout + result.stderr)
 
     def test_incompatible_deb_offers_an_existing_bundle(self):
-        self.platform("debian", "12")
+        # A derivative has no floor of its own, so apt finds out.
+        self.platform("linuxmint", "22")
         self.env["APT_FAILS"] = "1"
         self.publish("renderer.debian-13.amd64.deb", "kalinka-renderer-x86_64.flatpak")
         result = self.run_installer()
         self.assertEqual(result.returncode, 69, result.stderr)
-        self.assertIn("this release has no deb built for debian-12", result.stderr)
+        self.assertIn("this release has no deb built for linuxmint-22", result.stderr)
         self.assertIn(
             "https://example.test/kalinka-renderer-x86_64.flatpak", result.stderr
         )
