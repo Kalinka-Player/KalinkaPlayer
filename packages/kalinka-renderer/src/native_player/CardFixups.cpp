@@ -26,8 +26,6 @@ struct KnownOutput {
 // First match wins: a card's HDMI ports are judged apart from the card.
 constexpr KnownOutput kKnownOutputs[] = {
     {"hdmi", "", "", kHdmi},
-    // The card it plays through is not known, so the wait stays.
-    {"pipewire", "", "", {kSyncWaitMs, true, "PipeWire"}},
     {"", "sndrpihifiberry", "", {kSyncWaitMs, false, "HiFiBerry boards"}},
     // The Pi kernel's I2S machine drivers, and the cards named snd_rpi_*.
     {"", "", "RPi-", {kSyncWaitMs, false, "audio boards on a Raspberry Pi"}},
@@ -61,6 +59,9 @@ bool matches(const KnownOutput &known, const AlsaOutput &output) {
 CardFixups cardFixups(const std::optional<AlsaOutput> &output) {
   if (!output)
     return {kSyncWaitMs, false, "outputs Kalinka could not open to identify"};
+  // The card it plays through is not known, so the wait stays.
+  if (output->soundServer == "pipewire")
+    return {kSyncWaitMs, true, "PipeWire"};
   for (const KnownOutput &known : kKnownOutputs) {
     if (matches(known, *output)) return known.fixups;
   }

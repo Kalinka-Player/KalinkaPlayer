@@ -1,4 +1,5 @@
 #include "AlsaDeviceEnumeration.h"
+#include "AlsaVolumeControl.h"
 
 #include <alsa/asoundlib.h>
 
@@ -423,7 +424,16 @@ std::optional<AlsaOutput> outputBehind(const std::string &pcm) {
   if (snd_pcm_info(opened.get(), info) < 0) return std::nullopt;
   AlsaOutput output{std::nullopt, snd_pcm_info_get_name(info)};
   const int index = snd_pcm_info_get_card(info);
-  if (index < 0) return output;
+  if (index < 0) {
+    // A sound server's ALSA plugin defines a control of the same name beside
+    // each PCM, "default" included.
+    if (const Ctl ctl = openControl(pcm)) {
+      const std::optional<AlsaCard> server = controlCard(ctl.get());
+      if (server && isSoundServerMixer(snd_ctl_type(ctl.get()), server->id))
+        output.soundServer = server->id;
+    }
+    return output;
+  }
   if (const Ctl ctl = openControl("hw:" + std::to_string(index))) {
     output.card = controlCard(ctl.get());
   }

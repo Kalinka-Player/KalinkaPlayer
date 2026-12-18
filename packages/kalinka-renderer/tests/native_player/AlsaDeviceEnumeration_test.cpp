@@ -207,7 +207,19 @@ TEST(AlsaOutputBehind, AnAliasAnswersForThePcmItLeadsTo) {
     ASSERT_TRUE(output) << name;
     EXPECT_EQ(output->pcm, "sink") << name;
     EXPECT_FALSE(output->card) << name;
+    EXPECT_EQ(output->soundServer, "") << name;
   }
+}
+
+// As pipewire-alsa sets up the default, whose PCM names only the stream.
+TEST(AlsaOutputBehind, PipeWireIsToldByTheControlBesideItsPcm) {
+  const ScopedAlsaConfig alsa{"pcm.!default { type pipewire }\n"
+                              "ctl.!default { type pipewire }\n"};
+  const std::optional<AlsaOutput> output = outputBehind("default");
+  if (!output)
+    GTEST_SKIP() << "No PipeWire, or no ALSA plugin for it";
+  EXPECT_FALSE(output->card);
+  EXPECT_EQ(output->soundServer, "pipewire");
 }
 
 TEST(AlsaOutputBehind, APcmThatDoesNotOpenTellsNothing) {

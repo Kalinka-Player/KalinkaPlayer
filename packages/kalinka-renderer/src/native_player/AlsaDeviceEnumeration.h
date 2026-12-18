@@ -66,13 +66,18 @@ struct AlsaOutput {
   /// reaches no card, such as PipeWire's.
   std::optional<AlsaCard> card;
   /// The name of the PCM it reaches: the card's own ("HDMI 0", "USB Audio"),
-  /// or a plugin's ("ALSA <-> PipeWire PCM I/O Plugin").
+  /// or what a plugin calls it (PipeWire's names its stream:
+  /// "alsa_playback.kalinka-renderer").
   std::string pcm;
+  /// The sound server it plays to, "pipewire" or "pulse", as the control
+  /// device of the same name reports it; empty for one that reaches a card.
+  std::string soundServer;
 };
 
 /// Opens @p pcm for a moment, without waiting for a busy device, and asks it
 /// what it plays through: an alias, `plug` or `dmix` answers for what it
-/// leads to. nullopt when it does not open.
+/// leads to, and a PCM that reaches no card is asked for its sound server.
+/// nullopt when it does not open.
 std::optional<AlsaOutput> outputBehind(const std::string &pcm);
 
 /// Canonical playback name; migrates the Pi's unusable raw HDMI output to framing.
