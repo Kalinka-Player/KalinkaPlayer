@@ -24,6 +24,8 @@ const (
 	nmDevice     = nm + ".Device"
 	nmWireless   = nmDevice + ".Wireless"
 	nmConnection = nm + ".Settings.Connection"
+	// activeConnectionActivated is NM_ACTIVE_CONNECTION_STATE_ACTIVATED; deactivating and deactivated follow it.
+	activeConnectionActivated = 2
 )
 
 type settings map[string]map[string]dbus.Variant
@@ -43,8 +45,11 @@ type NetworkManager struct {
 	Bus                dbusx.Bus
 	device             dbus.ObjectPath
 	Timeout, Poll      time.Duration
-	AddressFor         func(context.Context, string) (string, error)
-	Run                Runner
+	// Settle bounds a rollback's wait for the previous network. A failed join
+	// may first wait out Timeout, and the app gives it 100 seconds in all.
+	Settle     time.Duration
+	AddressFor func(context.Context, string) (string, error)
+	Run        Runner
 	// RegulatoryConf keeps the joined network's country across restarts; empty leaves the host's country alone.
 	RegulatoryConf string
 	// Root prefixes /sys, so tests can stage the kernel's radio switches.
@@ -53,7 +58,7 @@ type NetworkManager struct {
 }
 
 func NewNetworkManager(iface, state string) *NetworkManager {
-	return &NetworkManager{Interface: iface, Runtime: "/run/kalinka-supervisor", Journal: filepath.Join(state, "networkmanager-rollback.json"), RegulatoryConf: "/etc/modprobe.d/kalinka-regdom.conf", Root: "/", Run: Run, Timeout: 75 * time.Second, Poll: 500 * time.Millisecond, AddressFor: LANAddress}
+	return &NetworkManager{Interface: iface, Runtime: "/run/kalinka-supervisor", Journal: filepath.Join(state, "networkmanager-rollback.json"), RegulatoryConf: "/etc/modprobe.d/kalinka-regdom.conf", Root: "/", Run: Run, Timeout: 75 * time.Second, Poll: 500 * time.Millisecond, Settle: 15 * time.Second, AddressFor: LANAddress}
 }
 
 // EnableRadio switches Wi-Fi on in NetworkManager, then clears a kernel soft
@@ -291,11 +296,42 @@ func (n *NetworkManager) rollback(ctx context.Context) error {
 		if err != nil || previous == "" {
 			return protocol.Unavailable
 		}
-		if _, err = n.call(ctx, nmRoot, nm+".ActivateConnection", previous, n.device, dbus.ObjectPath("/")); err != nil {
+		body, err := n.call(ctx, nmRoot, nm+".ActivateConnection", previous, n.device, dbus.ObjectPath("/"))
+		if err != nil {
 			return err
+		}
+		var active dbus.ObjectPath
+		if dbus.Store(body, &active) == nil {
+			n.settle(ctx, active)
 		}
 	}
 	return removeDurable(n.Journal)
+}
+
+// settle waits, within Settle, until an activation has an IPv4 address or has
+// failed, so the hotspot cannot take the radio from a network still coming back.
+func (n *NetworkManager) settle(ctx context.Context, active dbus.ObjectPath) {
+	ctx, cancel := context.WithTimeout(ctx, n.Settle)
+	defer cancel()
+	for {
+		p, err := n.props(ctx, active, nm+".Connection.Active")
+		// A failed activation leaves the bus.
+		if err != nil {
+			return
+		}
+		switch state := value[uint32](p, "State"); {
+		case state > activeConnectionActivated:
+			return
+		case state == activeConnectionActivated:
+			// Activated on IPv6 alone, it is still no network to the hotspot, which counts IPv4.
+			if address, err := n.deviceAddress(ctx); err != nil || address != "" {
+				return
+			}
+		}
+		if Pause(ctx, n.Poll) != nil {
+			return
+		}
+	}
 }
 func (n *NetworkManager) Join(ctx context.Context, c protocol.Command, progress func(byte)) (address string, result error) {
 	if err := n.rollback(ctx); err != nil {

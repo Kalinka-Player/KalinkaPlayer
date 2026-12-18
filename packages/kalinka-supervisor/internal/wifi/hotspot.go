@@ -129,6 +129,10 @@ func (h *Hotspot) Reconcile(ctx context.Context, enabled bool) (result error) {
 		}
 	}
 	cancel()
+	// The scan takes seconds, in which a network can come back.
+	if address, err = h.Backend.Address(ctx); err != nil || address != "" {
+		return err
+	}
 	if err = h.AP.StartAP(ctx, h.Name); err != nil {
 		return err
 	}
