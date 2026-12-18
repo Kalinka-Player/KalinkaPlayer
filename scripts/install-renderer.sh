@@ -173,11 +173,9 @@ PY
 parsed="$(printf '%s' "$json" | python3 "$PARSER" "$FORMAT" "$ARCH" "$PLATFORM")" \
   || release_unreadable "failed to pick a package from the release"
 
-TAG="$(printf '%s\n' "$parsed" | sed -n '1p')"
-URL="$(printf '%s\n' "$parsed" | sed -n '2p')"
-BUNDLE_URL="$(printf '%s\n' "$parsed" | sed -n '3p')"
-BUNDLE_ARCH="$(printf '%s\n' "$parsed" | sed -n '4p')"
-BUNDLES_FOR="$(printf '%s\n' "$parsed" | sed -n '5p')"
+mapfile -t fields <<< "$parsed"
+TAG="${fields[0]}" URL="${fields[1]:-}" BUNDLE_URL="${fields[2]:-}"
+BUNDLE_ARCH="${fields[3]:-}" BUNDLES_FOR="${fields[4]:-}"
 
 no_native_package() {
   echo ">> $TAG has no compatible native renderer for $PLATFORM ($ARCH)." >&2
