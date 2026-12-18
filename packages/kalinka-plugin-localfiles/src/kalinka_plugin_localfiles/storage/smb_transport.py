@@ -35,15 +35,12 @@ class ServerSilent(TimeoutError):
 
     ``smbprotocol`` answers the first with an echo, and the next, with the
     echo still unanswered, by closing the connection with this as the cause.
-
-    @param silent_s How long since the server last sent anything.
     """
 
-    def __init__(self, message: str, server: str, port: int, silent_s: float):
+    def __init__(self, message: str, server: str, port: int):
         super().__init__(message)
         self.server = server
         self.port = port
-        self.silent_s = silent_s
 
     @property
     def location(self) -> str:
@@ -56,7 +53,8 @@ class ServerSilent(TimeoutError):
 class SilentServerReport(logging.Filter):
     """Reports a connection closed on a silent server as one warning.
 
-    ``smbprotocol`` logs it with ``log.exception``: an ERROR and a traceback
+    ``smbprotocol`` 1.17 logs it with ``log.exception`` (1.16 logs nothing),
+    an ERROR and a traceback
     for a NAS that is asleep or switched off, which is no fault here, and
     the next request connects again. A record whose exception is not, or was
     not caused by, :class:`ServerSilent` passes as it is.
@@ -69,10 +67,9 @@ class SilentServerReport(logging.Filter):
         if silence is None:
             return True
         logger.warning(
-            "%s sent nothing for %.0f s, so this connection to it is closed; "
+            "%s stopped answering, so this connection to it is closed; "
             "the next request connects again",
             silence.location,
-            silence.silent_s,
         )
         return False
 
@@ -105,12 +102,10 @@ class FramedTcp(Tcp):
     def __init__(self, server, port, timeout=None):
         super().__init__(server, port, timeout)
         self._expect_header()
-        self._heard_at = time.monotonic()
 
     def connect(self) -> None:
         super().connect()
         self._expect_header()
-        self._heard_at = time.monotonic()
 
     def recv(self, timeout: float) -> bytes:
         """The next SMB2 message, or ``b""`` once the socket has closed.
@@ -167,8 +162,7 @@ class FramedTcp(Tcp):
                 if not self.connected:
                     return False, timeout
                 ready = select.select([self._sock], [], [], max(timeout, 1))[0]
-                now = time.monotonic()
-                idle = now - start
+                idle = time.monotonic() - start
                 timeout -= idle
                 if not ready:
                     raise ServerSilent(
@@ -176,7 +170,6 @@ class FramedTcp(Tcp):
                         f"({self._filled}/{len(self._frame)} bytes)",
                         self.server,
                         self.port,
-                        now - self._heard_at,
                     )
                 try:
                     received = self._sock.recv_into(view[self._filled :])
@@ -191,6 +184,5 @@ class FramedTcp(Tcp):
             if not received:
                 self.close()
                 return False, timeout
-            self._heard_at = now
             self._filled += received
         return True, timeout
