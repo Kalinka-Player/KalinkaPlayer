@@ -36,12 +36,16 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 import numpy as np
 import torch
 import torch.nn as nn
+
+# Set before onnxruntime loads, or it uploads usage telemetry to Microsoft.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
 
 # ---------------------------------------------------------------------------

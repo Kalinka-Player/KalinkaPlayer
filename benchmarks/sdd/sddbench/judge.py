@@ -11,11 +11,15 @@ fingerprint rather than a silent shift.
 from __future__ import annotations
 
 import csv
+import os
 from array import array
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
+
+# Set before onnxruntime loads, or it uploads usage telemetry to Microsoft.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
 MODEL_REPO = "sentence-transformers/all-mpnet-base-v2"
 #: Pinned commit of the model repository, not a moving branch.

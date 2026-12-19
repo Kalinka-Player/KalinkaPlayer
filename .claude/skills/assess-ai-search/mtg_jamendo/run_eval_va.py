@@ -22,6 +22,9 @@ import importlib.util, json, math, os, re, sys
 from pathlib import Path
 import numpy as np, sqlite_vec, sqlite3
 
+# Set before onnxruntime loads, or it uploads usage telemetry to Microsoft.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
 REPO = Path(__file__).resolve().parents[4]
 WORK = Path(os.environ.get("MTG_BENCH_DIR", REPO / "tmp" / "mtg_jamendo_eval"))
 DB = WORK / "mtg_bench.db"

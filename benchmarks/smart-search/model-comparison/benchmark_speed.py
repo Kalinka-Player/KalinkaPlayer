@@ -31,6 +31,9 @@ import clap_embed as ce  # noqa: E402
 from corpora import load_mtgshard  # noqa: E402
 from kit_paths import MODELS, TINYMU  # noqa: E402
 
+# Set before onnxruntime loads, or it uploads usage telemetry to Microsoft.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
 QUERIES = ["sad piano", "energetic workout music", "calm relaxing music to unwind", "jazz music",
            "music with violin", "dark and brooding", "happy acoustic song", "electronic music"]
 
