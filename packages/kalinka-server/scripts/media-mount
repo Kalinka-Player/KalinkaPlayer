@@ -11,6 +11,10 @@ drives the server keeps, which ``mount-device`` reads.
 
 Mounts are read-only unless the server's record of a disk, drive or share
 says otherwise, so pulling a stick out without ejecting it loses nothing.
+
+A disk is held to a short read-ahead before it is mounted: with a long one, a
+track playing from it waits behind each burst of reading, its own and the
+library's.
 """
 
 import json
@@ -34,6 +38,9 @@ DEV_BY_UUID = "/dev/disk/by-uuid"
 SYS_CLASS_BLOCK = "/sys/class/block"
 SYS_DEV_BLOCK = "/sys/dev/block"
 SERVICE_USER = "kalusr"
+
+#: A USB bridge that calls its largest transfer optimal gets 64 MiB from the kernel.
+MAX_READ_AHEAD_KB = 2048
 
 MAX_REQUEST_BYTES = 4096
 MAX_REMEMBERED_BYTES = 64 * 1024
@@ -163,6 +170,21 @@ def _mounted_blocks() -> list:
         if name:
             found.append((name, point))
     return found
+
+
+def _limit_read_ahead(device: str) -> None:
+    """Hold the disk ``device`` is on to MAX_READ_AHEAD_KB of read-ahead,
+    leaving a shorter one as it is. A disk whose knob cannot be read or set
+    is mounted all the same."""
+    knob = os.path.join(SYS_CLASS_BLOCK, _disk(_name_of(device)), "queue", "read_ahead_kb")
+    try:
+        with open(knob, encoding="ascii") as f:
+            current = int(f.read())
+        if current > MAX_READ_AHEAD_KB:
+            with open(knob, "w", encoding="ascii") as f:
+                f.write(str(MAX_READ_AHEAD_KB))
+    except (OSError, ValueError) as error:
+        print(f"{device}: read-ahead left as it is: {error}", file=sys.stderr)
 
 
 def _system_disks() -> set:
@@ -336,9 +358,25 @@ def remembered_drives() -> dict:
     return found
 
 
+def _held_under_media_root(device: str) -> bool:
+    """Whether ``device`` is mounted under the media root, on a disk the
+    system does not use for itself."""
+    name = _name_of(device)
+    mounted = any(
+        block == name and point.startswith(MEDIA_ROOT + os.sep)
+        for block, point in _mounted_blocks()
+    )
+    return mounted and _disk(name) not in _system_disks()
+
+
 def mount_device(device: str) -> int:
     """Mount a USB filesystem udev has announced, by its UUID: read-only,
-    unless the server keeps the drive writable."""
+    unless the server keeps the drive writable. One already mounted under
+    the media root, as an upgrade announces every drive plugged in again,
+    only has its disk's read-ahead held."""
+    if _held_under_media_root(device):
+        _limit_read_ahead(device)
+        return 0
     automount = not os.path.exists(NO_AUTOMOUNT_MARKER)
     remembered = remembered_drives()
     if not automount and not remembered:
@@ -368,6 +406,7 @@ def mount_device(device: str) -> int:
         if mounted_at(second) is not None:
             return 0
         target = second
+    _limit_read_ahead(device)
     try:
         _systemd_mount(device, target, fstype, options, block=False)
     except Refused:
@@ -472,6 +511,7 @@ def apply(request: dict) -> None:
             options.append("retry=1")
         elif fstype == "disk":
             source, fstype = _disk_source(request.get("source"))
+            _limit_read_ahead(source)
         else:
             raise Refused(f"filesystem {fstype!r} is not allowed")
         _systemd_mount(source, target, fstype, mount_options(fstype, options), block=True)
