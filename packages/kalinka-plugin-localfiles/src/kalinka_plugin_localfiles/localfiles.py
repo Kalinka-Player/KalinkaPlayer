@@ -66,7 +66,7 @@ from .utils.artwork_store import (
     store_decoded_image,
 )
 from .utils.cover_collage import compose_cover
-from .utils.folder_collage import FOLDER_ART, FolderCovers
+from .utils.folder_collage import ARTIST_ART, FOLDER_ART, ArtistCovers, FolderCovers
 from .utils.id_generator import generate_playlist_id
 from .utils.mount_status import covering_mount, is_network_fs, share_protocol
 from .utils.years import decade_label, plausible_year
@@ -475,6 +475,7 @@ class LocalFilesInputModule(InputModule):
         os.makedirs(self.artwork_path / "playlist", exist_ok=True)
         os.makedirs(self.artwork_path / FOLDER_ART, exist_ok=True)
         self._folder_covers = FolderCovers(self.artwork_path, self._covers_of_folder)
+        self._artist_covers = ArtistCovers(self.artwork_path, self._covers_of_artist)
 
     @property
     def _storage(self) -> StorageResolver:
@@ -1106,6 +1107,11 @@ class LocalFilesInputModule(InputModule):
         if root_of(path, self._music_folders) is None:
             return None
         return self.db_manager.get_folder_covers(path, COVER_CANDIDATES)
+
+    def _covers_of_artist(self, artist: str) -> Optional[List[Tuple[str, str]]]:
+        """The covers an artist without a picture of its own is shown with, or
+        None for an artist not in the library."""
+        return self.db_manager.get_artist_covers(artist, COVER_CANDIDATES)
 
     def _library_folder(self, local_id: str) -> Optional[str]:
         """The path a folder id names, where that is inside a music source."""
@@ -2228,11 +2234,16 @@ class LocalFilesInputModule(InputModule):
         return self._resource_image_urls("track", track.get("image_url"))
 
     def _get_artist_image_urls(self, artist_id: str) -> Optional[CoverImage]:
-        """Get image URLs for an artist"""
+        """An artist's picture, or a mosaic of its covers when no source had
+        one."""
         artist = self.db_manager.get_artist_by_id(artist_id)
-        return self._resource_image_urls(
-            "artist", artist.get("image_url") if artist else None
-        )
+        if artist is None:
+            return None
+        own = self._resource_image_urls("artist", artist.get("image_url"))
+        if own is not None:
+            return own
+        covers = self._covers_of_artist(artist_id)
+        return self._artist_covers.cover_of(artist_id, covers) if covers else None
 
     def _get_playlist_image_urls(self, playlist_id: str) -> Optional[CoverImage]:
         """Get image URLs for a playlist"""
@@ -2247,6 +2258,8 @@ class LocalFilesInputModule(InputModule):
             return catalog_art_path(id)
         if id.startswith(f"{FOLDER_ART}/"):
             return await self._folder_covers.path_of(id)
+        if id.startswith(f"{ARTIST_ART}/"):
+            return await self._artist_covers.path_of(id)
         resource_path = (self.artwork_path / id).resolve()
         if not resource_path.is_relative_to(self.artwork_path):
             return None

@@ -33,6 +33,7 @@ from .acoustid_plugin import AcoustIdPlugin
 from .wikidata_plugin import WikidataPlugin
 from .coverartarchive_plugin import CoverArtArchivePlugin
 from .deezer_plugin import DeezerPlugin
+from .folder_artist_plugin import FolderArtistImagePlugin
 from .enricher_db import AsyncEnricherDb
 
 logger = logging.getLogger("enricher")
@@ -129,6 +130,20 @@ ENTITY_CONCURRENCY = 6
 MAX_DEFERRALS = 5
 
 
+class _RetryLedger:
+    """What the next :meth:`MetadataEnricher.save_retries` writes down."""
+
+    def __init__(self) -> None:
+        #: Rows a source that was unavailable has held pending.
+        self.outage: set = set()
+        #: Rows that settled while such a source never answered.
+        self.gave_up: set = set()
+        #: Rows reopened from their schedule and not yet settled.
+        self.reopened: set = set()
+        #: When the soonest scheduled retry is due, as a Unix time.
+        self.next_at: Optional[float] = None
+
+
 class PhaseResult(NamedTuple):
     """One phase's outcome: how many rows were given a verdict, and which
     rows were left pending because a service never answered. The ids (not a
@@ -170,6 +185,10 @@ class MetadataEnricher:
         # artwork sources fill what is left. The chain stops early once a
         # track has every desired field and no filename guess still needs
         # fingerprint rescue.
+        # The listener's own artist.jpg comes first, so no online source
+        # replaces it.
+        self.plugins.append(FolderArtistImagePlugin(config, self.db_manager))
+
         if config.enricher.plugins.musicbrainz.enabled:
             logger.info("Loading MusicBrainzPlugin")
             self.plugins.append(MusicBrainzPlugin(config, self.db_manager))
@@ -235,6 +254,42 @@ class MetadataEnricher:
             counts = {}
             self.__dict__["_deferral_counts"] = counts
         return counts
+
+    @property
+    def _retries(self) -> "_RetryLedger":
+        """Rows to ask again later and rows answered since, created on first
+        use for the same reason as :attr:`_backoff`."""
+        ledger = self.__dict__.get("_retry_ledger")
+        if ledger is None:
+            ledger = _RetryLedger()
+            self.__dict__["_retry_ledger"] = ledger
+        return ledger
+
+    async def reopen_due_retries(self) -> None:
+        """Reopen the rows that settled without a source's answer and are
+        due to be asked again."""
+        reopened = await self.db_manager.reopen_due_retries()
+        if reopened:
+            logger.info(
+                "Asking again about %d row(s) that settled while a source "
+                "was unavailable",
+                len(reopened),
+            )
+        self._retries.reopened.update(reopened)
+
+    async def save_retries(self) -> None:
+        """Schedule the rows that settled without a source's answer, and end
+        the schedules of reopened rows that have now settled otherwise:
+        however they did, no source is still keeping them waiting."""
+        ledger = self._retries
+        gave_up = set(ledger.gave_up)
+        ledger.gave_up.clear()
+        settled = await self.db_manager.forget_settled_retries(
+            ledger.reopened - gave_up
+        )
+        await self.db_manager.schedule_retries(gave_up)
+        ledger.reopened -= set(settled) | gave_up
+        ledger.next_at = await self.db_manager.next_retry_at()
 
     @property
     def _timings(self) -> ServiceTimings:
@@ -376,9 +431,15 @@ class MetadataEnricher:
         when nothing is waiting on a stood-down service. This is what lets a
         retry happen on the outage's own timescale instead of waiting for the
         next library scan."""
-        if not self.deferred_rows:
-            return None
-        return self._backoff.next_retry_in()
+        delays = []
+        if self.deferred_rows:
+            outage = self._backoff.next_retry_in()
+            if outage is not None:
+                delays.append(outage)
+        scheduled = self._retries.next_at
+        if scheduled is not None:
+            delays.append(max(0.0, scheduled - time.time()))
+        return min(delays) if delays else None
 
     async def _run_plugin_chain(
         self, entity_id, updated, claims, can_enrich, enrich, is_complete,
@@ -413,6 +474,7 @@ class MetadataEnricher:
             service = plugin.__class__.__name__
             if self._backoff.is_cooling(service):
                 deferred = True
+                self._retries.outage.add(updated.get("id"))
                 continue
 
             try:
@@ -426,6 +488,7 @@ class MetadataEnricher:
                     service, e, delay,
                 )
                 deferred = True
+                self._retries.outage.add(updated.get("id"))
                 continue
             except EntityEnrichmentError as e:
                 # The service is fine, this row is not: hold the row, and let
@@ -460,6 +523,7 @@ class MetadataEnricher:
             return deferred
         if not deferred:
             self._deferrals.pop(row_id, None)
+            self._retries.outage.discard(row_id)
             return False
         held = self._deferrals.get(row_id, 0) + 1
         if held <= MAX_DEFERRALS:
@@ -468,9 +532,15 @@ class MetadataEnricher:
         # Only rows still being waited on are counted, so one re-opened later
         # starts with its full allowance.
         del self._deferrals[row_id]
+        # Only an outage is worth asking again about: a row a source keeps
+        # failing on fails the same way next week.
+        outage = row_id in self._retries.outage
+        self._retries.outage.discard(row_id)
+        if outage:
+            self._retries.gave_up.add(row_id)
         logger.warning(
-            "%s has been held pending %d times; recording what did answer",
-            row_id, held,
+            "%s has been held pending %d times; recording what did answer%s",
+            row_id, held, " and asking again later" if outage else "",
         )
         return False
 
@@ -1083,7 +1153,13 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
     async def run_pass() -> Optional[float]:
         """Run one enrichment pass; returns seconds until deferred rows are
         worth retrying, or None when nothing is waiting on a service."""
-        await enricher_instance.start()
+        await enricher_instance.reopen_due_retries()
+        try:
+            await enricher_instance.start()
+        finally:
+            # Also when a stop cancels the pass: rows it gave up on are
+            # otherwise never asked about again.
+            await enricher_instance.save_retries()
         nudge(_searcher_nudge_queue)
         nudge(_embedder_nudge_queue)
         return enricher_instance.next_retry_delay()

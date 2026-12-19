@@ -17,6 +17,7 @@ from PIL import Image
 
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.enricher.deezer_plugin import DeezerPlugin
+from kalinka_plugin_localfiles.enricher.enricher_plugin import TransientEnrichmentError
 
 
 class FakeResponse:
@@ -59,8 +60,14 @@ class RecordingClient:
 
 
 class _NoClaims:
+    def __init__(self, titles=()):
+        self.titles = list(titles)
+
     async def get_claims(self, entity_type, entity_id, field):
         return []
+
+    async def get_artist_titles(self, artist_id):
+        return self.titles
 
     async def get_artist_by_id(self, artist_id):
         return None
@@ -222,8 +229,9 @@ class TestTwoArtistsOfOneName:
     name. Every name score is 1.00, so the name cannot choose and the answer
     order was deciding — which put a Christmas single's sleeve on a library's
     Vangelis. Audience size cannot choose either: a library may genuinely hold
-    the obscure one. So nothing here chooses, and the artist is left to a
-    source that works from its identity.
+    the obscure one. Without records to compare (see
+    TestRecordsTellNamesakesApart), nothing here chooses, and the artist is
+    left to a source that works from its identity.
     """
 
     def _search(self, *artists):
@@ -285,6 +293,170 @@ class TestTwoArtistsOfOneName:
         assert await p.enrich_artist(
             {"id": "artist_1", "name": "Vangelis"}
         ) == {"updates": {"image_url": "artist_1"}}
+
+
+class CatalogueClient(RecordingClient):
+    """Also answers for each Deezer artist's albums and top tracks."""
+
+    def __init__(self, search, records, refused=()):
+        super().__init__(search)
+        self._records = records
+        self._refused = set(refused)
+        self.catalogues = []
+
+    async def get(self, url, params=None):
+        prefix = "https://api.deezer.com/artist/"
+        if url.startswith(prefix):
+            deezer_id, kind = url[len(prefix):].split("/")
+            self.catalogues.append((deezer_id, kind))
+            if deezer_id in self._refused:
+                # How Deezer says it is throttling: a 200 with an error body.
+                return FakeResponse(
+                    {"error": {"type": "Exception", "message": "Quota limit exceeded",
+                               "code": 4}}
+                )
+            titles = self._records.get(deezer_id, {}).get(kind, [])
+            return FakeResponse({"data": [{"title": t} for t in titles]})
+        return await super().get(url, params)
+
+
+def _named(name, fans, picture_id, deezer_id):
+    return dict(_deezer_artist(name, fans, picture_id), id=deezer_id)
+
+
+class TestRecordsTellNamesakesApart:
+    """Five Deezer artists are called ABBA, and declining every such tie left
+    the best-known acts in a library without a picture. The records the
+    library holds are what tells them apart: the real ABBA has "Arrival",
+    the namesakes do not."""
+
+    def _plugin(self, tmp_path, titles):
+        p = _plugin(tmp_path)
+        p.db_manager = _NoClaims(titles)
+        return p
+
+    def _search(self):
+        return {
+            "data": [
+                _named("ABBA", 353, "namesake", 1),
+                _named("ABBA", 3_200_000, "band", 2),
+            ]
+        }
+
+    @pytest.mark.asyncio
+    async def test_the_artist_whose_records_the_library_holds_is_taken(
+        self, tmp_path
+    ):
+        p = self._plugin(tmp_path, ["Arrival", "Waterloo", "Dancing Queen"])
+        p.async_client = CatalogueClient(
+            self._search(),
+            {
+                "1": {"albums": ["Lo-Fi Beats"], "top": ["Rain"]},
+                "2": {"albums": ["Arrival (Remastered)", "Waterloo"],
+                      "top": ["Dancing Queen"]},
+            },
+        )
+
+        assert await p.enrich_artist(
+            {"id": "artist_1", "name": "ABBA"}
+        ) == {"updates": {"image_url": "artist_1"}}
+        assert p.async_client.fetched == ["https://cdn.example/band/1000x1000.jpg"]
+
+    @pytest.mark.asyncio
+    async def test_the_obscure_namesake_wins_when_its_records_are_held(
+        self, tmp_path
+    ):
+        """Fame plays no part: the library decides."""
+        p = self._plugin(tmp_path, ["Lo-Fi Beats", "Rainy Night"])
+        p.async_client = CatalogueClient(
+            self._search(),
+            {
+                "1": {"albums": ["Lo-Fi Beats"], "top": ["Rainy Night"]},
+                "2": {"albums": ["Arrival", "Waterloo"]},
+            },
+        )
+
+        await p.enrich_artist({"id": "artist_1", "name": "ABBA"})
+
+        assert p.async_client.fetched == [
+            "https://cdn.example/namesake/1000x1000.jpg"
+        ]
+
+    @pytest.mark.asyncio
+    async def test_records_both_share_equally_are_still_declined(self, tmp_path):
+        p = self._plugin(tmp_path, ["Greatest Hits", "Arrival"])
+        p.async_client = CatalogueClient(
+            self._search(),
+            {
+                "1": {"albums": ["Greatest Hits", "Arrival"]},
+                "2": {"albums": ["Arrival", "Greatest Hits"]},
+            },
+        )
+
+        assert await p.enrich_artist({"id": "artist_1", "name": "ABBA"}) is None
+        assert p.async_client.fetched == []
+
+    @pytest.mark.asyncio
+    async def test_one_shared_title_alone_is_not_enough(self, tmp_path):
+        """Any namesake may have an "Intro"."""
+        p = self._plugin(tmp_path, ["Intro", "Arrival"])
+        p.async_client = CatalogueClient(
+            self._search(), {"1": {"top": ["Intro"]}}
+        )
+
+        assert await p.enrich_artist({"id": "artist_1", "name": "ABBA"}) is None
+
+    @pytest.mark.asyncio
+    async def test_a_refused_catalogue_is_an_outage_not_an_empty_one(
+        self, tmp_path
+    ):
+        """Read as no records, the throttled band would hand the namesake
+        the win."""
+        p = self._plugin(tmp_path, ["Lo-Fi Beats", "Rainy Night", "Arrival"])
+        p.async_client = CatalogueClient(
+            self._search(),
+            {"1": {"albums": ["Lo-Fi Beats"], "top": ["Rainy Night"]}},
+            refused={"2"},
+        )
+
+        with pytest.raises(TransientEnrichmentError):
+            await p.enrich_artist({"id": "artist_1", "name": "ABBA"})
+        assert p.async_client.fetched == []
+
+    @pytest.mark.asyncio
+    async def test_a_narrow_lead_is_not_enough(self, tmp_path):
+        p = self._plugin(tmp_path, ["Greatest Hits", "Arrival", "Waterloo"])
+        p.async_client = CatalogueClient(
+            self._search(),
+            {
+                "1": {"albums": ["Greatest Hits", "Arrival"]},
+                "2": {"albums": ["Greatest Hits", "Arrival", "Waterloo"]},
+            },
+        )
+
+        assert await p.enrich_artist({"id": "artist_1", "name": "ABBA"}) is None
+
+    @pytest.mark.asyncio
+    async def test_a_title_too_short_to_mean_anything_does_not_count(
+        self, tmp_path
+    ):
+        p = self._plugin(tmp_path, ["SOS"])
+        p.async_client = CatalogueClient(
+            self._search(), {"2": {"top": ["SOS"]}}
+        )
+
+        assert await p.enrich_artist({"id": "artist_1", "name": "ABBA"}) is None
+        assert p.async_client.catalogues == []
+
+    @pytest.mark.asyncio
+    async def test_a_library_with_no_titles_declines_without_asking(
+        self, tmp_path
+    ):
+        p = self._plugin(tmp_path, [])
+        p.async_client = CatalogueClient(self._search(), {})
+
+        assert await p.enrich_artist({"id": "artist_1", "name": "ABBA"}) is None
+        assert p.async_client.catalogues == []
 
 
 class TestTheArtistWithNoPhotograph:

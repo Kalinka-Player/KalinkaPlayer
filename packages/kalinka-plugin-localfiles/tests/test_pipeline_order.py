@@ -37,7 +37,9 @@ def test_identity_sources_run_before_artwork_and_acoustid_runs_last(tmp_path):
         _all_sources(tmp_path)
     ))
     names = [p.__class__.__name__ for p in enricher.plugins]
-    assert names[:4] == [
+    # The listener's own artist.jpg precedes every online source.
+    assert names[:5] == [
+        "FolderArtistImagePlugin",
         "MusicBrainzPlugin",
         "WikidataPlugin",
         "DeezerPlugin",
@@ -46,7 +48,7 @@ def test_identity_sources_run_before_artwork_and_acoustid_runs_last(tmp_path):
     # Artwork brings up the rear; the generator is last of all, and only
     # after resolution (see test_generated_art_after_resolution).
     assert names[-1] == "ProceduralArtworkPlugin"
-    assert "CoverArtArchivePlugin" in names[4:]
+    assert "CoverArtArchivePlugin" in names[5:]
 
 
 def test_an_mbid_is_what_the_chain_stops_on():
