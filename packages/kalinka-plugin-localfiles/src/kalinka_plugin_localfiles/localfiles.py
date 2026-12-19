@@ -1656,9 +1656,25 @@ class LocalFilesInputModule(InputModule):
             return self._track_get(entity_id.id)
         elif entity_id.type == EntityType.PLAYLIST:
             return self._playlist_get(entity_id.id)
+        elif entity_id.type == EntityType.CATALOG and entity_id.id.startswith(
+            FOLDER_ENDPOINT_PREFIX
+        ):
+            return self._folder_get(entity_id.id[len(FOLDER_ENDPOINT_PREFIX) :])
         else:
             logger.warning(f"Unsupported entity type: {entity_id.type}")
             raise HTTPException(status_code=404, detail="Entity not found")
+
+    def _folder_get(self, local_id: str) -> BrowseItem:
+        """A folder of the library, as its parent lists it."""
+        path = self._library_folder(local_id)
+        if path is None:
+            raise HTTPException(status_code=404, detail="Folder not found")
+        return self._create_folder_browse_item(
+            path,
+            _root_name(path),
+            self.db_manager.get_folder_summary(path),
+            self.db_manager.get_folder_covers(path, COVER_CANDIDATES),
+        )
 
     def _album_get(self, id: str) -> BrowseItem:
         """Get album details"""
@@ -1958,6 +1974,7 @@ class LocalFilesInputModule(InputModule):
             album=album,
             image=own_cover or album_cover,
             **stored_format(track),
+            **self._file_of(track),
         )
 
         # Add performer if available
@@ -1980,6 +1997,17 @@ class LocalFilesInputModule(InputModule):
             track_obj.playlist_track_id = track["playlist_track_id"]
 
         return track_obj
+
+    def _file_of(self, track: Dict) -> Dict[str, Any]:
+        """The track's file, and the library folder listing it, as ``Track``
+        takes them; the folder only while a music source still holds it."""
+        path = track.get("file_path")
+        if not path:
+            return {}
+        folder = os.path.dirname(path)
+        if root_of(folder, self._music_folders) is None:
+            return {"file_path": path}
+        return {"file_path": path, "folder_id": folder_id(folder)}
 
     def _create_track_browse_item(self, track: Dict) -> BrowseItem:
         """Create a BrowseItem for a track"""

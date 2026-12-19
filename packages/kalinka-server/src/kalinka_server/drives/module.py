@@ -284,6 +284,8 @@ class DrivesModule(InputModule):
             audio_codec=summary.codec,
             sample_rate=summary.sample_rate,
             bits_per_sample=summary.bits_per_sample,
+            file_path=entry.path,
+            folder_id=ids.folder_id(folder),
         )
 
     def _track_item(self, entry: FileEntry, summary: Optional[TagSummary], folder_has_images: bool) -> BrowseItem:

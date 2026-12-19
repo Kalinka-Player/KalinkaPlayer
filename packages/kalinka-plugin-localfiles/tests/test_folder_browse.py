@@ -18,7 +18,8 @@ from kalinka_plugin_localfiles.input_module_db import (
     FolderSummary,
     LocalFilesInputModuleDb,
 )
-from kalinka_plugin_localfiles.localfiles import LocalFilesInputModule
+from fastapi import HTTPException
+from kalinka_plugin_localfiles.localfiles import LocalFilesInputModule, track_id
 from kalinka_plugin_sdk import mounts as sdk_mounts
 from kalinka_plugin_sdk.mounts import Mount
 
@@ -471,3 +472,53 @@ def test_other_catalogs_add_what_they_list(module):
         _adds(module, EntityId(id="al_a", type=EntityType.ALBUM, source="localfiles"))
         is None
     )
+
+
+def test_a_listed_track_says_its_file_and_the_folder_that_lists_it(module):
+    [one, _] = _browse(module, _folder("/lib/music/a/CD1")).items
+
+    assert one.track.file_path == "/lib/music/a/CD1/01.flac"
+    assert one.track.folder_id == _folder("/lib/music/a/CD1")
+    assert [item.name for item in _browse(module, one.track.folder_id).items] == [
+        "t_a11",
+        "t_a12",
+    ]
+
+
+def test_a_track_in_a_sources_top_folder_names_the_source(module):
+    track = asyncio.run(module.get(track_id("t_loose"))).track
+
+    assert track.file_path == "/lib/music/loose.flac"
+    assert track.folder_id == _folder("/lib/music")
+
+
+def test_a_track_on_a_share_says_its_url(config, db):
+    module = _module(config, db, ["smb://nas/music"])
+
+    track = asyncio.run(module.get(track_id("t_smb"))).track
+
+    assert track.file_path == "smb://nas/music/x/y.flac"
+    assert track.folder_id == _folder("smb://nas/music/x")
+
+
+def test_a_track_outside_every_source_names_no_folder(module):
+    track = asyncio.run(module.get(track_id("t_out"))).track
+
+    assert track.file_path == "/elsewhere/out.flac"
+    assert track.folder_id is None
+
+
+def test_a_folder_is_got_as_its_parent_lists_it(module):
+    listed = next(
+        item for item in _browse(module, _folder("/lib/music")).items if item.name == "a"
+    )
+
+    assert asyncio.run(module.get(listed.id)) == listed
+    assert listed.catalog.preview_config.type == PreviewType.FOLDER
+
+
+def test_a_folder_outside_every_source_is_not_got(module):
+    for folder in (_folder("/elsewhere"), _catalog("folder.%%")):
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(module.get(folder))
+        assert refused.value.status_code == 404
