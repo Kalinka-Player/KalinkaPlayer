@@ -387,7 +387,11 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual((service.user, service.group), ("kalusr", "kalusr"))
         self.assertEqual(service.working_directory, "/opt/kalinka")
         self.assertEqual(
-            service.environment, {"NUMBA_CACHE_DIR": "/var/cache/kalinka/numba"}
+            service.environment,
+            {
+                "NUMBA_CACHE_DIR": "/var/cache/kalinka/numba",
+                "ORT_DISABLE_TELEMETRY": "1",
+            },
         )
         self.assertEqual(
             service.directories,
