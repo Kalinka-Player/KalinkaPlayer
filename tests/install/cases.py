@@ -29,15 +29,14 @@ RELEASES_URL = f"https://api.github.com/repos/{REPO}/releases?per_page=30"
 # Reading it costs none of the quota it reports.
 RATE_LIMIT_URL = "https://api.github.com/rate_limit"
 # The feed here, then the bundle, the browser player and the renderer for each of
-# debian's two runs, the most any system looks up.
-API_CALLS = 1 + 2 * 3
+# debian's two installs and the Supervisor repair.
+API_CALLS = 1 + 3 * 3
 RESET_SLACK = 5
 QUOTA_TIMEOUT = 65 * 60
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 SYSTEMCTL_CALLS = Path("/usr/bin/systemctl.calls")
 APT_GET = Path("/usr/local/sbin/apt-get")
 BLOCKED_DEPENDENCY = "python3-venv"
-BLOCK = Path(f"/etc/apt/preferences.d/install-test-blocks-{BLOCKED_DEPENDENCY}")
 SERVER_UNIT = Path("/etc/systemd/system/kalinka.service")
 SERVER_ID = Path("/var/lib/kalinka/server_id")
 VERSION_URL = "http://127.0.0.1:8000/server/version"
@@ -69,7 +68,6 @@ SUPPORTED = (
     "It installs on Debian 13, Raspberry Pi OS (64-bit) or DietPi on Debian 13, "
     "or Ubuntu 26.04"
 )
-SERVER_NOT_INSTALLED = "error: {tag} is not installed: dpkg reports kalinka-server as"
 BLUETOOTH = "kalinka-plugin-bluetooth"
 
 
@@ -315,14 +313,17 @@ def install(*args, piped=False, **env):
     return output
 
 
-def run_installer(*args, piped=False, **env):
+def run_installer(*args, piped=False, supervisor=False, **env):
     """install-release.sh's exit status and output; CheckFailed if it runs too long.
 
     *piped* feeds the script to ``bash -s`` through a pipe, as ``curl … | bash``
     does.
     """
     SYSTEMCTL_CALLS.unlink(missing_ok=True)
-    if piped:
+    if supervisor:
+        command = ["bash", str(HERE.parents[1] / "reinstall.sh")]
+        env["KALINKA_INSTALL_SCRIPT_URL"] = INSTALLER.as_uri()
+    elif piped:
         command = ["bash", "-s", "--", *args]
     else:
         command = ["bash", str(INSTALLER), *args]
@@ -408,9 +409,11 @@ def check_started(*units):
         check(f"restart {unit}" in calls, f"no postinst asked to restart {unit}")
 
 
-def check_server_answers(release):
+def check_server_answers(release, *, offline=False):
     expected = bundle(release)["kalinka-server"]
     service = Service(SERVER_UNIT.read_text())
+    if offline:
+        service.environment.update(PIP_NO_INDEX="1", PIP_DISABLE_PIP_VERSION_CHECK="1")
     with tempfile.TemporaryFile("w+", errors="replace") as output:
         process = service.run(output)
         try:
@@ -447,6 +450,50 @@ def fresh_debian():
         check_started("kalinka.service")
         check(SERVER_ID.read_text() == server_id, "the upgrade changed the server id")
         check_server_answers(latest)
+    check_reinstall(latest)
+
+
+def check_reinstall(release):
+    """Only in the disposable install-test container, with systemctl diverted."""
+    check(
+        HERE == Path("/kalinka/tests/install")
+        and Path("/usr/bin/systemctl.real").exists(),
+        "Reinstall tests require the install-test container",
+    )
+    server_id = SERVER_ID.read_bytes()
+    venv = Path("/opt/kalinka/venv")
+    with step("Supervisor refuses a held plugin before disrupting the player"):
+        plugin = "kalinka-plugin-localfiles"
+        subprocess.run(["apt-mark", "hold", plugin], check=True)
+        try:
+            sentinel = venv / "unchanged"
+            sentinel.touch()
+            status, output = run_installer(supervisor=True)
+            check(status != 0 and "held packages" in output, "accepted a held plugin")
+            check(
+                not SYSTEMCTL_CALLS.exists() and sentinel.exists(),
+                "disrupted the existing installation",
+            )
+        finally:
+            subprocess.run(["apt-mark", "unhold", plugin], check=True)
+    with step("Supervisor reinstalls the same release without a working Core or venv"):
+        shutil.rmtree(venv)
+        status, output = run_installer(supervisor=True)
+        check(
+            status == 0 and FALLBACK not in output,
+            "Reinstall failed or used dependency repair",
+        )
+        check(
+            "Verified APT transaction" in output,
+            "missing locked transaction verification",
+        )
+        check(
+            "start kalinka.service" in SYSTEMCTL_CALLS.read_text().splitlines(),
+            "Core not started",
+        )
+        check(SERVER_ID.read_bytes() == server_id, "Reinstall changed the server id")
+        subprocess.run([str(venv / "bin/python"), "-m", "pip", "check"], check=True)
+        check_server_answers(release, offline=True)
 
 
 def dietpi_like():
@@ -474,10 +521,8 @@ def dietpi_like():
         output = install(piped=True, KALINKA_RENDERER_INSTALLER=UNREACHABLE_INSTALLER)
         check(RENDERER_WARNING in output, "no warning that the renderer did not come")
         check_installed(latest, output, web=True, renderer=False)
-    with step(
-        f"run it again where apt can never install the server's {BLOCKED_DEPENDENCY},"
-        " as on too old a Python: it has to fail"
-    ):
+    with step("refuse a fresh install over the state left by a removed server"):
+        identity = SERVER_ID.read_bytes()
         removal = subprocess.run(
             ["apt-get", "remove", "-y", "-q", BLOCKED_DEPENDENCY],
             stdin=subprocess.DEVNULL,
@@ -488,20 +533,12 @@ def dietpi_like():
             not state.startswith("installed "),
             f"kalinka-server is still {state} without {BLOCKED_DEPENDENCY}",
         )
-        BLOCK.write_text(
-            f"Package: {BLOCKED_DEPENDENCY}\nPin: version *\nPin-Priority: -1\n"
-        )
-        try:
-            status, output = run_installer(KALINKA_RENDERER="0", KALINKA_WEB="0")
-        finally:
-            BLOCK.unlink()
+        status, output = run_installer(KALINKA_RENDERER="0", KALINKA_WEB="0")
         check(status != 0, "install-release.sh exited with status 0")
-        check(FALLBACK in output, "the failed install was not followed by dpkg's")
+        check(FALLBACK not in output, "used the fresh-install fallback")
         check(SAID_DONE not in output, "it said it was done")
-        check(
-            SERVER_NOT_INSTALLED.format(tag=latest["tag_name"]) in output,
-            "it did not say that the server is not installed",
-        )
+        check("Core is missing" in output, "it did not explain the missing server")
+        check(SERVER_ID.read_bytes() == identity, "changed identity after removal")
         state = package_state("kalinka-server")
         check(not state.startswith("installed "), f"kalinka-server is {state}")
 
