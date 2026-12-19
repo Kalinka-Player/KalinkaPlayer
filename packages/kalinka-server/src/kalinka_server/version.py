@@ -397,7 +397,12 @@ def get_version() -> str:
 # `server.update_check` setting. While it is off the server reads no release
 # feed: every latest version is null, every update_available false, and PUT
 # /server/upgrade and POST /renderer/{id}/upgrade answer 409.
-REST_API_VERSION = "0.30"
+# 0.31: a track may say where its file is: `file_path`, the location as its
+# source names it (an absolute path on the server, or a share's URL), and
+# `folder_id`, the folder catalog listing it, which GET /get/{id} answers.
+# Both are null for a source that keeps no files; localfiles and Drives fill
+# them.
+REST_API_VERSION = "0.31"
 
 
 def get_rest_api_version() -> str:

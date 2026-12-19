@@ -156,6 +156,18 @@ async def test_a_track_says_the_format_its_file_keeps(tmp_path, stick):
     assert (queued.sample_rate, queued.bits_per_sample) == (96000, 24)
 
 
+async def test_a_track_says_its_file_and_the_folder_that_lists_it(tmp_path, stick):
+    drives = _drives(tmp_path, [_volume(stick, "3A1F", "SANDISK")])
+    album = stick / "Jazz" / "Kind of Blue"
+
+    so_what = (await drives.browse(ids.folder_id(str(album)))).items[0].track
+
+    assert so_what.file_path == str(album / "01 So What.flac")
+    assert so_what.folder_id == ids.folder_id(str(album))
+    folder = await drives.get(so_what.folder_id)
+    assert folder.name == "Kind of Blue" and folder.catalog.preview_config.type == PreviewType.FOLDER
+
+
 async def test_several_drives_are_listed_one_each(tmp_path, stick):
     other = tmp_path / "other"
     other.mkdir()

@@ -110,6 +110,8 @@ A track cut from a cue sheet's image says the image's format. The format is
 the file's own, so the module reports `fixed_track_format` and a queued or
 collected track keeps it.
 
+A track also says where its file is (`Track.file_path`: the indexed path, or the share URL for a track on an SMB share) and which library folder lists it (`Track.folder_id`), so a client can show the file and open its folder. A track cut from a cue sheet names the image file. `get` answers a folder id with the folder as its parent lists it.
+
 A file left out for its format is not read again while it stays unchanged.
 When a new version learns to read a format it used to refuse, its first scan
 reads every such file once more.

@@ -357,6 +357,11 @@ class Track(BaseModel):
         sample_rate (Optional[int]): SDK 3.28. Its sampling rate in Hz
         bits_per_sample (Optional[int]): SDK 3.28. Its bit depth: 1 for DSD,
             and left out for a lossy codec, which keeps none
+        file_path (Optional[str]): SDK 3.29. Where the server keeps the
+            track's file, as its source names the location: an absolute path,
+            or a share's URL. Absent from a source that keeps no files.
+        folder_id (Optional[EntityId]): SDK 3.29. The folder catalog that
+            lists the file, which ``get`` answers, for a client to open
     """
 
     id: EntityId
@@ -380,6 +385,8 @@ class Track(BaseModel):
     audio_codec: Optional[str] = None
     sample_rate: Optional[int] = None
     bits_per_sample: Optional[int] = None
+    file_path: Optional[str] = None
+    folder_id: Optional[EntityId] = None
 
 
 class Owner(BaseModel):
