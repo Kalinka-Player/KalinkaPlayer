@@ -168,6 +168,15 @@ async def test_a_track_says_its_file_and_the_folder_that_lists_it(tmp_path, stic
     assert folder.name == "Kind of Blue" and folder.catalog.preview_config.type == PreviewType.FOLDER
 
 
+async def test_a_track_at_a_drives_top_opens_the_drive_by_its_label(tmp_path, stick):
+    drives = _drives(tmp_path, [_volume(stick, "3A1F", "SANDISK")])
+
+    loose = (await drives.get(ids.track_id(str(stick / "Loose.flac")))).track
+
+    assert loose.folder_id == ids.volume_id("3A1F")
+    assert (await drives.get(loose.folder_id)).name == "SANDISK"
+
+
 async def test_several_drives_are_listed_one_each(tmp_path, stick):
     other = tmp_path / "other"
     other.mkdir()
@@ -384,6 +393,18 @@ async def test_a_malformed_file_or_a_name_that_is_not_utf8_lists_all_the_same(tm
     names = [item.name for item in listing.items]
     assert "Caf\ufffd" in names and "Broken" in names
     json.dumps(listing.model_dump(mode="json"))
+
+
+async def test_a_file_whose_name_is_not_utf8_serializes_with_its_path(tmp_path, stick):
+    odd = stick / os.fsdecode(b"Caf\xe9.flac")
+    os.rename(_flac(stick / "Cafe.flac"), odd)
+    drives = _drives(tmp_path, [_volume(stick, "3A1F", "SANDISK")])
+
+    track = (await drives.get(ids.track_id(str(odd)))).track
+
+    assert track.file_path == str(stick / "Caf\ufffd.flac")
+    track.model_dump_json()
+    json.dumps(track.model_dump(mode="json"), ensure_ascii=False).encode("utf-8")
 
 
 async def test_a_file_that_would_not_read_is_read_again_next_time(tmp_path, monkeypatch):

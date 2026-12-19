@@ -284,9 +284,17 @@ class DrivesModule(InputModule):
             audio_codec=summary.codec,
             sample_rate=summary.sample_rate,
             bits_per_sample=summary.bits_per_sample,
-            file_path=entry.path,
-            folder_id=ids.folder_id(folder),
+            file_path=shown(entry.path),
+            folder_id=self._page_of(folder),
         )
+
+    def _page_of(self, folder: str) -> EntityId:
+        """The page that lists ``folder``: a drive's own at its top, as the
+        drives are listed."""
+        for volume in self._drives():
+            if os.path.normpath(volume.mount_point) == folder:
+                return ids.volume_id(volume.id)
+        return ids.folder_id(folder)
 
     def _track_item(self, entry: FileEntry, summary: Optional[TagSummary], folder_has_images: bool) -> BrowseItem:
         track = self._track(entry, summary, folder_has_images)
