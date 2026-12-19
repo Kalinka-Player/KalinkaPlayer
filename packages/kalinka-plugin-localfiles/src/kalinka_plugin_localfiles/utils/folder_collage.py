@@ -1,12 +1,12 @@
-"""A folder's cover, made from the covers found under it and composed the
-first time it is asked for.
+"""A folder's or an artist's cover, made from the covers found under it and
+composed the first time it is asked for.
 
-A composed cover's link names the folder and the four covers it is made of,
-and it is composed only for a folder in the library whose first covers are
+A composed cover's link names its subject and the four covers it is made of,
+and it is composed only for a subject in the library whose first covers are
 still those four. However a link is spelled, a request can cost no more than
-one mosaic per folder; and composing a folder's mosaic for new covers removes
-the one it had before, so a folder keeps one on disk. A mosaic older than
-one of its covers is composed again.
+one mosaic per subject; and composing a subject's mosaic for new covers
+removes the one it had before, so a subject keeps one on disk. A mosaic older
+than one of its covers is composed again.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from .artwork_store import ArtworkSave, artwork_file, served_cover, store_decode
 from .cover_collage import MOSAIC_TILES, compose_cover
 
 FOLDER_ART = "folder"
+ARTIST_ART = "artist-mosaic"
 
 #: A cover as listed: ``(kind, image id)``, the kind being album or track.
 Cover = Tuple[str, str]
@@ -33,9 +34,12 @@ Cover = Tuple[str, str]
 _COVER_ID = re.compile(r"(album|track)_([0-9a-f]{16})")
 _TILE = r"[at][0-9a-f]{16}"
 _KEY = rf"(?:{_TILE}-){{{MOSAIC_TILES - 1}}}{_TILE}"
-_COMPOSED = re.compile(
-    rf"{FOLDER_ART}/([A-Za-z0-9_-]+)/({_KEY})_(thumbnail|small|large)\.jpg"
-)
+
+
+def _as_written(encoded: str) -> Optional[str]:
+    """An artist id is already safe in a link: whether it names an artist in
+    the library is for ``covers_of`` to say."""
+    return encoded
 
 
 def _key_of(covers: Sequence[Cover]) -> str:
@@ -51,8 +55,8 @@ def _tiles_of(key: str) -> List[Cover]:
     return tiles
 
 
-class FolderCovers:
-    """Turns the covers found under a folder into the folder's own, and
+class MosaicCovers:
+    """Turns the covers listed for a subject into the subject's own, and
     serves the ones it composed.
 
     Checking a link and composing its mosaic run off the event loop. Two
@@ -64,17 +68,28 @@ class FolderCovers:
         self,
         artwork_path: Union[str, os.PathLike],
         covers_of: Callable[[str], Optional[Sequence[Cover]]],
+        prefix: str,
+        encode: Callable[[str], str],
+        decode: Callable[[str], Optional[str]],
     ):
-        """@param covers_of A folder's covers in path order, as listed; None
-        for a folder that is not in the library. Called from a worker
-        thread."""
+        """@param covers_of A subject's covers in order, as listed; None for
+            one that is not in the library. Called from a worker thread.
+        @param prefix What the served names of these mosaics start with.
+        @param encode A subject as it is spelled in a link.
+        @param decode The subject a link spells, or None."""
         self._artwork_path = Path(artwork_path)
         self._covers_of = covers_of
+        self._prefix = prefix
+        self._encode = encode
+        self._decode = decode
+        self._composed = re.compile(
+            rf"{re.escape(prefix)}/([A-Za-z0-9_-]+)/({_KEY})_(thumbnail|small|large)\.jpg"
+        )
 
     def cover_of(self, folder: str, covers: Sequence[Cover]) -> Optional[CoverImage]:
-        """The image of ``folder``, whose covers in path order are
-        ``covers``: a composed mosaic of the first four that exist, the first
-        alone when fewer do, None when none does."""
+        """The image of ``folder``, whose covers in order are ``covers``: a
+        composed mosaic of the first four that exist, the first alone when
+        fewer do, None when none does."""
         usable = self._usable(covers)
         if not usable:
             return None
@@ -82,7 +97,7 @@ class FolderCovers:
             (kind, image_id), written = usable[0]
             return served_cover(kind, image_id, written)
         return served_cover(
-            f"{FOLDER_ART}/{encode_folder_id(folder)}",
+            f"{self._prefix}/{self._encode(folder)}",
             _key_of([cover for cover, _ in usable]),
             max(written for _, written in usable),
         )
@@ -91,11 +106,11 @@ class FolderCovers:
         """The file behind a composed cover's ``resource`` name, composing it
         first if it has not been; None unless the name is the one
         :meth:`cover_of` gives the folder it names now."""
-        match = _COMPOSED.fullmatch(resource)
+        match = self._composed.fullmatch(resource)
         if match is None:
             return None
         encoded, key, size = match.groups()
-        folder = decode_folder_id(encoded)
+        folder = self._decode(encoded)
         if folder is None:
             return None
         store = self._store_of(folder)
@@ -135,11 +150,10 @@ class FolderCovers:
         except OSError:
             return None
 
-    @staticmethod
-    def _store_of(folder: str) -> str:
+    def _store_of(self, folder: str) -> str:
         # A hash, since a folder's id can be longer than a file name may be.
         digest = hashlib.sha256(folder.encode("utf-8")).hexdigest()[:16]
-        return f"{FOLDER_ART}/{digest}"
+        return f"{self._prefix}/{digest}"
 
     def _compose(self, folder: str, store: str, key: str) -> Optional[ArtworkSave]:
         covers = self._covers_of(folder)
@@ -179,3 +193,27 @@ class FolderCovers:
         for stale in (self._artwork_path / store).glob("*.jpg"):
             if not stale.name.startswith(f"{key}_"):
                 stale.unlink(missing_ok=True)
+
+
+class FolderCovers(MosaicCovers):
+    """A folder's cover, from the covers under it in path order."""
+
+    def __init__(
+        self,
+        artwork_path: Union[str, os.PathLike],
+        covers_of: Callable[[str], Optional[Sequence[Cover]]],
+    ):
+        super().__init__(
+            artwork_path, covers_of, FOLDER_ART, encode_folder_id, decode_folder_id
+        )
+
+
+class ArtistCovers(MosaicCovers):
+    """The cover of an artist no source had a picture of, from its albums'."""
+
+    def __init__(
+        self,
+        artwork_path: Union[str, os.PathLike],
+        covers_of: Callable[[str], Optional[Sequence[Cover]]],
+    ):
+        super().__init__(artwork_path, covers_of, ARTIST_ART, str, _as_written)

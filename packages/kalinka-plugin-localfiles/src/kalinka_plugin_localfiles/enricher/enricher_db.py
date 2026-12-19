@@ -17,6 +17,28 @@ logger = logging.getLogger(__name__.split(".")[-1])
 # Key under which the enrichment fingerprint is stored in ``enricher_state``.
 ENRICHMENT_FINGERPRINT_KEY = "enrichment_fingerprint"
 
+#: When a row that settled without a source's answer is asked again: an hour
+#: after the first time, doubling while the source stays silent, up to a week.
+RETRY_FIRST_DELAY = 3600.0
+RETRY_MAX_DELAY = 7 * 24 * 3600.0
+
+#: The table an entity id's prefix names.
+_RETRY_TABLES = {"artist": "artists", "album": "albums", "track": "tracks"}
+
+
+#: Ids per statement, well under SQLite's oldest bound-variable limit.
+_ID_CHUNK = 500
+
+
+def _retry_table(entity_id: str) -> Optional[str]:
+    return _RETRY_TABLES.get(entity_id.split("_", 1)[0])
+
+
+def _chunks(ids: List[str]):
+    for start in range(0, len(ids), _ID_CHUNK):
+        part = ids[start:start + _ID_CHUNK]
+        yield part, ",".join("?" * len(part))
+
 
 def _has_local_artist(raw_tags, cue_tracks) -> Optional[bool]:
     """Unknown evidence is not proof that the file was untagged."""
@@ -295,6 +317,116 @@ class AsyncEnricherDb(ProvenanceDb, AlbumStatsDb):
             row = await cursor.fetchone()
             return row[0] if row else None
 
+    async def schedule_retries(self, entity_ids, now: Optional[float] = None) -> None:
+        """Ask again later about rows that settled without a source's answer.
+
+        A row settling for what did answer is right while a source is down,
+        but without this nothing ever asks that source again: the row is
+        closed, and only a change of setup reopens it.
+        """
+        ids = [i for i in entity_ids if _retry_table(i)]
+        if not ids:
+            return
+        now = time.time() if now is None else now
+        async with self._open() as conn:
+            cursor = await conn.cursor()
+            attempts = {}
+            for part, marks in _chunks(ids):
+                await cursor.execute(
+                    f"SELECT entity_id, attempts FROM enrichment_retries "
+                    f"WHERE entity_id IN ({marks})",
+                    part,
+                )
+                attempts.update({row[0]: row[1] for row in await cursor.fetchall()})
+            rows = []
+            for entity_id in ids:
+                tried = attempts.get(entity_id, 0)
+                delay = min(RETRY_FIRST_DELAY * 2**tried, RETRY_MAX_DELAY)
+                rows.append((entity_id, tried + 1, now + delay))
+            await cursor.executemany(
+                "INSERT INTO enrichment_retries (entity_id, attempts, retry_at) "
+                "VALUES (?, ?, ?) ON CONFLICT(entity_id) DO UPDATE SET "
+                "attempts = excluded.attempts, retry_at = excluded.retry_at",
+                rows,
+            )
+            await conn.commit()
+
+    async def reopen_due_retries(self, now: Optional[float] = None) -> List[str]:
+        """Reopen the rows whose retry is due; returns their ids.
+
+        Entries stay until the row settles without a source keeping it
+        waiting, so a row that settles for an outage again waits longer next
+        time.
+        """
+        now = time.time() if now is None else now
+        async with self._open() as conn:
+            cursor = await conn.cursor()
+            await cursor.execute(
+                "SELECT entity_id FROM enrichment_retries WHERE retry_at <= ?",
+                (now,),
+            )
+            due = [row[0] for row in await cursor.fetchall()]
+            gone = set()
+            for table in set(_RETRY_TABLES.values()):
+                ids = [i for i in due if _retry_table(i) == table]
+                for part, marks in _chunks(ids):
+                    await cursor.execute(
+                        f"SELECT id FROM {table} WHERE id IN ({marks})", part
+                    )
+                    present = {row[0] for row in await cursor.fetchall()}
+                    gone.update(set(part) - present)
+                    await cursor.execute(
+                        f"UPDATE {table} SET enriched = 0 "
+                        f"WHERE enriched != 0 AND id IN ({marks})",
+                        part,
+                    )
+            # A row the pass never reaches must not stay due, or the enricher
+            # would wake for it at once, again and again.
+            for part, marks in _chunks(due):
+                await cursor.execute(
+                    f"UPDATE enrichment_retries SET retry_at = ? "
+                    f"WHERE entity_id IN ({marks})",
+                    [now + RETRY_FIRST_DELAY, *part],
+                )
+            for part, marks in _chunks(sorted(gone)):
+                await cursor.execute(
+                    f"DELETE FROM enrichment_retries WHERE entity_id IN ({marks})",
+                    part,
+                )
+            await conn.commit()
+        return [i for i in due if i not in gone]
+
+    async def forget_settled_retries(self, entity_ids) -> List[str]:
+        """End the schedules of those of ``entity_ids`` whose rows are no
+        longer pending; returns their ids."""
+        settled = []
+        async with self._open() as conn:
+            cursor = await conn.cursor()
+            for table in set(_RETRY_TABLES.values()):
+                ids = sorted(i for i in entity_ids if _retry_table(i) == table)
+                for part, marks in _chunks(ids):
+                    await cursor.execute(
+                        f"SELECT id FROM {table} "
+                        f"WHERE enriched != 0 AND id IN ({marks})",
+                        part,
+                    )
+                    settled.extend(row[0] for row in await cursor.fetchall())
+            for part, marks in _chunks(settled):
+                await cursor.execute(
+                    f"DELETE FROM enrichment_retries WHERE entity_id IN ({marks})",
+                    part,
+                )
+            await conn.commit()
+        return settled
+
+    async def next_retry_at(self) -> Optional[float]:
+        """When the soonest scheduled retry is due, as a Unix time."""
+        async with self._open() as conn:
+            cursor = await conn.cursor()
+            await cursor.execute("SELECT MIN(retry_at) FROM enrichment_retries")
+            row = await cursor.fetchone()
+            return row[0] if row and row[0] is not None else None
+
     async def reset_failed_for_fingerprint(
         self, fingerprint: str
     ) -> Optional[Dict[str, int]]:
@@ -379,6 +511,38 @@ class AsyncEnricherDb(ProvenanceDb, AlbumStatsDb):
                 "SELECT file_path FROM tracks WHERE album_id = ?", (album_id,)
             )
             return [row[0] for row in await cursor.fetchall() if row[0]]
+
+    async def get_artist_album_paths(self, artist_id: str) -> List[str]:
+        """The files of an artist's own albums, in path order. A compilation
+        or a loose track's folder is not the artist's."""
+        async with self._open() as conn:
+            cursor = await conn.cursor()
+            await cursor.execute(
+                "SELECT t.file_path FROM tracks t JOIN albums a ON a.id = t.album_id "
+                "WHERE a.artist_id = ? AND a.id != 'unknown_album' "
+                "ORDER BY t.file_path",
+                (artist_id,),
+            )
+            return [row[0] for row in await cursor.fetchall() if row[0]]
+
+    async def get_artist_titles(self, artist_id: str, limit: int = 200) -> List[str]:
+        """The album and track titles an artist has in the library, albums
+        first: what a namesake in another catalogue can be told apart by."""
+        async with self._open() as conn:
+            cursor = await conn.cursor()
+            await cursor.execute(
+                "SELECT title FROM albums WHERE artist_id = ? "
+                "AND id != 'unknown_album' ORDER BY title",
+                (artist_id,),
+            )
+            albums = [row[0] for row in await cursor.fetchall() if row[0]]
+            await cursor.execute(
+                "SELECT DISTINCT title FROM tracks WHERE artist_id = ? "
+                "ORDER BY title LIMIT ?",
+                (artist_id, limit),
+            )
+            tracks = [row[0] for row in await cursor.fetchall() if row[0]]
+        return list(dict.fromkeys(albums + tracks))
 
     async def get_album_track_tags(self, album_id: str) -> List[Dict]:
         """Decoded ``raw_tags`` for each of an album's tracks — the evidence

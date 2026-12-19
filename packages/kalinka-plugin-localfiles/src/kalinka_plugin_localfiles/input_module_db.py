@@ -1679,6 +1679,45 @@ class LocalFilesInputModuleDb:
         order, as ``(kind, image id)`` where kind is ``album`` or ``track``."""
         return self._covers(folder, "''", "1", (), per_folder).get("", [])
 
+    def get_artist_covers(
+        self, artist_id: str, limit: int
+    ) -> Optional[List[Tuple[str, str]]]:
+        """Up to ``limit`` distinct covers of an artist's albums, found covers
+        before drawn ones, oldest record first; then its loose tracks' own.
+        None for an artist not in the library."""
+        conn = self._get_connection()
+        try:
+            if conn.execute(
+                "SELECT 1 FROM artists WHERE id = ?", (artist_id,)
+            ).fetchone() is None:
+                return None
+            rows = conn.execute(
+                """
+                SELECT kind, image FROM (
+                    SELECT 'album' AS kind, image_url AS image,
+                           MIN(COALESCE(image_generated, 0)) AS drawn,
+                           MIN(COALESCE(original_year, year, 9999)) AS era,
+                           MIN(title) AS title, 0 AS tier
+                    FROM albums
+                    WHERE artist_id = :artist AND id != 'unknown_album'
+                      AND NULLIF(image_url, '') IS NOT NULL
+                    GROUP BY image_url
+                    UNION ALL
+                    SELECT 'track', t.image_url, 0, 9999, MIN(t.title), 1
+                    FROM tracks t
+                    WHERE t.artist_id = :artist AND t.album_id = 'unknown_album'
+                      AND NULLIF(t.image_url, '') IS NOT NULL
+                    GROUP BY t.image_url
+                )
+                ORDER BY tier, drawn, era, title
+                LIMIT :limit
+                """,
+                {"artist": artist_id, "limit": limit},
+            ).fetchall()
+            return [(row[0], _image_id(row[1])) for row in rows]
+        finally:
+            conn.close()
+
     def get_subfolder_covers(
         self, folder: str, names: Sequence[str], per_folder: int
     ) -> Dict[str, List[Tuple[str, str]]]:

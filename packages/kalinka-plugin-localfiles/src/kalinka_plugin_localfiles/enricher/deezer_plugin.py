@@ -1,11 +1,12 @@
 import logging
 from pathlib import Path
 import httpx
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from ..config_model import LocalFilesConfig
 from ..utils.artwork_store import save_artwork_images
 from ..utils.name_utils import (
+    fold_for_provider_match,
     name_similarity,
     repair_mojibake,
     space_dotted_abbreviations,
@@ -29,6 +30,12 @@ logger = logging.getLogger(__name__.split(".")[-1])
 # entities concurrently; this keeps a burst from reaching the service
 # all at once without needing a limiter at each call site.
 _MAX_CONCURRENT_REQUESTS = 4
+
+#: The shortest title that tells same-named artists apart: one of two or
+#: three letters says nothing about who recorded it. Nor does one shared
+#: title alone, which a namesake's "Intro" or "Greatest Hits" can supply.
+_MIN_TITLE_CHARS = 4
+_MIN_SHARED_TITLES = 2
 
 # Waiting for one of those connections is queueing, not a service problem, so
 # it gets a long budget of its own: the plugins report a timeout as "service
@@ -73,7 +80,9 @@ class DeezerPlugin(EnricherPlugin):
     # nothing for any multi-word name), the fallback query names the artist,
     # and candidates rank on the weaker of title/artist rather than title
     # alone — so rows this plugin silently could not match re-open.
-    ENRICHER_VERSION = 2
+    # 3: an artist whose name Deezer lists more than once is told apart by
+    # the records the library holds, instead of always being declined.
+    ENRICHER_VERSION = 3
 
     def __init__(self, config: LocalFilesConfig, db_manager):
         self.config = config
@@ -136,6 +145,61 @@ class DeezerPlugin(EnricherPlugin):
         if best is None or best[0] < FUZZY_MATCH_THRESHOLD:
             return None
         return best[1], best[2], best[3]
+
+    async def _by_records(self, artist: Dict, tied: List[Dict]) -> Optional[Dict]:
+        """The one of several same-named Deezer artists whose albums and top
+        tracks share titles with the library's records of ``artist``; None
+        unless one shares clearly more than any other.
+
+        @note Popularity never decides: the obscure namesake is somebody's
+            favourite, and a library may well hold it.
+        """
+        titles = {
+            fold_for_provider_match(title)
+            for title in await self.db_manager.get_artist_titles(artist["id"])
+        }
+        titles = {title for title in titles if len(title) >= _MIN_TITLE_CHARS}
+        if not titles:
+            return None
+        shared = []
+        for candidate in tied:
+            if candidate.get("id") is None:
+                continue
+            theirs = await self._titles_of(candidate["id"])
+            shared.append((len(titles & theirs), candidate))
+        shared.sort(key=lambda pair: pair[0], reverse=True)
+        if not shared or shared[0][0] < _MIN_SHARED_TITLES:
+            return None
+        runner_up = shared[1][0] if len(shared) > 1 else 0
+        if runner_up * 2 >= shared[0][0]:
+            return None
+        logger.debug(
+            f"Deezer artist {shared[0][1]['id']} shares {shared[0][0]} title(s) "
+            f"with {artist['name']}; the next shares {runner_up}"
+        )
+        return shared[0][1]
+
+    async def _titles_of(self, deezer_id) -> set:
+        """A Deezer artist's album and top-track titles, folded for
+        comparison."""
+        titles = set()
+        for path, limit in (("albums", 100), ("top", 50)):
+            response = await self.async_client.get(
+                f"https://api.deezer.com/artist/{deezer_id}/{path}",
+                params={"limit": limit},
+            )
+            raise_if_service_unavailable(response.status_code, "Deezer")
+            if response.status_code != 200:
+                continue
+            body = response.json()
+            if body.get("error"):
+                # A quota refusal comes as 200: read as an empty catalogue,
+                # it would hand the namesake the win.
+                raise TransientEnrichmentError(f"Deezer refused: {body['error']}")
+            for entry in body.get("data") or []:
+                if entry.get("title"):
+                    titles.add(fold_for_provider_match(entry["title"]))
+        return titles
 
     async def enrich_artist(self, artist: Dict) -> Optional[Dict]:
         """
@@ -201,18 +265,21 @@ class DeezerPlugin(EnricherPlugin):
                 )
                 return None
 
-            # Two acts can share a name outright, and nothing here can tell
-            # which one a library holds — so decline rather than guess, and
-            # leave the artist to a source that works from its identity.
+            # Two acts can share a name outright. Only the records the library
+            # holds can tell which one it is; when they cannot, decline rather
+            # than guess, and leave the artist to a source that works from
+            # its identity.
             tied = [candidate for score, candidate in scored if score == best_score]
             if len(tied) > 1:
-                logger.info(
-                    f"Deezer has {len(tied)} artists named "
-                    f"'{tied[0]['name']}'; declining to guess for {artist['name']}"
-                )
-                return None
-
-            deezer_artist = tied[0]
+                deezer_artist = await self._by_records(artist, tied)
+                if deezer_artist is None:
+                    logger.info(
+                        f"Deezer has {len(tied)} artists named "
+                        f"'{tied[0]['name']}'; declining to guess for {artist['name']}"
+                    )
+                    return None
+            else:
+                deezer_artist = tied[0]
             logger.debug(
                 f"Best artist match for '{artist['name']}': '{deezer_artist['name']}' (score: {best_score:.2f})"
             )
@@ -256,7 +323,9 @@ class DeezerPlugin(EnricherPlugin):
         except TransientEnrichmentError:
             raise
         except httpx.TransportError as e:
-            raise TransientEnrichmentError(f"Deezer is unreachable: {e}") from e
+            raise TransientEnrichmentError(
+                f"Deezer is unreachable: {type(e).__name__} {e}".rstrip()
+            ) from e
         except Exception as e:
             logger.error(
                 f"Error enriching artist {artist['name']} with Deezer image: {str(e)}"
