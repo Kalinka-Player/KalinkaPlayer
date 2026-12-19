@@ -525,6 +525,26 @@ class AsyncEnricherDb(ProvenanceDb, AlbumStatsDb):
             )
             return [row[0] for row in await cursor.fetchall() if row[0]]
 
+    async def get_artist_pictures(self, folders: List[str]) -> Dict[str, str]:
+        """The artist picture the last scan recorded in each of ``folders``
+        that has one, by folder."""
+        pictures: Dict[str, str] = {}
+        async with self._open() as conn:
+            cursor = await conn.cursor()
+            for part, marks in _chunks(list(dict.fromkeys(folders))):
+                await cursor.execute(
+                    f"SELECT folder, path FROM artist_pictures WHERE folder IN ({marks})",
+                    part,
+                )
+                pictures.update({row[0]: row[1] for row in await cursor.fetchall()})
+        return pictures
+
+    async def forget_artist_picture(self, folder: str) -> None:
+        """Drop a recorded picture that is no longer there."""
+        async with self._open() as conn:
+            await conn.execute("DELETE FROM artist_pictures WHERE folder = ?", (folder,))
+            await conn.commit()
+
     async def get_artist_titles(self, artist_id: str, limit: int = 200) -> List[str]:
         """The album and track titles an artist has in the library, albums
         first: what a namesake in another catalogue can be told apart by."""

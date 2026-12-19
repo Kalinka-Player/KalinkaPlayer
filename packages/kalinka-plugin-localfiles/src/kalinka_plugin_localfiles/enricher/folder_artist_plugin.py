@@ -3,7 +3,10 @@ folder or beside one of its albums, where Kodi and Jellyfin look for it.
 
 A picture the listener put there is the one they want, so it is read before
 any online source and kept under its own name, which tells those sources not
-to replace it.
+to replace it. The indexer records where such pictures are (see
+:mod:`..utils.artist_pictures`), and reopens an artist when one of its
+appears, changes or goes; the picture is read again then, and one that is
+gone gives way to the online sources.
 """
 
 import asyncio
@@ -14,22 +17,17 @@ from typing import Dict, List, Optional
 
 from ..config_model import LocalFilesConfig
 from ..input_module_db import fold_for_match
-from ..storage import build_resolver, library_roots
+from ..storage import build_resolver
 from ..utils.artwork_store import ArtworkSave, store_artwork_from_file
 from ..utils.name_utils import album_folder_for_path
-from .enricher_plugin import EnricherPlugin
+from .enricher_plugin import EnricherPlugin, TransientEnrichmentError
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
 #: Appended to an artist's id to name a picture read from its folder.
 FOLDER_IMAGE_SUFFIX = "-folder"
 
-_STEM = "artist"
-_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
 _MAX_BYTES = 20 * 1024 * 1024
-#: Album folders looked in per artist: a large discography sits under one
-#: artist folder, so the first few already reach it.
-_MAX_ALBUM_FOLDERS = 12
 
 
 def is_folder_image(image_url: Optional[str]) -> bool:
@@ -39,8 +37,15 @@ def is_folder_image(image_url: Optional[str]) -> bool:
     )
 
 
+def named_for(folder: str, name: str) -> bool:
+    """Whether a folder's name contains the artist's name as whole words:
+    "ABBA - Discography" is ABBA's, "Hair Metal" is not Air's."""
+    wanted = fold_for_match(name)
+    return bool(wanted) and f" {wanted} " in f" {fold_for_match(os.path.basename(folder))} "
+
+
 class FolderArtistImagePlugin(EnricherPlugin):
-    """Reads ``artist.jpg`` from the folders an artist's albums are in."""
+    """Reads the ``artist.*`` picture recorded for an artist's folders."""
 
     ENRICHER_VERSION = 1
 
@@ -60,17 +65,34 @@ class FolderArtistImagePlugin(EnricherPlugin):
         return False
 
     async def enrich_artist(self, artist: Dict) -> Optional[Dict]:
-        paths = await self.db_manager.get_artist_album_paths(artist["id"])
-        if not paths:
-            return None
+        """The artist's folder picture; or, when it had one and the folder no
+        longer does, no picture, so another source can fill it.
+
+        @throws TransientEnrichmentError When the picture's storage cannot be
+            read: an online picture must not take the place of one the
+            listener keeps on a sleeping NAS.
+        """
         key = f"{artist['id']}{FOLDER_IMAGE_SUFFIX}"
-        origin = await asyncio.to_thread(
-            self._store_first, artist.get("name") or "", paths, key
-        )
-        if origin is None:
-            return None
-        logger.debug("Artist picture for %s read from %s", artist.get("name"), origin)
-        return {"updates": {"image_url": key}}
+        paths = await self.db_manager.get_artist_album_paths(artist["id"])
+        folders = self._folders(artist.get("name") or "", paths)
+        pictures = await self.db_manager.get_artist_pictures(folders)
+        for folder in folders:
+            path = pictures.get(folder)
+            if path is None:
+                continue
+            outcome = await asyncio.to_thread(self._store, path, key)
+            if outcome is ArtworkSave.SAVED:
+                logger.debug(
+                    "Artist picture for %s read from %s", artist.get("name"), path
+                )
+                return {"updates": {"image_url": key}}
+            if outcome is None:
+                await self.db_manager.forget_artist_picture(folder)
+            elif outcome is ArtworkSave.IO_FAILED:
+                raise TransientEnrichmentError(f"{path} could not be read")
+        if is_folder_image(artist.get("image_url")):
+            return {"updates": {"image_url": None}}
+        return None
 
     async def enrich_album(self, album: Dict) -> Optional[Dict]:
         return None
@@ -78,63 +100,41 @@ class FolderArtistImagePlugin(EnricherPlugin):
     async def enrich_track(self, track: Dict) -> Optional[Dict]:
         return None
 
-    def _store_first(self, name: str, paths: List[str], key: str) -> Optional[str]:
-        """Store the first ``artist.*`` picture in the artist's folders that
-        decodes, under ``key``; returns where it was. An album's parent
-        counts as the artist's folder only when it is named for the artist:
-        elsewhere it is a genre or a letter of the alphabet, and its picture
-        is not this artist's."""
-        roots = library_roots(self.config, self.storage)
+    @staticmethod
+    def _folders(name: str, paths: List[str]) -> List[str]:
+        """Where the artist's picture may be, most telling first: the parents
+        of its album folders that are named for it, then the album folders.
+        A parent named otherwise is a genre or a letter of the alphabet, and
+        its picture is not this artist's."""
         albums = [
             folder
             for folder in dict.fromkeys(album_folder_for_path(p) for p in paths)
-            if folder and self.storage.root_of(folder, roots) is not None
-        ][:_MAX_ALBUM_FOLDERS]
-        wanted = fold_for_match(name)
-        parents = []
-        for folder in albums:
-            parent = os.path.dirname(folder)
-            if (
-                wanted
-                and parent != folder
-                and self.storage.root_of(parent, roots) is not None
-                and wanted in fold_for_match(os.path.basename(parent))
-            ):
-                parents.append(parent)
-        for folder in dict.fromkeys(parents + albums):
-            picture = self._picture_in(folder)
-            if picture is not None and self._store(picture, key):
-                return picture
-        return None
+            if folder
+        ]
+        parents = [
+            parent
+            for parent in dict.fromkeys(os.path.dirname(f) for f in albums)
+            if parent and named_for(parent, name)
+        ]
+        return list(dict.fromkeys(parents + albums))
 
-    def _picture_in(self, folder: str) -> Optional[str]:
-        try:
-            entries = self.storage.for_path(folder).listdir(folder)
-        except Exception as e:
-            logger.debug("Could not list %s for an artist picture: %s", folder, e)
-            return None
-        found = {}
-        for entry in entries:
-            stem, ext = os.path.splitext(entry.name)
-            if not entry.is_dir and stem.lower() == _STEM and ext.lower() in _EXTENSIONS:
-                found.setdefault(ext.lower(), entry)
-        entry = next((found[ext] for ext in _EXTENSIONS if ext in found), None)
-        if entry is None:
-            return None
-        if self.storage.for_path(entry.path).size_of(entry) > _MAX_BYTES:
-            logger.info("Skipping artist picture %s: larger than 20 MB", entry.path)
-            return None
-        return entry.path
+    def _store(self, path: str, key: str) -> Optional[ArtworkSave]:
+        """Store the picture at ``path``, decoded at reduced scale where the
+        format allows; None when it is no longer there.
 
-    def _store(self, path: str, key: str) -> bool:
-        """Decoded at reduced scale where the format allows: a photo kept
-        beside the music can be far larger than anything stored."""
+        A photo kept beside the music can be far larger than anything stored.
+        """
+        storage = self.storage.for_path(path)
         try:
-            with self.storage.for_path(path).open(path) as source:
-                saved = store_artwork_from_file(
+            if storage.stat(path).size > _MAX_BYTES:
+                logger.info("Skipping artist picture %s: larger than 20 MB", path)
+                return ArtworkSave.UNDECODABLE
+            with storage.open(path) as source:
+                return store_artwork_from_file(
                     self.artwork_path, source, key, "artist", origin=path
                 )
-        except Exception as e:
+        except FileNotFoundError:
+            return None
+        except OSError as e:
             logger.debug("Could not read artist picture %s: %s", path, e)
-            return False
-        return saved is ArtworkSave.SAVED
+            return ArtworkSave.IO_FAILED
