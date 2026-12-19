@@ -55,6 +55,8 @@ from pathlib import Path
 # larger products differently, which moves the early-stopping epoch; one thread
 # reproduces the deployed head. Set before numpy loads OpenBLAS.
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
+# Set before onnxruntime loads, or it uploads usage telemetry to Microsoft.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
 import numpy as np  # noqa: E402
 

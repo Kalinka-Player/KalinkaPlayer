@@ -21,6 +21,9 @@ from typing import List
 
 import numpy as np
 
+# Set before onnxruntime loads, or it uploads usage telemetry to Microsoft.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
 DIM = 384
 MAX_TOKENS = 256  # sentence-transformers all-MiniLM-L6-v2 truncates here
 

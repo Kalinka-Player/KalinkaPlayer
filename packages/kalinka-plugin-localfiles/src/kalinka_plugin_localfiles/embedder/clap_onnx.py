@@ -33,6 +33,9 @@ if TYPE_CHECKING:  # imported lazily at the call site; heavy to load
 from ..embedding_utils import VA_HEAD_VERSION
 from ..worker_utils import release_freed_memory
 
+# Set before onnxruntime loads, or it uploads usage telemetry to Microsoft.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
 logger = logging.getLogger(__name__.split(".")[-1])
 
 # ---------------------------------------------------------------------------

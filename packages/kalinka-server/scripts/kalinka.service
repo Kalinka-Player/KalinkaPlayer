@@ -28,6 +28,9 @@ CacheDirectoryMode=0755
 # cache to /var/cache/kalinka/numba (already in CacheDirectory and
 # ReadWritePaths, kalusr-writable).
 Environment=NUMBA_CACHE_DIR=/var/cache/kalinka/numba
+# The server sets this itself; kept here too so no process of the unit
+# can load onnxruntime with its Microsoft telemetry on.
+Environment=ORT_DISABLE_TELEMETRY=1
 
 ExecStartPre=+/opt/kalinka/bootstrap.sh
 ExecStart=/opt/kalinka/venv/bin/kalinka-server \

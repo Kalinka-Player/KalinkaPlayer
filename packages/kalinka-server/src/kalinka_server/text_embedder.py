@@ -31,6 +31,9 @@ from typing import List, Optional, Sequence
 
 from kalinka_plugin_sdk.downloads import download_file
 
+# Set before onnxruntime loads, or it uploads usage telemetry to Microsoft.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
 logger = logging.getLogger(__name__.split(".")[-1])
 
 MODEL_ID = "all-MiniLM-L6-v2"

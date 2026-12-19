@@ -20,6 +20,9 @@ from typing import Iterator, Optional
 
 import numpy as np
 
+# Set before onnxruntime loads, or it uploads usage telemetry to Microsoft.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
 # --- Constants matching laion_clap (non-fusion, HTSAT-base) and production ---
 SAMPLE_RATE = 48_000                       # CLAP music checkpoint operates at 48 kHz
 FRAGMENT_SECONDS = 10                       # one encoder window = 10 s
