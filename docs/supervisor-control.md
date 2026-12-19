@@ -343,21 +343,27 @@ queued. That oneshot unit ships with the supervisor package, not with Core,
 so it works when Core's own files are what is broken:
 
 1. It fetches the published installer from `https://kalinkaplayer.com/install.sh`.
-2. It runs it with `KALINKA_REINSTALL=1`, which turns the installer from an
-   upgrade into a repair:
-   - Every Kalinka package, the renderer included, is installed again at the
-     release's version: `apt-get --reinstall`, which restores their files and
-     reruns their maintainer scripts.
-   - The server is stopped and its Python environment removed. The server's
-     postinst starts it again, and `bootstrap.sh` rebuilds the environment
-     from the shipped wheels. If the install fails, the installer still
-     starts the server on its way out, so the streamer is never left with it
-     stopped.
-   - Settings, the library and the music are kept.
-   - Optional extras that were installed into the environment come back the
-     next time the server is restarted from the app.
-   - The supervisor itself is upgraded only when a newer one exists, as on
-     any upgrade.
+2. It runs the downloaded script with `KALINKA_REINSTALL=1`. The installer
+   in this checkout checks the release, dpkg inventory, holds, package hashes,
+   Python dependencies, free space and the complete APT plan before stopping
+   Core. It refuses downgrades, removals, a changed transaction and system
+   package upgrades. Read the last log lines for the reason if repair stops.
+   - Repair includes Core, the SDK, the selected bundled plugins and already
+     selected web, kiosk and local renderer packages. It leaves Supervisor,
+     remote renderers and the boot configuration alone. A broken Core or a
+     missing Python environment can be repaired with system Python and APT.
+   - An APT hook verifies the final transaction under the package locks.
+     It stops Core and moves the old Python environment aside. A temporary
+     systemd condition defers package restarts until installation is verified.
+     The installer rebuilds Python from staged wheels, checks dependencies
+     and starts Core. Repair skips pending optional installs. Core rebuilds
+     the queue from enabled features on startup. Users may need to request
+     one-off extras again.
+   - The installer preserves user settings, music and library files. Core
+     may migrate data when it starts. A failed installation can leave Core
+     stopped. Check the log and dpkg state before retrying. An incomplete
+     repair blocks ordinary upgrades. See the [repair plan](reinstall-plan.md)
+     for the current limits and the remaining recovery work.
 3. Its output goes to `/var/log/kalinka-supervisor/reinstall.log`. When it
    ends, the unit writes its result to
    `/var/lib/kalinka-supervisor/reinstall-result`. systemd forgets a oneshot's

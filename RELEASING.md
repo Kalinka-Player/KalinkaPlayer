@@ -3,6 +3,9 @@
 How to cut a release and bump versions in this monorepo. Read this before
 tagging or changing any version — it is the source of truth for the process.
 
+For a broken release or a change to persistent data, see
+[upgrade compatibility and forward repair](docs/upgrade-safety.md).
+
 ## The model (four version lines)
 
 There are four independent things to version, and they work differently:

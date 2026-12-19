@@ -376,17 +376,23 @@ separate from the provisioning machine:
    [its trust model](supervisor-control.md#trust-model). Each further action
    that can destroy data restates that decision in its own threat model before
    it ships.
-4. Today's reinstall repairs Core online: it fetches the published release and
-   rebuilds Core's environment from its wheels, so it needs the network and a
-   working system Python. Offline repair uses an independently stored, verified
-   release bundle and Python runtime when interpreter recovery is required. Build a replacement
-   environment alongside the current one, verify it, switch atomically, health
-   check and roll back. A wheel cache alone cannot repair a broken interpreter.
+4. Today's reinstall fetches the published release and rebuilds Core's
+   environment from its wheels. It needs the network and a working system
+   Python. A future offline repair needs a verified release bundle and an
+   independent runtime for interpreter recovery. Validate a replacement
+   environment before switching. A wheel cache alone cannot repair a broken interpreter.
    Supervisor must never execute its own code from Core's environment.
 5. Keep the existing scripts responsible for updates until a separate release-checking implementation is justified. A later Go release source can implement the same release-family/version interface without coupling it to BLE or health collection. The unprivileged Core service cannot write the supervisor executable; the existing authorized root upgrade unit can replace its Debian package.
-6. Before adding release checks to Go, support offline recovery from one retained known-good Core build. Stage verified packages, wheels and any required Python runtime outside Core's venv. Promote a candidate only after a sustained healthy period **and actual successful use**, such as playback; process startup alone is not enough. Keep the previous known-good build until that confirmation, make promotion atomic, and never overwrite it with a failed update. A recovery request restores that exact retained build without checking GitHub or upgrading packages. Bound retained storage and version the manifest so future update ownership can change without losing recovery data.
+6. Retain one verified Core build outside Core's venv. Bound its storage and
+   version the manifest. Promote a candidate atomically after sustained health
+   **and actual successful use**, such as playback. Keep the previous build
+   until confirmation. Restoring it offline is safe only while all live data
+   and peers remain compatible. Once incompatible writes may have occurred,
+   [repair forward](upgrade-safety.md) with a compatible release.
 7. Updating the supervisor itself remains package-managed. A future signed-release updater needs its own rollback and startup-health mechanism; a broken supervisor cannot restore itself by executing its broken binary. systemd or an independent installer must retain that responsibility.
 
+The [Debian package update proposal](supervisor-system-updates.md) covers
+maintenance within the installed release as a separate operation.
 Beyond the control page's actions, no offline release restore, local
 admin socket or self-updater exists yet. These need their own threat model and
 failure-injection tests before they gain root actions.

@@ -74,6 +74,11 @@ replaces each stored vector as its job completes, and refreshes the derived
 mood scores. Search keeps answering from the previous vectors during the
 rebuild.
 
+Before publishing an incompatible model, review the
+[upgrade tests and proposed search safeguards](../docs/upgrade-safety.md#clap-without-a-second-library).
+During a partial rebuild, search and album averages can combine old and new
+vectors. Equal dimensions alone do not establish compatibility.
+
 Increment `CLAP_MODEL_VERSION` in
 [embedding_utils.py](../packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/embedding_utils.py)
 for what the digests cannot see: a change to how audio or text is prepared
