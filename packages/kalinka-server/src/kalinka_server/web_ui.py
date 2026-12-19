@@ -88,13 +88,18 @@ class WebUiStaticFiles(StaticFiles):
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         try:
-            return await super().get_response(path, scope)
+            response = await super().get_response(path, scope)
         except HTTPException as exc:
-            if exc.status_code == 404 and not self._bundle_installed():
-                if scope["method"] == "HEAD":
-                    return Response(status_code=200)
-                return HTMLResponse(_NOT_INSTALLED_PAGE, status_code=200)
-            raise
+            if exc.status_code != 404 or self._bundle_installed():
+                raise
+            response = (
+                Response()
+                if scope["method"] == "HEAD"
+                else HTMLResponse(_NOT_INSTALLED_PAGE)
+            )
+        # Revalidate even small files: a cached loader can outlive its matching WASM.
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
     def _bundle_installed(self) -> bool:
         return os.path.isfile(os.path.join(self.directory, "index.html"))
