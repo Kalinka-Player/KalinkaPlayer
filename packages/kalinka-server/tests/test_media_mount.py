@@ -118,11 +118,14 @@ class _Box:
     def commands(self, name):
         return [c for c in self.calls if c[0] == name]
 
-    def disk(self, disk, *partitions, bus="usb"):
-        """A disk in /sys/class/block with its partitions and a delete knob."""
+    def disk(self, disk, *partitions, bus="usb", read_ahead_kb="128"):
+        """A disk in /sys/class/block with its partitions, a delete knob and
+        a read-ahead knob."""
         devices = self.root / "sys/devices" / bus / disk
         (devices / "device").mkdir(parents=True)
         (devices / "device/delete").write_text("")
+        (devices / "queue").mkdir()
+        (devices / "queue/read_ahead_kb").write_text(f"{read_ahead_kb}\n")
         block = self.root / "sys/class/block"
         block.mkdir(parents=True, exist_ok=True)
         (block / disk).symlink_to(devices)
@@ -360,6 +363,89 @@ def test_a_disk_is_mounted_by_uuid_as_udev_knows_it(box):
     command, options = _mount_command(box)
     assert "--type=exfat" in command and "ro" in options and "uid=998" in options
     assert box.result("rec_disk")["ok"] is True
+
+
+def _read_ahead(box, disk):
+    return (box.root / "sys/devices/usb" / disk / "queue/read_ahead_kb").read_text().strip()
+
+
+def test_a_drive_reading_far_ahead_is_held_to_the_ceiling_before_it_is_mounted(box):
+    box.disk("sdb", "sdb1", read_ahead_kb="65520")
+    box.udev["/dev/sdb1"] = {**USB_VFAT, "ID_FS_TYPE": "ext4"}
+
+    box.module.mount_device("/dev/sdb1")
+
+    assert _read_ahead(box, "sdb") == str(box.module.MAX_READ_AHEAD_KB)
+    assert len(box.commands("systemd-mount")) == 1
+
+
+def test_a_drive_reading_ahead_less_keeps_its_own(box):
+    box.disk("sdb", "sdb1", read_ahead_kb="128")
+    box.udev["/dev/sdb1"] = USB_VFAT
+
+    box.module.mount_device("/dev/sdb1")
+
+    assert _read_ahead(box, "sdb") == "128"
+
+
+def test_a_drive_left_alone_keeps_its_read_ahead(box):
+    box.disk("sdb", "sdb1", read_ahead_kb="65520")
+    box.udev["/dev/sdb1"] = USB_VFAT
+    box.fstab("UUID=3A1F-9C2B /srv/music vfat defaults 0 0\n")
+
+    box.module.mount_device("/dev/sdb1")
+
+    assert _read_ahead(box, "sdb") == "65520"
+
+
+@pytest.mark.parametrize("automount", [True, False])
+def test_a_drive_already_mounted_is_held_to_the_ceiling_when_an_upgrade_announces_it(box, automount):
+    if not automount:
+        _automount_off(box)
+    box.disk("sdb", "sdb1", read_ahead_kb="65520")
+    box.udev["/dev/sdb1"] = USB_VFAT
+    box.mounted("/dev/sdb1", f"{box.media_root}/3A1F-9C2B", "vfat")
+
+    assert box.module.mount_device("/dev/sdb1") == 0
+
+    assert _read_ahead(box, "sdb") == str(box.module.MAX_READ_AHEAD_KB)
+    assert box.commands("systemd-mount") == []
+
+
+def test_a_drive_mounted_outside_the_media_root_keeps_its_read_ahead(box):
+    box.disk("sdb", "sdb1", read_ahead_kb="65520")
+    box.udev["/dev/sdb1"] = USB_VFAT
+    box.mounted("/dev/sdb1", "/srv/music", "vfat")
+
+    box.module.mount_device("/dev/sdb1")
+
+    assert _read_ahead(box, "sdb") == "65520"
+    assert box.commands("systemd-mount") == []
+
+
+def test_a_read_ahead_that_cannot_be_read_does_not_stop_the_mount(box, capsys):
+    box.disk("sdb", "sdb1", read_ahead_kb="unreadable")
+    box.udev["/dev/sdb1"] = USB_VFAT
+
+    assert box.module.mount_device("/dev/sdb1") == 0
+
+    assert len(box.commands("systemd-mount")) == 1
+    assert "read-ahead left as it is" in capsys.readouterr().err
+
+
+def test_a_disk_mounted_on_request_is_held_to_the_ceiling_too(box):
+    box.disk("sdb", "sdb1", read_ahead_kb="65520")
+    by_uuid = Path(box.module.DEV_BY_UUID)
+    by_uuid.mkdir(parents=True)
+    (box.root / "dev/sdb1").write_text("")
+    (by_uuid / "1111-2222").symlink_to(box.root / "dev/sdb1")
+    box.udev[str(by_uuid / "1111-2222")] = {**USB_VFAT, "ID_FS_TYPE": "ext4"}
+
+    box.request("rec_disk", action="mount", fstype="disk", source="UUID=1111-2222")
+    box.module.apply_requests()
+
+    assert box.result("rec_disk")["ok"] is True
+    assert _read_ahead(box, "sdb") == str(box.module.MAX_READ_AHEAD_KB)
 
 
 @pytest.mark.parametrize(
