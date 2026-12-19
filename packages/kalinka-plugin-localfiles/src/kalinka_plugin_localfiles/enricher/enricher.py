@@ -30,7 +30,7 @@ from .service_backoff import ServiceBackoff
 from .service_timings import ServiceTimings
 from .musicbrainz_plugin import MusicBrainzPlugin
 from .acoustid_plugin import AcoustIdPlugin
-from .wikidata_plugin import WikidataPlugin
+from .wikidata_plugin import WikidataPlugin, is_name_match
 from .coverartarchive_plugin import CoverArtArchivePlugin
 from .deezer_plugin import DeezerPlugin
 from .folder_artist_plugin import FolderArtistImagePlugin
@@ -87,6 +87,14 @@ def _album_changes(snapshot: Dict, updated: Dict) -> Dict:
     for field in _COVER_COLUMNS:
         changes.pop(field, None)
     return changes
+
+
+def _artist_has(artist: Dict, field: str) -> bool:
+    """One desired field's presence, counting a picture matched by name
+    alone as absent: an id may yet find the artist's own."""
+    if field == "image_url":
+        return bool(artist.get(field)) and not is_name_match(artist[field])
+    return bool(artist.get(field))
 
 
 def _album_has(album: Dict, field: str) -> bool:
@@ -643,35 +651,50 @@ class MetadataEnricher:
         )
         updated_artist = artist.copy()  # Make a copy to carry updates between plugins
         stored = artist.copy()  # as read, to write back only what changed
-        had_updates = False
+        emitted_claims: list[dict] = []
+
+        # The listener's own picture is read even for an artist that has
+        # every field: one added, replaced or removed since is how it is
+        # reopened.
+        had_updates, folder_deferred = await self._run_plugin_chain(
+            artist.get("name", artist["id"]),
+            updated_artist,
+            emitted_claims,
+            lambda p: isinstance(p, FolderArtistImagePlugin),
+            lambda p, e: p.enrich_artist(e),
+            lambda e: False,
+        )
 
         # Desired = the full target set (id + cover). Reaching it lets us skip
         # the plugins entirely; not reaching it is fine (see the tail).
         is_desired_complete = all(
-            updated_artist.get(field) for field in ARTIST_DESIRED_FIELDS
+            _artist_has(updated_artist, field) for field in ARTIST_DESIRED_FIELDS
         )
-        if is_desired_complete:
+        if is_desired_complete and not folder_deferred:
             logger.debug(f"Artist {artist['id']} already has all desired fields")
+            self._still_worth_deferring(artist["id"], False)
             updated_artist["enriched"] = EnrichmentStatus.ENRICHED
             await self.db_manager.update_artist(
-                artist["id"], {"enriched": EnrichmentStatus.ENRICHED}
+                artist["id"], _changed(stored, updated_artist)
             )
             return
 
         logger.debug(
             f"Artist {artist.get('name', artist['id'])} missing fields - starting plugin enrichment"
         )
-        emitted_claims: list[dict] = []
         chain_updates, deferred = await self._run_plugin_chain(
             artist.get("name", artist["id"]),
             updated_artist,
             emitted_claims,
-            lambda p: p.can_enrich_artist(),
+            lambda p: p.can_enrich_artist()
+            and not isinstance(p, FolderArtistImagePlugin),
             lambda p, e: p.enrich_artist(e),
-            lambda e: all(e.get(f) for f in ARTIST_DESIRED_FIELDS),
+            lambda e: all(_artist_has(e, f) for f in ARTIST_DESIRED_FIELDS),
         )
         had_updates = had_updates or chain_updates
-        deferred = self._still_worth_deferring(artist["id"], deferred)
+        deferred = self._still_worth_deferring(
+            artist["id"], deferred or folder_deferred
+        )
 
         # Resolve the display name from claims: a matching external match
         # supplies canonical casing without replacing a different local name.
@@ -1153,13 +1176,21 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
     async def run_pass() -> Optional[float]:
         """Run one enrichment pass; returns seconds until deferred rows are
         worth retrying, or None when nothing is waiting on a service."""
-        await enricher_instance.reopen_due_retries()
+        # The schedule is bookkeeping: a locked database must not cost the
+        # pass a scan asked for.
+        try:
+            await enricher_instance.reopen_due_retries()
+        except Exception:
+            logger.exception("Could not reopen rows due for another try")
         try:
             await enricher_instance.start()
         finally:
             # Also when a stop cancels the pass: rows it gave up on are
             # otherwise never asked about again.
-            await enricher_instance.save_retries()
+            try:
+                await enricher_instance.save_retries()
+            except Exception:
+                logger.exception("Could not record rows to try again")
         nudge(_searcher_nudge_queue)
         nudge(_embedder_nudge_queue)
         return enricher_instance.next_retry_delay()

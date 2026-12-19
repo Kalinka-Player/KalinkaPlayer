@@ -585,6 +585,19 @@ async def init_db(db_path: str) -> None:
             """
         )
 
+        # Where the library keeps an artist.jpg, by folder, as the last scan
+        # found it.
+        await cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS artist_pictures (
+                folder   TEXT PRIMARY KEY,
+                path     TEXT NOT NULL,
+                size     INTEGER,
+                mtime_ns INTEGER
+            )
+            """
+        )
+
         # Rows that settled while a source never answered, and when each is
         # worth asking again. Keyed by entity id: the id's prefix names its
         # table.

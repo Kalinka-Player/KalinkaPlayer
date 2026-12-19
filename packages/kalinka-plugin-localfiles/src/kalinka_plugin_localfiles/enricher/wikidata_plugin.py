@@ -1,7 +1,7 @@
 import logging
 from pathlib import Path
 import httpx
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from ..config_model import LocalFilesConfig
 from ..input_module_db import fold_for_match
@@ -34,9 +34,20 @@ _WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 _MB_ARTIST = "P434"
 _IMAGE = "P18"
 
-#: Items a name search reads: enough to see that a name is shared, past the
-#: members of a band whose descriptions name it.
-_NAME_CANDIDATES = 10
+#: Items a name search reads. A name more items carry than this is not
+#: checked for being unique, and is declined.
+_NAME_CANDIDATES = 50
+
+#: Appended to an artist's id to name a picture found by its name alone. An
+#: id may yet find the artist's own, so the enricher keeps asking.
+NAME_MATCH_SUFFIX = "-named"
+
+
+def is_name_match(image_url: Optional[str]) -> bool:
+    """Whether an artist's ``image_url`` names a picture matched by name."""
+    return bool(image_url) and image_url.removesuffix(".jpg").endswith(
+        NAME_MATCH_SUFFIX
+    )
 
 #: Width asked of Commons: originals run to tens of megabytes, and the
 #: largest size stored is 600 px. One of Wikimedia's standard thumbnail steps.
@@ -81,19 +92,29 @@ class WikidataPlugin(EnricherPlugin):
 
     async def enrich_artist(self, artist: Dict) -> Optional[Dict]:
         """A picture of the artist from Wikidata: the item carrying its
-        MusicBrainz id, or failing one, the only musician of its name."""
-        if is_folder_image(artist.get("image_url")):
+        MusicBrainz id, or failing one, the only musician of its name.
+
+        A picture matched by name gives way once the artist has an id: every
+        candidate a name search reads carries an id, so when the artist's own
+        names no item, the namesake was somebody else.
+        """
+        current = artist.get("image_url")
+        if is_folder_image(current):
             return None
         try:
             mbid = artist.get("mbid") or artist.get("tag_artist_id")
             if mbid:
                 image_filename = await self._picture_by_mbid(mbid, artist["name"])
+                key = artist["id"]
             else:
                 image_filename = await self._picture_by_name(
                     await self._search_name(artist)
                 )
+                key = f"{artist['id']}{NAME_MATCH_SUFFIX}"
             if not image_filename:
                 logger.debug(f"No image found in Wikidata for artist: {artist['name']}")
+                if mbid and is_name_match(current):
+                    return {"updates": {"image_url": None}}
                 return None
 
             # Get proper image URL using the MediaWiki API
@@ -115,12 +136,12 @@ class WikidataPlugin(EnricherPlugin):
 
             # Save the image in different sizes
             image_data = image_response.content
-            if not self._save_images(image_data, artist["id"], "artist"):
+            if not self._save_images(image_data, key, "artist"):
                 raise EntityEnrichmentError(
                     f"Commons image for {artist['name']} could not be stored"
                 )
 
-            return {"updates": {"image_url": artist["id"]}}
+            return {"updates": {"image_url": key}}
 
         except (TransientEnrichmentError, EntityEnrichmentError):
             raise
@@ -146,7 +167,7 @@ class WikidataPlugin(EnricherPlugin):
         """The image file of the item carrying ``mbid``. Two items carrying
         one id are a duplicate awaiting a merge; only one of them with a
         picture is taken."""
-        ids = await self._search(f"haswbstatement:{_MB_ARTIST}={mbid}", 3)
+        ids, _ = await self._search(f"haswbstatement:{_MB_ARTIST}={mbid}", 3)
         pictures = [p for p in [await self._picture_of(i) for i in ids] if p]
         if len(pictures) > 1:
             logger.info(
@@ -160,14 +181,26 @@ class WikidataPlugin(EnricherPlugin):
     async def _picture_by_name(self, name: str) -> Optional[str]:
         """The image file of the only musician Wikidata knows by exactly
         ``name``, in any language. A shared name is declined: which namesake
-        a library holds is what the MusicBrainz id is for."""
+        a library holds is what the MusicBrainz id is for.
+
+        Only labels and aliases are searched, or a band's members, whose
+        descriptions name it, would crowd a namesake out of the results; and
+        a name is unique only when every item carrying it was seen.
+        """
         wanted = fold_for_match(name)
         if not wanted:
             return None
         phrase = name.replace('"', " ").strip()
-        ids = await self._search(
-            f'"{phrase}" haswbstatement:{_MB_ARTIST}', _NAME_CANDIDATES
+        ids, total = await self._search(
+            f'inlabel:"{phrase}" haswbstatement:{_MB_ARTIST}', _NAME_CANDIDATES
         )
+        if total > len(ids):
+            logger.info(
+                "Wikidata has %d musicians with '%s' in their name; too many to "
+                "tell whether one is the only one",
+                total, name,
+            )
+            return None
         items = [
             item for item in await self._names(ids)
             if wanted in _names_of(item)
@@ -181,7 +214,9 @@ class WikidataPlugin(EnricherPlugin):
             return None
         return await self._picture_of(items[0]["id"])
 
-    async def _search(self, query: str, limit: int) -> List[str]:
+    async def _search(self, query: str, limit: int) -> Tuple[List[str], int]:
+        """The items a search finds, up to ``limit``, and how many it found
+        in all."""
         response = await self.async_client.get(
             _WIKIDATA_API,
             params={
@@ -190,6 +225,8 @@ class WikidataPlugin(EnricherPlugin):
                 "srsearch": query,
                 "srnamespace": 0,
                 "srlimit": limit,
+                "srinfo": "totalhits",
+                "srprop": "",
                 "format": "json",
             },
         )
@@ -198,8 +235,9 @@ class WikidataPlugin(EnricherPlugin):
             raise EntityEnrichmentError(
                 f"Wikidata search returned {response.status_code}"
             )
-        hits = response.json().get("query", {}).get("search", [])
-        return [hit["title"] for hit in hits if hit.get("title")]
+        query = response.json().get("query", {})
+        ids = [hit["title"] for hit in query.get("search", []) if hit.get("title")]
+        return ids, query.get("searchinfo", {}).get("totalhits", len(ids))
 
     async def _picture_of(self, qid: str) -> Optional[str]:
         """The image file an item names, if any."""

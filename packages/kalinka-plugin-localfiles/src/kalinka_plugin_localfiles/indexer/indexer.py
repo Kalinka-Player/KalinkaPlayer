@@ -26,8 +26,10 @@ from typing import (
     Iterable,
     Iterator,
     List,
+    Mapping,
     NamedTuple,
     Optional,
+    Sequence,
     Set,
     Tuple,
 )
@@ -48,6 +50,7 @@ from kalinka_plugin_sdk.media.adts import AdtsFile
 from kalinka_plugin_sdk.media.formats import is_supported_audio_file
 from kalinka_plugin_sdk.media.dsd import native_dsdiff_tags
 from kalinka_plugin_sdk.media.folder_art import is_cover_image_name
+from ..utils.artist_pictures import artist_picture_in, is_artist_picture_name
 from kalinka_plugin_sdk.media.mp4 import Mp4Audio
 from kalinka_plugin_sdk.media.musepack import ape_comments
 from kalinka_plugin_sdk.media.tags import TAG_READERS, EmbeddedCover, TagReader
@@ -748,6 +751,8 @@ class FileIndexer:
                 available_folders, files_by_folder, listings, changed_items
             )
 
+        await self._record_artist_pictures(listings)
+
         if any(changed_items.values()):
             logger.info(
                 f"Scan completed with changes: Artists={len(changed_items['artists'])}, "
@@ -865,6 +870,8 @@ class FileIndexer:
         processed_dirs = set()
         processed_files = set()
         art_dirs: Set[str] = set()
+        picture_dirs: Set[str] = set()
+        gone_dirs: Set[str] = set()
         accepted_changes = set()
 
         # A batch can contain both a rename and a write for the same file.
@@ -884,6 +891,12 @@ class FileIndexer:
                     continue
             accepted_changes.add((change_type, file_path))
             logger.debug(f"Change detected: {change_type} - {file_path}")
+            if change_type in (ChangeKind.DIR_REMOVED, ChangeKind.PATH_REMOVED):
+                gone_dirs.add(file_path)
+            elif change_type == ChangeKind.DIR_ADDED:
+                picture_dirs.add(file_path)
+            elif is_artist_picture_name(os.path.basename(file_path)):
+                picture_dirs.add(os.path.dirname(file_path))
             if change_type in (
                 ChangeKind.DIR_ADDED, ChangeKind.DIR_REMOVED, ChangeKind.PATH_REMOVED
             ):
@@ -1021,13 +1034,99 @@ class FileIndexer:
                 dirty_dirs=art_dirs,
             )
 
+        pictures_changed = await self._refresh_artist_pictures(
+            {
+                d for d in picture_dirs
+                if self._source_root(d) not in self._source_retries
+            },
+            gone_dirs,
+        )
+
         if any(changed_items.values()):
             logger.info(
                 f"File changes detected: Artists={len(changed_items['artists'])}, "
                 f"Albums={len(changed_items['albums'])}, Tracks={len(changed_items['tracks'])}"
             )
-        if any(changed_items.values()) or covers_changed:
+        if any(changed_items.values()) or covers_changed or pictures_changed:
             await trigger_enricher_update("enrich")
+
+    async def _record_artist_pictures(
+        self, listings: Mapping[str, Sequence[DirEntry]]
+    ) -> int:
+        """Record the artist pictures a full walk found, and reopen the
+        artists of every folder whose picture appeared, changed or went;
+        returns how many were reopened."""
+        found = {}
+        listed = set(listings)
+        for folder, entries in listings.items():
+            entry = artist_picture_in(entries)
+            if entry is None:
+                continue
+            picture = await self._measured_picture(entry)
+            if picture is None:
+                listed.discard(folder)
+            else:
+                found[folder] = picture
+        changed = await self.db_manager.sync_artist_pictures(found, listed)
+        return await self._reopen_artists_of(changed)
+
+    async def _refresh_artist_pictures(
+        self, folders: AbstractSet[str], gone: AbstractSet[str]
+    ) -> int:
+        """:meth:`_record_artist_pictures` for the folders a change named."""
+        changed = set()
+        for folder in sorted(gone):
+            changed |= await self.db_manager.forget_artist_pictures_under(folder)
+        found, listed = {}, set()
+        for folder in sorted(folders - gone):
+            if not self.storage.within_roots(folder, self.music_folders):
+                continue
+            try:
+                entries = await asyncio.to_thread(
+                    self.storage.for_path(folder).listdir, folder
+                )
+            except FileNotFoundError:
+                changed |= await self.db_manager.forget_artist_pictures_under(folder)
+                continue
+            except OSError as e:
+                logger.debug("Could not list %s for an artist picture: %s", folder, e)
+                continue
+            entry = artist_picture_in(entries)
+            picture = None if entry is None else await self._measured_picture(entry)
+            if entry is not None and picture is None:
+                continue
+            listed.add(folder)
+            if picture is not None:
+                found[folder] = picture
+        changed |= await self.db_manager.sync_artist_pictures(found, listed)
+        return await self._reopen_artists_of(changed)
+
+    async def _measured_picture(
+        self, entry: DirEntry
+    ) -> Optional[Tuple[str, Optional[int], Optional[int]]]:
+        """``(path, size, mtime_ns)`` of a listed picture, measuring it when
+        the listing did not say; None when it cannot be measured."""
+        if entry.size is not None and entry.mtime_ns is not None:
+            return entry.path, entry.size, entry.mtime_ns
+        try:
+            stat = await asyncio.to_thread(
+                self.storage.for_path(entry.path).stat, entry.path
+            )
+        except OSError:
+            return None
+        return entry.path, stat.size, stat.mtime_ns
+
+    async def _reopen_artists_of(self, folders: AbstractSet[str]) -> int:
+        if not folders:
+            return 0
+        reopened = await self.db_manager.reopen_artists_under(folders)
+        if reopened:
+            logger.info(
+                "Artist picture changed in %d folder(s); reading %d artist(s) "
+                "again",
+                len(folders), reopened,
+            )
+        return reopened
 
     def _suspend_source(self, status: RootStatus) -> None:
         """Stand down the source, keeping short upload retries off its files."""

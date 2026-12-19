@@ -15,6 +15,7 @@ from ..utils.name_utils import (
 )
 from .enricher_plugin import (
     EnricherPlugin,
+    EntityEnrichmentError,
     TransientEnrichmentError,
     best_search_name,
     has_real_cover,
@@ -190,11 +191,15 @@ class DeezerPlugin(EnricherPlugin):
             )
             raise_if_service_unavailable(response.status_code, "Deezer")
             if response.status_code != 200:
-                continue
+                # Read as an empty catalogue, it would hand the namesake the
+                # win.
+                raise EntityEnrichmentError(
+                    f"Deezer returned {response.status_code} for artist "
+                    f"{deezer_id}'s {path}"
+                )
             body = response.json()
             if body.get("error"):
-                # A quota refusal comes as 200: read as an empty catalogue,
-                # it would hand the namesake the win.
+                # A quota refusal comes as 200.
                 raise TransientEnrichmentError(f"Deezer refused: {body['error']}")
             for entry in body.get("data") or []:
                 if entry.get("title"):
@@ -320,7 +325,7 @@ class DeezerPlugin(EnricherPlugin):
             else:
                 return None
 
-        except TransientEnrichmentError:
+        except (TransientEnrichmentError, EntityEnrichmentError):
             raise
         except httpx.TransportError as e:
             raise TransientEnrichmentError(

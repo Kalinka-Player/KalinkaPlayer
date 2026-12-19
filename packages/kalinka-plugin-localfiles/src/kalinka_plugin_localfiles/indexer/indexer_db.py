@@ -24,6 +24,7 @@ from ..db_schema import STASH_TRACK_AUDIO_EMBEDDING
 from ..resolution.provenance_db import ProvenanceDb
 from ..resolution.resolver import OBSERVED
 from ..worker_utils import retry_db_locked
+from ..utils.artist_pictures import folder_range
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -700,6 +701,84 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
                 "UPDATE tracks SET image_url = ? WHERE id = ?", images
             )
             await conn.commit()
+
+    async def sync_artist_pictures(
+        self, found: Dict[str, Tuple[str, Optional[int], Optional[int]]],
+        listed: Iterable[str],
+    ) -> set:
+        """Record the artist pictures a walk found in the folders it listed;
+        returns the folders whose picture appeared, changed or went.
+
+        @param found ``(path, size, mtime_ns)`` by folder.
+        @param listed Every folder the walk listed: only these can have lost
+            a picture, so a folder it could not reach keeps its own.
+        """
+        listed = set(listed) | set(found)
+        if not listed:
+            return set()
+        async with self._open() as conn:
+            known = {}
+            folders = sorted(listed)
+            for start in range(0, len(folders), 500):
+                part = folders[start:start + 500]
+                cursor = await conn.execute(
+                    "SELECT folder, path, size, mtime_ns FROM artist_pictures "
+                    f"WHERE folder IN ({','.join('?' * len(part))})",
+                    part,
+                )
+                known.update({row[0]: tuple(row[1:]) for row in await cursor.fetchall()})
+            changed = {f for f, picture in found.items() if known.get(f) != tuple(picture)}
+            gone = {f for f in known if f not in found}
+            await conn.executemany(
+                "INSERT INTO artist_pictures (folder, path, size, mtime_ns) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(folder) DO UPDATE SET "
+                "path = excluded.path, size = excluded.size, "
+                "mtime_ns = excluded.mtime_ns",
+                [(f, *found[f]) for f in sorted(changed)],
+            )
+            await conn.executemany(
+                "DELETE FROM artist_pictures WHERE folder = ?",
+                [(f,) for f in sorted(gone)],
+            )
+            await conn.commit()
+        return changed | gone
+
+    async def forget_artist_pictures_under(self, folder: str) -> set:
+        """Drop the pictures recorded in ``folder`` and below it, which is
+        gone; returns their folders."""
+        lo, hi = folder_range(folder)
+        async with self._open() as conn:
+            cursor = await conn.execute(
+                "SELECT folder FROM artist_pictures "
+                "WHERE folder = ? OR (folder > ? AND folder < ?)",
+                (folder, lo, hi),
+            )
+            gone = {row[0] for row in await cursor.fetchall()}
+            await conn.executemany(
+                "DELETE FROM artist_pictures WHERE folder = ?",
+                [(f,) for f in sorted(gone)],
+            )
+            await conn.commit()
+        return gone
+
+    async def reopen_artists_under(self, folders: Iterable[str]) -> int:
+        """Reopen the artists with an album under any of ``folders``, so the
+        enricher reads their picture again; returns how many."""
+        reopened = 0
+        async with self._open() as conn:
+            for folder in sorted(set(folders)):
+                lo, hi = folder_range(folder)
+                cursor = await conn.execute(
+                    "UPDATE artists SET enriched = 0 WHERE enriched != 0 AND id IN ("
+                    " SELECT a.artist_id FROM albums a"
+                    " JOIN tracks t ON t.album_id = a.id"
+                    " WHERE a.id != 'unknown_album'"
+                    " AND t.file_path > ? AND t.file_path < ?)",
+                    (lo, hi),
+                )
+                reopened += cursor.rowcount or 0
+            await conn.commit()
+        return reopened
 
     async def get_image_keys(self) -> Dict[str, set]:
         """The stored image sets albums and tracks point at, by kind."""

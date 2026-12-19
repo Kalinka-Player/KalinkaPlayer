@@ -25,16 +25,24 @@ from kalinka_plugin_localfiles.enricher.enricher_plugin import (
     TransientEnrichmentError,
 )
 from kalinka_plugin_localfiles.enricher.folder_artist_plugin import FOLDER_IMAGE_SUFFIX
-from kalinka_plugin_localfiles.enricher.wikidata_plugin import WikidataPlugin
+from kalinka_plugin_localfiles.enricher.wikidata_plugin import (
+    NAME_MATCH_SUFFIX,
+    WikidataPlugin,
+)
 
 ARTIST = {"id": "artist_1", "name": "Виктор Цой", "mbid": "mbid-tsoi"}
 
 TSOI = "Q487125"
 
 
-def _found(*qids):
-    """A Wikidata search answering with ``qids``."""
-    return {"query": {"search": [{"title": q} for q in qids]}}
+def _found(*qids, total=None):
+    """A Wikidata search answering with ``qids``, of ``total`` found."""
+    return {
+        "query": {
+            "searchinfo": {"totalhits": len(qids) if total is None else total},
+            "search": [{"title": q} for q in qids],
+        }
+    }
 
 
 def _item(qid, *, labels=None, aliases=None):
@@ -246,9 +254,9 @@ class TestByName:
         )
 
         assert await p.enrich_artist(dict(self.NAMELESS)) == {
-            "updates": {"image_url": "artist_1"}
+            "updates": {"image_url": f"artist_1{NAME_MATCH_SUFFIX}"}
         }
-        assert p.async_client.searches == ['"Виктор Цой" haswbstatement:P434']
+        assert p.async_client.searches == ['inlabel:"Виктор Цой" haswbstatement:P434']
         assert p.async_client.params[1]["props"] == "labels|aliases"
         assert p.async_client.params[2]["entity"] == TSOI
 
@@ -306,8 +314,49 @@ class TestByName:
         await p.enrich_artist({"id": "artist_1", "name": 'The "Real" Thing'})
 
         assert p.async_client.searches == [
-            '"The  Real  Thing" haswbstatement:P434'
+            'inlabel:"The  Real  Thing" haswbstatement:P434'
         ]
+
+    @pytest.mark.asyncio
+    async def test_a_name_too_many_items_carry_is_declined(self, tmp_path):
+        """Uniqueness cannot be seen in a page of results that is not all of
+        them: the namesake may be on the next."""
+        p = _plugin(tmp_path)
+        p.async_client = FakeClient(
+            FakeResponse(200, _found(*[f"Q{i}" for i in range(50)], total=51))
+        )
+
+        assert await p.enrich_artist({"id": "artist_1", "name": "Nirvana"}) is None
+        assert len(p.async_client.requested) == 1
+
+
+class TestAPictureMatchedByName:
+    """Found while the artist had no id. Every candidate a name search reads
+    carries one, so once the artist's own id names no item, the namesake was
+    somebody else: a local band called Kino is not the Soviet one."""
+
+    @pytest.mark.asyncio
+    async def test_it_gives_way_when_the_artists_id_names_no_item(self, tmp_path):
+        p = _plugin(tmp_path)
+        p.async_client = FakeClient(FakeResponse(200, _found()))
+        artist = dict(ARTIST, image_url=f"artist_1{NAME_MATCH_SUFFIX}")
+
+        assert await p.enrich_artist(artist) == {"updates": {"image_url": None}}
+
+    @pytest.mark.asyncio
+    async def test_it_is_replaced_by_the_picture_the_id_finds(self, tmp_path):
+        p = _plugin(tmp_path)
+        p.async_client = FakeClient(*_found_by_mbid())
+        artist = dict(ARTIST, image_url=f"artist_1{NAME_MATCH_SUFFIX}")
+
+        assert await p.enrich_artist(artist) == {"updates": {"image_url": "artist_1"}}
+
+    @pytest.mark.asyncio
+    async def test_a_picture_found_by_id_is_not_cleared(self, tmp_path):
+        p = _plugin(tmp_path)
+        p.async_client = FakeClient(FakeResponse(200, _found()))
+
+        assert await p.enrich_artist(dict(ARTIST, image_url="artist_1")) is None
 
 
 @pytest.mark.asyncio

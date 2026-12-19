@@ -17,7 +17,10 @@ from PIL import Image
 
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.enricher.deezer_plugin import DeezerPlugin
-from kalinka_plugin_localfiles.enricher.enricher_plugin import TransientEnrichmentError
+from kalinka_plugin_localfiles.enricher.enricher_plugin import (
+    EntityEnrichmentError,
+    TransientEnrichmentError,
+)
 
 
 class FakeResponse:
@@ -298,10 +301,11 @@ class TestTwoArtistsOfOneName:
 class CatalogueClient(RecordingClient):
     """Also answers for each Deezer artist's albums and top tracks."""
 
-    def __init__(self, search, records, refused=()):
+    def __init__(self, search, records, refused=(), failing=()):
         super().__init__(search)
         self._records = records
         self._refused = set(refused)
+        self._failing = set(failing)
         self.catalogues = []
 
     async def get(self, url, params=None):
@@ -309,6 +313,8 @@ class CatalogueClient(RecordingClient):
         if url.startswith(prefix):
             deezer_id, kind = url[len(prefix):].split("/")
             self.catalogues.append((deezer_id, kind))
+            if deezer_id in self._failing:
+                return FakeResponse({}, status_code=403)
             if deezer_id in self._refused:
                 # How Deezer says it is throttling: a 200 with an error body.
                 return FakeResponse(
@@ -420,6 +426,19 @@ class TestRecordsTellNamesakesApart:
         )
 
         with pytest.raises(TransientEnrichmentError):
+            await p.enrich_artist({"id": "artist_1", "name": "ABBA"})
+        assert p.async_client.fetched == []
+
+    @pytest.mark.asyncio
+    async def test_a_catalogue_that_fails_to_load_holds_the_row(self, tmp_path):
+        p = self._plugin(tmp_path, ["Lo-Fi Beats", "Rainy Night", "Arrival"])
+        p.async_client = CatalogueClient(
+            self._search(),
+            {"1": {"albums": ["Lo-Fi Beats"], "top": ["Rainy Night"]}},
+            failing={"2"},
+        )
+
+        with pytest.raises(EntityEnrichmentError):
             await p.enrich_artist({"id": "artist_1", "name": "ABBA"})
         assert p.async_client.fetched == []
 
