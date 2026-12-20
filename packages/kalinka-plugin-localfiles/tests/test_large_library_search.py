@@ -1,6 +1,6 @@
 """Exercise both search requests the app makes for a typed or suggested query.
 
-Set KALINKA_SYSTEM_TEST_LARGE_TRACKS=210000 for a device-sized run. Only
+Set KALINKA_SYSTEM_TEST_LARGE_TRACKS=47000 for a device-sized run. Only
 the encoder is stubbed, so this needs neither model downloads nor music.
 """
 
@@ -37,8 +37,10 @@ def _seed(path, count):
         conn.executescript("""
             INSERT INTO artists (id, name)
             SELECT 'ar'||n, 'Artist Número '||n FROM numbers WHERE n % 50 = 0;
-            INSERT INTO albums (id, title, artist_id)
-            SELECT 'al'||n, 'Album '||n, 'ar'||(n-n%50) FROM numbers WHERE n % 10 = 0;
+            INSERT INTO albums (id, title, artist_id, year)
+            SELECT 'al'||n, 'Album '||n, 'ar'||(n-n%50),
+                   CASE WHEN n%100=0 THEN 1985 ELSE 2005 END
+            FROM numbers WHERE n % 10 = 0;
             INSERT INTO tracks (id, title, album_id, artist_id, file_path, format, duration,
                                 embedding_clap_audio, mood_valence, mood_arousal)
             SELECT 't'||n, CASE WHEN n%5=0 THEN 'Rêverie ' ELSE 'Song ' END||n,
@@ -88,8 +90,10 @@ async def test_large_library_answers_typed_and_home_searches(tmp_path, monkeypat
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
+            decade = "80s electronic music"
             for query, expected_names in [
                 ("reverie numero", True),
+                (decade, False),
                 (suggestion, False),
             ]:
                 params = {"query": query, "sources": "localfiles"}
@@ -97,9 +101,16 @@ async def test_large_library_answers_typed_and_home_searches(tmp_path, monkeypat
                     client.get("/search/matches", params=params),
                     client.get("/ai_search", params=params),
                 )
+                print(
+                    f"{query!r} | names {names.elapsed.total_seconds():.3f}s"
+                    f" | Smart Search {smart.elapsed.total_seconds():.3f}s"
+                )
                 assert names.status_code == smart.status_code == 200
                 assert bool(names.json()["items"]) == expected_names
-                assert smart.json()["items"][0]["sections"]
+                tracks = smart.json()["items"][0]["sections"]
+                assert tracks
+                if query == decade:
+                    assert all(int(t["name"].split()[-1]) % 100 < 10 for t in tracks)
 
             # Without the index the same suggestion is unavailable, never
             # a successful empty listing like the literal match above.

@@ -54,9 +54,14 @@ class FromDecades:
     decades: tuple[int, ...]
 
     def matches(self) -> tuple[str, list]:
-        year = album_year_sql("a")
+        # Evaluate the release year once per album. SQLite can then find
+        # the tracks through idx_tracks_album_id.
+        year = album_year_sql("al")
         clause = " OR ".join(f"{year} BETWEEN ? AND ?" for _ in self.decades)
-        return clause, [y for decade in self.decades for y in (decade, decade + 9)]
+        return (
+            f"t.album_id IN (SELECT al.id FROM albums al WHERE {clause})",
+            [y for decade in self.decades for y in (decade, decade + 9)],
+        )
 
     def known(self) -> str:
         return f"{album_year_sql('a')} IS NOT NULL"
