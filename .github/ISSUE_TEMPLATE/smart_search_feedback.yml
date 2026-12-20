@@ -1,0 +1,51 @@
+name: 🎵 Smart Search feedback
+description: Share Smart Search evaluation results, relevance feedback or unexpected matches
+title: "[Smart Search]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Help improve Kalinka's Smart Search by sharing what works well and what doesn't.
+        You can submit a completed [relevance review](https://github.com/Kalinka-Player/KalinkaPlayer/tree/main/benchmarks/smart-search/relevance-review)
+        or just describe a search you tried. Positive feedback is useful too.
+  - type: textarea
+    id: feedback
+    attributes:
+      label: Search feedback or evaluation report
+      description: |
+        Paste your generated `review-*-report.md` report here, or describe the query you tried,
+        which results matched (or did not match), and what you expected instead.
+        If you noticed duplicate recordings, missing results or errors, mention those too.
+      placeholder: |
+        Query: 90s pop
+        What worked well:
+        What could be improved:
+    validations:
+      required: true
+  - type: textarea
+    id: ratings
+    attributes:
+      label: Rating files (optional)
+      description: |
+        If you used the relevance-review script, you can optionally attach a ZIP containing
+        the CSV, run JSON and judgments.json files. These may include titles, artists and albums
+        from your library. Only share them if you are comfortable making that information public.
+        Do not include passwords, recovery keys, private URLs, or audio files.
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: Kalinka server version
+      description: If not already included in the evaluation report.
+      placeholder: e.g. 5.26.1
+    validations:
+      required: false
+  - type: input
+    id: setup
+    attributes:
+      label: Library source and hardware
+      description: If relevant, include your source, hardware and whether AI indexing has finished.
+      placeholder: e.g. My Library on a NAS, Raspberry Pi 4, indexing complete
+    validations:
+      required: false
