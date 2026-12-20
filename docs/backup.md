@@ -39,7 +39,11 @@ Supervisor shows an estimate before compression and warns when artwork alone tak
 3. Start the streamer, join the network and restore the archive through Supervisor as above. If a key is missing or incorrect, power off and put the correct key on the drive. Never upload the key to a web page.
 4. Reconnect music storage, install any missing plugins and sign in to external services as needed. Check network shares and hardware-specific settings when moving between machines.
 
-The renderer on the new streamer gets its audio output settings back when it first connects after the restore: output device, DSD, buffering, room correction, ReplayGain and its name, which shows after the next restart. Volume control and the session start volume ceiling are not restored, so choose them again for the amplifier or speakers now connected. Nor is a setting the new hardware does not offer, such as a DAC that is not plugged in. Renderers on other devices keep their own settings, and restoring on a streamer that was not reinstalled leaves its renderer's settings as they are.
+The renderer on the new streamer gets its audio output settings back when it first connects after a full restore. These include the output device if available, buffering, room correction, ReplayGain and its name, which shows after the next restart. Renderers on other devices keep their own settings. Restoring on a streamer that was not reinstalled leaves its renderer's settings as they are.
+
+**Connect the original DAC before restoring.** Kalinka restores Native DSD, DoP, Direct output and the pause and reopen settings for format changes only when the renderer selects the saved output and the sound card model matches. With a different or disconnected card, the system default output, or an older backup without model information, the renderer keeps its own values for those settings. Check them under **Renderer settings** after restoring.
+
+Choose volume control and the session start volume ceiling again for the amplifier or speakers now connected. Kalinka never restores these two settings.
 
 ## Storage and limits
 

@@ -34,6 +34,7 @@ class RendererSettingsCopy:
 
     renderer_id: str
     settings: tuple[tuple[str, str], ...]
+    card_model: Optional[str] = None
 
 
 class RendererPreferences:
@@ -78,6 +79,8 @@ class RendererPreferences:
                 "renderer_id": self._local_renderer.renderer_id,
                 "settings": [list(pair) for pair in self._local_renderer.settings],
             }
+            if self._local_renderer.card_model:
+                data["local_renderer"]["card_model"] = self._local_renderer.card_model
         return data
 
     def replaygain(self, renderer_id: str) -> str:
@@ -196,4 +199,9 @@ def _settings_copy(data: Any) -> Optional[RendererSettingsCopy]:
         for pair in settings
     ):
         return None
-    return RendererSettingsCopy(renderer_id, tuple((p, v) for p, v in settings))
+    model = data.get("card_model")
+    return RendererSettingsCopy(
+        renderer_id,
+        tuple((p, v) for p, v in settings),
+        model if isinstance(model, str) else None,
+    )

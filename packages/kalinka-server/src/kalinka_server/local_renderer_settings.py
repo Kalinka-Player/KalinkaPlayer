@@ -17,7 +17,10 @@ amp that controls the volume would play them at full scale.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import re
+from pathlib import Path
 from typing import Awaitable, Callable, Mapping
 
 from .renderer_core_settings import DEVICE_MODULE_PATH
@@ -36,6 +39,49 @@ NEVER_RESTORED = frozenset(
 
 ReadSettings = Callable[[str], Awaitable[dict]]
 WriteSettings = Callable[[str, Mapping[str, str]], Awaitable[dict]]
+
+_ASOUND = Path("/proc/asound")
+
+
+def _card_model(device: str) -> str | None:
+    """Match the local output without opening it or retaining a unit identifier.
+
+    An ALSA id like AUDIO can name an entirely different USB DAC on another
+    box. Compare the driver, short model name and USB vendor/product too.
+    Leave out the transient card index and the long name, which often
+    includes a bus address.
+    """
+    pcm = re.fullmatch(
+        r"(?:hw|plughw|hdmi|default|sysdefault|iec958|dmix):(?:CARD=)?([\w-]+)(?:,.*)?",
+        device,
+    )
+    if not pcm or pcm[1].isdecimal():
+        return None
+    try:
+        for line in (_ASOUND / "cards").read_text().splitlines():
+            #  1 [AUDIO          ]: USB-Audio - SMSL USB AUDIO
+            card = re.fullmatch(r"\s*(\d+)\s+\[([^\]]+)\]:\s*(\S+) - (.+)", line)
+            if not card or card[2].strip() != pcm[1]:
+                continue
+            index, _, driver, name = card.groups()
+            usb = ""
+            if driver == "USB-Audio":
+                usb = (_ASOUND / f"card{index}" / "usbid").read_text().strip()
+                if not re.fullmatch(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{4}", usb):
+                    return None
+            model = f"{device}\n{driver}\n{name}\n{usb}"
+            return hashlib.sha256(model.encode()).hexdigest()
+    except (OSError, UnicodeError):
+        pass
+    return None
+
+
+def _needs_same_card(path: str, value: str) -> bool:
+    return path in {
+        "output.direct_mode",
+        "output.format_change_delay_ms",
+        "output.reopen_on_format_change",
+    } or (path == "output.dsd_mode" and value in {"native", "dop"})
 
 
 def restorable(snapshot: dict) -> tuple[tuple[str, str], ...]:
@@ -111,6 +157,8 @@ class LocalRendererSettings:
         self, renderer_id: str, work: Callable[[str], Awaitable[None]]
     ) -> None:
         async with self._lock:
+            if not self._connected_here(renderer_id):
+                return
             try:
                 await work(renderer_id)
             except (RendererUnavailable, asyncio.TimeoutError) as exc:
@@ -142,21 +190,58 @@ class LocalRendererSettings:
             saved.renderer_id,
             renderer_id,
         )
+        restricted = [
+            path for path, value in changes.items() if _needs_same_card(path, value)
+        ]
+        matched = False
+        if restricted and saved.card_model and "output.device" in changes:
+            # A renderer can reject output.device and still accept every other
+            # field in the same request. Select first and check the actual value.
+            session = self._registry.require_session(renderer_id)
+            device = changes.pop("output.device")
+            applied = await self._apply(renderer_id, {"output.device": device})
+            matched = (
+                applied.get("output.device") == device
+                and await asyncio.to_thread(_card_model, device) == saved.card_model
+            )
+            if self._registry.require_session(renderer_id) is not session:
+                raise RendererUnavailable("Renderer reconnected during restore")
+        if restricted and not matched:
+            logger.info(
+                "Cannot confirm the saved sound card for %s, skipping %s",
+                renderer_id,
+                ", ".join(restricted),
+            )
+            for path in restricted:
+                del changes[path]
         if changes:
-            result = await self._write(renderer_id, changes)
-            for outcome in result["outcomes"]:
-                if not outcome["applied"]:
-                    logger.warning(
-                        "Local renderer %s kept %s: %s",
-                        renderer_id,
-                        outcome["path"],
-                        outcome["error"],
-                    )
+            await self._apply(renderer_id, changes)
         if self._registry.selected_id == saved.renderer_id:
             self._registry.select(renderer_id)
 
+    async def _apply(self, renderer_id: str, changes: dict[str, str]) -> dict[str, str]:
+        result = await self._write(renderer_id, changes)
+        applied = {}
+        for outcome in result["outcomes"]:
+            if outcome["applied"]:
+                applied[outcome["path"]] = outcome["value"]
+            else:
+                logger.warning(
+                    "Local renderer %s kept %s: %s",
+                    renderer_id,
+                    outcome["path"],
+                    outcome["error"],
+                )
+        return applied
+
     async def _copy(self, renderer_id: str) -> None:
         snapshot = await self._read(renderer_id)
+        settings = restorable(snapshot)
+        model = None
+        if any(_needs_same_card(path, value) for path, value in settings):
+            model = await asyncio.to_thread(
+                _card_model, dict(settings).get("output.device", "")
+            )
         self._prefs.set_local_renderer(
-            RendererSettingsCopy(renderer_id, restorable(snapshot))
+            RendererSettingsCopy(renderer_id, settings, model)
         )
