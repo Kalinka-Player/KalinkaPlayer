@@ -35,6 +35,9 @@ PLUGIN_CALL_TIMEOUT_S = 3.0
 # The same contract's longer budget for get_track_source, which may wait on
 # storage or a backend just before the renderer needs the track.
 TRACK_SOURCE_TIMEOUT_S = 8.0
+# A large local catalogue may be cold, and a Smart Search can queue behind
+# a background suggestion probe. Leave room under the app's 10s deadline.
+LIBRARY_SEARCH_TIMEOUT_S = 8.0
 
 # From the class body, since typing's __protocol_attrs__ is 3.12+ only.
 _PROTOCOL_METHODS = tuple(
@@ -56,7 +59,7 @@ class TimeLimitedInputModule:
     """
 
     def __init__(self, inner: InputModule, label: str,
-                 timeout_s: float = PLUGIN_CALL_TIMEOUT_S):
+                 timeout_s: float | None = None):
         self._inner = inner
         self._label = label
         self._timeout_s = timeout_s
@@ -73,9 +76,14 @@ class TimeLimitedInputModule:
             setattr(self, name, bound)
 
     def _budgeted(self, attr, name):
-        timeout_s = (
-            TRACK_SOURCE_TIMEOUT_S if name == "get_track_source" else self._timeout_s
-        )
+        if name == "get_track_source":
+            timeout_s = TRACK_SOURCE_TIMEOUT_S
+        elif self._timeout_s is not None:
+            timeout_s = self._timeout_s
+        elif self._label == "localfiles" and name in ("search", "ai_search"):
+            timeout_s = LIBRARY_SEARCH_TIMEOUT_S
+        else:
+            timeout_s = PLUGIN_CALL_TIMEOUT_S
 
         @functools.wraps(attr)
         async def timed(*args, **kwargs):
@@ -83,9 +91,13 @@ class TimeLimitedInputModule:
                 raise SourceUnavailableError(f"{self._title()} is restarting")
             self._in_flight += 1
             self._idle.clear()
+            budget = asyncio.timeout(timeout_s)
             try:
-                return await asyncio.wait_for(attr(*args, **kwargs), timeout_s)
-            except asyncio.TimeoutError:
+                async with budget:
+                    return await attr(*args, **kwargs)
+            except TimeoutError:
+                if not budget.expired():
+                    raise  # The module's own shorter timeout.
                 logger.warning(
                     "%s.%s exceeded the %.0fs per-call budget",
                     self._label, name, timeout_s,

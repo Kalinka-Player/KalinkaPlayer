@@ -106,6 +106,10 @@ _COVER_RESOURCE = re.compile(
 # A hard NFS mount can otherwise block a stat indefinitely.
 STAT_TIMEOUT_S = 5.0
 
+# Leave time inside the server's 8s library search budget to load the
+# returned tracks. Waiting for another query counts against this too.
+_SEARCH_REPLY_TIMEOUT_S = 7.5
+
 GENRE_FILTER = FilterSpec(
     id="genre",
     kind=FilterKind.VALUES,
@@ -462,7 +466,9 @@ class LocalFilesInputModule(InputModule):
         self._music_folders = library_roots(config, self._storage)
         self._vouched = VouchedTracks()
         self._searcher = (
-            RequestChannel(search_request_queue, search_response_queue, timeout=30.0)
+            RequestChannel(
+                search_request_queue, search_response_queue, timeout=_SEARCH_REPLY_TIMEOUT_S
+            )
             if search_request_queue is not None and search_response_queue is not None
             else None
         )
@@ -514,23 +520,24 @@ class LocalFilesInputModule(InputModule):
         return self._searcher is not None
 
     async def _ask_searcher(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """The searcher's answer to ``request``; None without a searcher, or
-        when it failed or did not answer in time."""
+        """A failed search must be retriable. Optional recommendations may
+        still fall back to an empty shelf or the end of the queue."""
         if not self._has_searcher():
             return None
+        op = request.get("op", "search")
         try:
             async with asyncio.timeout(self._searcher.timeout), self._search_lock:
-                answer = await asyncio.get_running_loop().run_in_executor(
-                    None, self._searcher.ask, request
-                )
-        except TimeoutError:
-            answer = None
+                answer = await asyncio.to_thread(self._searcher.ask, request)
+            if answer is None or answer.get("error") == "timeout":
+                raise TimeoutError("Searcher did not answer in time")
+            if "error" in answer:
+                raise SourceUnavailableError("Searcher failed")
+            return answer
         except Exception as e:
-            logger.warning("Searcher IPC failed (%s): %s", request.get("op", "search"), e)
+            logger.warning("Searcher request failed (%s): %r", op, e)
+            if op == "search":
+                raise
             return None
-        if answer is None:
-            logger.warning("Searcher did not answer (%s)", request.get("op", "search"))
-        return answer
 
     async def continue_queue(self, request: ContinuationRequest) -> List[str]:
         """Library tracks that sound like the seeds, unlike those turned down."""
@@ -572,19 +579,16 @@ class LocalFilesInputModule(InputModule):
         )
         ids = await self._ask_searcher({"query": query, "limit": ai_cfg.max_results})
         if ids is None:
-            return EmptyList(offset, limit)
+            raise SourceUnavailableError("Searcher unavailable")
 
-        track_ids = ids.get("tracks", [])
+        track_ids = ids["tracks"]
         logger.info("ai_search: response — %d tracks", len(track_ids))
         if not track_ids:
             return EmptyList(offset, limit)
 
-        by_id = {t["id"]: t for t in self.db_manager.get_tracks_by_ids(track_ids)}
-        tracks = [
-            self._create_track_browse_item(by_id[tid])
-            for tid in track_ids
-            if tid in by_id
-        ]
+        # The database preserves ranking and skips tracks removed meanwhile.
+        rows = await asyncio.to_thread(self.db_manager.get_tracks_by_ids, track_ids)
+        tracks = [self._create_track_browse_item(row) for row in rows]
         if not tracks:
             return EmptyList(offset, limit)
 
@@ -622,11 +626,8 @@ class LocalFilesInputModule(InputModule):
     ) -> BrowseItemList:
         """Search the local database for *type* matching *query*.
 
-        The query path is synchronous sqlite — a full-table ``LIKE`` scan with
-        a per-row ``fold()`` callback — so it runs in a thread executor instead
-        of on the event loop. Otherwise it blocks the loop and the other
-        sources' external (Qobuz/Jamendo) requests can't fire until the local
-        scan finishes (the assembler fans all sources out concurrently).
+        Keep the synchronous SQLite scan off the event loop so other
+        sources can answer while it runs.
         """
         handler = self._SEARCH_HANDLERS.get(type)
         if handler is None:

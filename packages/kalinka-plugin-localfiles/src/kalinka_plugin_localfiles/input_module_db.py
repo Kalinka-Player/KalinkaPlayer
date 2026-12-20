@@ -48,9 +48,10 @@ def fold_for_match(value: Optional[str]) -> str:
         (``гребенщиков``) never matches a capitalised name (``Гребенщиков``).
       * punctuation→space — ``Jean Michel Jarre`` matches ``Jean-Michel Jarre``.
     """
-    folded = fold_diacritics(value or "").casefold()
-    folded = _NON_WORD_RE.sub(" ", folded)
-    return re.sub(r"\s+", " ", folded).strip()
+    plain = value or ""
+    if not plain.isascii():
+        plain = fold_diacritics(plain)
+    return " ".join(_NON_WORD_RE.sub(" ", plain.casefold()).split())
 
 
 def _sql_fold(value: Optional[str]) -> str:
@@ -1193,42 +1194,71 @@ class LocalFilesInputModuleDb:
             conn.close()
         return [(row["decade"], row["albums"]) for row in rows]
 
+    @staticmethod
+    def _track_search_where(query: str) -> Tuple[str, List[str]]:
+        """Match each word in any field, including words split across fields.
+
+        Build the matching album and artist sets once per word. Joining their
+        names to every track used to fold the same strings hundreds of times.
+        Test longer words first so a common short word rarely drives the scan.
+        """
+        folded = fold_for_match(query)
+        tokens = sorted(dict.fromkeys(folded.split()), key=len, reverse=True)
+        if not tokens:
+            return "1=1", []
+
+        def field(name: str) -> str:
+            # In UTF-8 a byte per character means ASCII. SQLite LIKE already
+            # ignores ASCII case, and a word cannot span punctuation. Keep
+            # fold() for the "_" wildcard, which can span folded whitespace.
+            if "_" in folded:
+                return f"fold({name})"
+            return (
+                f"(CASE WHEN length({name}) = length(CAST({name} AS BLOB))"
+                f" THEN {name} ELSE fold({name}) END)"
+            )
+
+        term = f"""(
+            {field("t.title")} LIKE ?
+            OR t.album_id IN (SELECT a.id FROM albums a WHERE {field(ALBUM_TITLE)} LIKE ?)
+            OR t.artist_id IN (SELECT id FROM artists WHERE {field("name")} LIKE ?)
+        )"""
+        return " AND ".join([term] * len(tokens)), [
+            f"%{token}%" for token in tokens for _ in range(3)
+        ]
+
     def search_tracks(
         self, query: str, offset: int = 0, limit: int = 50
     ) -> Tuple[List[Dict], int]:
-        """Search tracks by query (every token must match title/album/artist)"""
-        where, params = self._token_where(query, KINDS["track"].text_fields)
+        """Count and page the matching keys before loading any track cards."""
+        where, params = self._track_search_where(query)
         conn = self._get_connection()
         try:
-            cursor = conn.cursor()
-
-            # Get total count
-            cursor.execute(
+            # Share one scan between the count and the page. The left join
+            # preserves the total even when the offset is past the last hit.
+            rows = conn.execute(
                 f"""
-                SELECT COUNT(*) as count FROM tracks t
-                JOIN albums a ON t.album_id = a.id
-                JOIN artists ar ON t.artist_id = ar.id
-                WHERE {where}
-            """,
-                params,
-            )
-            total = cursor.fetchone()["count"]
-
-            # Get results
-            cursor.execute(
-                f"""
-                SELECT {TRACK_COLUMNS}
-                FROM tracks t
-                JOIN albums a ON t.album_id = a.id
-                JOIN artists ar ON t.artist_id = ar.id
-                WHERE {where}
+                WITH hits AS MATERIALIZED (
+                    SELECT t.rowid AS rid, t.title, t.id
+                    FROM {KINDS["track"].source}
+                    WHERE {where}
+                ), page AS (
+                    SELECT rid FROM hits ORDER BY title, id LIMIT ? OFFSET ?
+                )
+                SELECT totals.hit_count, {TRACK_COLUMNS}
+                FROM (SELECT COUNT(*) AS hit_count FROM hits) totals
+                LEFT JOIN page ON true
+                LEFT JOIN tracks t ON t.rowid = page.rid
+                LEFT JOIN albums a ON a.id = t.album_id
+                LEFT JOIN artists ar ON ar.id = t.artist_id
                 ORDER BY t.title, t.id
-                LIMIT ? OFFSET ?
-            """,
+                """,
                 (*params, limit, offset),
-            )
-
-            return [dict(row) for row in cursor.fetchall()], total
+            ).fetchall()
+            tracks = [dict(row) for row in rows if row["id"] is not None]
+            for track in tracks:
+                del track["hit_count"]
+            return tracks, rows[0]["hit_count"]
         finally:
             conn.close()
 
