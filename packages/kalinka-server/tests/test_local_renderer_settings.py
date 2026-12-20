@@ -8,6 +8,7 @@ import os
 
 import pytest
 
+from kalinka_server import local_renderer_settings
 from kalinka_server.local_renderer_settings import (
     NEVER_RESTORED,
     LocalRendererSettings,
@@ -23,22 +24,49 @@ NEW = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 DEFAULTS = {
     "output.device": "default",
     "output.dsd_mode": "auto",
+    "output.direct_mode": "false",
+    "output.format_change_delay_ms": "0",
+    "output.reopen_on_format_change": "false",
     "output.volume_mode": "auto",
     "output.session_start_volume_ceiling_percent": "30",
     "dsp.enabled": "false",
 }
+CARD_SETTINGS = {
+    "output.dsd_mode": "native",
+    "output.direct_mode": "true",
+    "output.format_change_delay_ms": "220",
+    "output.reopen_on_format_change": "true",
+}
 TUNED = {
     "output.device": "hw:CARD=DAC,DEV=0",
-    "output.dsd_mode": "native",
+    **CARD_SETTINGS,
     "output.volume_mode": "fixed",
     "output.session_start_volume_ceiling_percent": "90",
     "dsp.enabled": "true",
 }
-RESTORED = {
-    "output.device": "hw:CARD=DAC,DEV=0",
-    "output.dsd_mode": "native",
-    "dsp.enabled": "true",
-}
+DEVICE = {"output.device": TUNED["output.device"]}
+PORTABLE = {"dsp.enabled": "true"}
+RESTORED = {**DEVICE, **CARD_SETTINGS, **PORTABLE}
+
+
+@pytest.fixture(autouse=True)
+def sound_card(tmp_path, monkeypatch):
+    """A local USB card. ALSA can reuse both its index and its short id."""
+    root = tmp_path / "asound"
+    root.mkdir()
+    monkeypatch.setattr(local_renderer_settings, "_ASOUND", root)
+
+    def attach(index=1, name="Studio DAC", usb_id="1234:abcd"):
+        (root / "cards").write_text(
+            f" {index} [DAC            ]: USB-Audio - {name}\n"
+            f"                      {name} at usb-machine-{index}, high speed\n"
+        )
+        card = root / f"card{index}"
+        card.mkdir(exist_ok=True)
+        (card / "usbid").write_text(f"{usb_id}\n")
+
+    attach()
+    return attach
 
 
 def _field(path, value, default, **extra) -> dict:
@@ -145,6 +173,13 @@ async def _settle():
     await asyncio.wait_for(asyncio.gather(*pending), timeout=5)
 
 
+async def _back_up(registry, page, settings, values=None):
+    session = _connect(registry, page, OLD, values or TUNED)
+    settings.ready(OLD)
+    await _settle()
+    registry.disconnect(OLD, session, clean=True)
+
+
 def test_only_settings_someone_changed_and_could_set_again_are_copied():
     snapshot = {
         "sections": [
@@ -197,7 +232,13 @@ async def test_the_local_renderers_settings_are_copied_when_it_is_ready(
     settings.ready(OLD)
     await _settle()
 
-    assert prefs.local_renderer == RendererSettingsCopy(OLD, tuple(RESTORED.items()))
+    assert prefs.local_renderer.renderer_id == OLD
+    assert prefs.local_renderer.settings == tuple(RESTORED.items())
+    assert prefs.local_renderer.card_model
+    stored = str(prefs.to_dict())
+    assert "Studio DAC" not in stored
+    assert "usb-machine" not in stored
+    assert "1234:abcd" not in stored
     assert page.writes == []
 
 
@@ -234,7 +275,7 @@ async def test_an_offline_renderer_is_not_asked(registry, prefs, page, settings)
 
 
 async def test_a_replacement_gets_the_copy_and_takes_over_the_selection(
-    registry, prefs, page, settings
+    registry, prefs, page, settings, sound_card
 ):
     _connect(registry, page, OLD, TUNED)
     settings.ready(OLD)
@@ -242,15 +283,72 @@ async def test_a_replacement_gets_the_copy_and_takes_over_the_selection(
     registry.select(OLD)
     registry.disconnect(OLD, registry.get(OLD).session, clean=True)
 
+    sound_card(index=3)
     _connect(registry, page, NEW)
     settings.ready(NEW)
     await _settle()
 
-    assert page.writes == [(NEW, RESTORED)]
+    assert page.writes == [(NEW, DEVICE), (NEW, CARD_SETTINGS | PORTABLE)]
     assert page.values[NEW]["output.volume_mode"] == "auto"
-    assert prefs.local_renderer == RendererSettingsCopy(NEW, tuple(RESTORED.items()))
+    assert prefs.local_renderer.renderer_id == NEW
+    assert prefs.local_renderer.settings == tuple(RESTORED.items())
     assert registry.selected_id == NEW
     assert registry.get(OLD) is None
+
+
+@pytest.mark.parametrize("mode", ["native", "dop", "pcm", "disabled"])
+async def test_a_different_model_can_reuse_the_same_card_id(
+    registry, prefs, page, settings, sound_card, mode
+):
+    await _back_up(registry, page, settings, TUNED | {"output.dsd_mode": mode})
+    sound_card(name="Other DAC")
+    _connect(registry, page, NEW)
+    settings.ready(NEW)
+    await _settle()
+
+    expected = DEVICE | PORTABLE
+    if mode in ("pcm", "disabled"):
+        expected["output.dsd_mode"] = mode
+    assert page.values[NEW] == DEFAULTS | expected
+    assert dict(prefs.local_renderer.settings) == expected
+
+
+@pytest.mark.parametrize("device", ["default", "hw:1,0", "hw:CARD=1,DEV=0", "pipewire"])
+async def test_an_output_without_a_stable_card_cannot_carry_card_settings(
+    registry, page, settings, device
+):
+    await _back_up(registry, page, settings, TUNED | {"output.device": device})
+    _connect(registry, page, NEW)
+    settings.ready(NEW)
+    await _settle()
+
+    assert page.values[NEW] == DEFAULTS | PORTABLE | {"output.device": device}
+
+
+@pytest.mark.parametrize("missing", ["cards", "card1/usbid"])
+async def test_an_accepted_device_with_missing_card_information(
+    registry, page, settings, missing
+):
+    await _back_up(registry, page, settings)
+    (local_renderer_settings._ASOUND / missing).unlink()
+    _connect(registry, page, NEW)
+    settings.ready(NEW)
+    await _settle()
+
+    assert page.values[NEW] == DEFAULTS | DEVICE | PORTABLE
+
+
+async def test_a_pi_sound_card_needs_no_usb_id(registry, page, settings):
+    (local_renderer_settings._ASOUND / "cards").write_text(
+        " 2 [DACPro         ]: RPi-simple - RPi DAC Pro\n"
+    )
+    values = TUNED | {"output.device": "hw:CARD=DACPro,DEV=0", "output.dsd_mode": "dop"}
+    await _back_up(registry, page, settings, values)
+    _connect(registry, page, NEW)
+    settings.ready(NEW)
+    await _settle()
+
+    assert page.values[NEW] == DEFAULTS | {k: values[k] for k in RESTORED}
 
 
 async def test_a_selection_of_another_renderer_stays(registry, prefs, page, settings):
@@ -262,11 +360,11 @@ async def test_a_selection_of_another_renderer_stays(registry, prefs, page, sett
     settings.ready(NEW)
     await _settle()
 
-    assert page.writes == [(NEW, RESTORED)]
+    assert page.writes == [(NEW, DEVICE | PORTABLE)]
     assert registry.selected_id == "living-room"
 
 
-async def test_volume_control_in_an_older_copy_is_not_restored(
+async def test_an_older_copy_restores_neither_volume_control_nor_card_overrides(
     registry, prefs, page, settings
 ):
     prefs.set_local_renderer(RendererSettingsCopy(OLD, tuple(TUNED.items())))
@@ -274,7 +372,7 @@ async def test_volume_control_in_an_older_copy_is_not_restored(
     settings.ready(NEW)
     await _settle()
 
-    assert page.writes == [(NEW, RESTORED)]
+    assert page.writes == [(NEW, DEVICE | PORTABLE)]
 
 
 async def test_the_renderer_the_copy_came_from_keeps_what_it_has(
@@ -324,14 +422,14 @@ async def test_a_failed_restore_is_tried_again_next_time(
 
     settings.ready(NEW)
     await _settle()
-    assert RESTORED.items() <= page.values[NEW].items()
+    assert (DEVICE | PORTABLE).items() <= page.values[NEW].items()
     assert prefs.local_renderer.renderer_id == NEW
 
 
 async def test_a_setting_the_replacement_refuses_is_reported_and_dropped(
     registry, prefs, page, settings, caplog
 ):
-    prefs.set_local_renderer(RendererSettingsCopy(OLD, tuple(RESTORED.items())))
+    await _back_up(registry, page, settings)
     _connect(registry, page, NEW)
     page.refuse.add("output.device")
 
@@ -340,10 +438,53 @@ async def test_a_setting_the_replacement_refuses_is_reported_and_dropped(
         await _settle()
 
     assert "kept output.device: not one of the offered options" in caplog.text
-    assert dict(prefs.local_renderer.settings) == {
-        "output.dsd_mode": "native",
-        "dsp.enabled": "true",
-    }
+    assert page.writes == [(NEW, DEVICE), (NEW, PORTABLE)]
+    assert dict(prefs.local_renderer.settings) == PORTABLE
+
+
+async def test_the_renderer_must_confirm_the_exact_output(
+    registry, prefs, page, settings
+):
+    await _back_up(registry, page, settings)
+    _connect(registry, page, NEW)
+
+    async def normalise(renderer_id, changes):
+        result = await page.write(renderer_id, changes)
+        for outcome in result["outcomes"]:
+            if outcome["path"] == "output.device":
+                outcome["value"] = page.values[renderer_id]["output.device"] = "default"
+        return result
+
+    replacement = LocalRendererSettings(registry, prefs, page.read, normalise)
+    replacement.ready(NEW)
+    await _settle()
+
+    assert page.writes == [(NEW, DEVICE), (NEW, PORTABLE)]
+    assert page.values[NEW] == DEFAULTS | PORTABLE
+
+
+async def test_reconnect_during_selection_requires_a_fresh_match(
+    registry, prefs, page, settings
+):
+    await _back_up(registry, page, settings)
+    saved = prefs.local_renderer
+    session = _connect(registry, page, NEW)
+
+    async def reconnect(renderer_id, changes):
+        result = await page.write(renderer_id, changes)
+        registry.disconnect(renderer_id, session, clean=True)
+        _connect(registry, page, renderer_id)
+        return result
+
+    replacement = LocalRendererSettings(registry, prefs, page.read, reconnect)
+    replacement.ready(NEW)
+    await _settle()
+    assert page.writes == [(NEW, DEVICE)]
+    assert prefs.local_renderer == saved
+
+    settings.ready(NEW)
+    await _settle()
+    assert page.values[NEW] == DEFAULTS | RESTORED
 
 
 async def test_a_change_refreshes_the_copy_without_restoring_it(
@@ -435,8 +576,9 @@ async def _eventually(predicate) -> None:
     raise AssertionError("timed out")
 
 
+@pytest.mark.parametrize("same_card", [True, False])
 async def test_a_full_backup_brings_the_settings_to_a_reflashed_box(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, sound_card, same_card
 ):
     from kalinka_server import server
     from kalinka_server.backup.archive import Reader
@@ -476,6 +618,8 @@ async def test_a_full_backup_brings_the_settings_to_a_reflashed_box(
     with new_box.exclusive():
         new_box.restore(Reader(io.BytesIO(archive.getvalue()), key))
 
+    if not same_card:
+        sound_card(usb_id="5678:abcd")
     app = await boot(new_box)
     new = FakeRenderer(app.state.renderer_configs, NEW, DEFAULTS)
     async with running(app):
@@ -483,6 +627,9 @@ async def test_a_full_backup_brings_the_settings_to_a_reflashed_box(
         app.state.local_renderer.ready(NEW)
         await _eventually(lambda: app.state.renderer_registry.selected_id == NEW)
 
-    assert new.updates == [RESTORED]
+    assert new.updates == [
+        DEVICE,
+        (CARD_SETTINGS | PORTABLE) if same_card else PORTABLE,
+    ]
     assert new.values["output.volume_mode"] == "auto"
     assert new.values["output.session_start_volume_ceiling_percent"] == "30"
