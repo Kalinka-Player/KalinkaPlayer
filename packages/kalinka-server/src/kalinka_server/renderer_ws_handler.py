@@ -10,7 +10,7 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from fastapi import WebSocket, WebSocketDisconnect
 from google.protobuf.message import DecodeError
@@ -231,7 +231,10 @@ async def handle_renderer_connection(
     sessions: SessionPool,
     configs: RendererConfigService,
     upgrades: RendererUpgradeService,
+    on_ready: Optional[Callable[[str], None]] = None,
 ):
+    """``on_ready`` is told the id of a compatible renderer once it has been
+    welcomed: before that, the renderer drops settings requests unanswered."""
     await websocket.accept()
     session = RendererSession(websocket)
     inbox: asyncio.Queue[pb.Envelope] = asyncio.Queue(maxsize=INBOX_SIZE)
@@ -346,6 +349,8 @@ async def handle_renderer_connection(
                     reported_owner_server_id=hello.session_owner_server_id,
                     ws_session=session,
                 )
+                if on_ready is not None:
+                    on_ready(hello.renderer_id)
             elif payload == "session_open_result":
                 result = env.session_open_result
                 sessions.handle_open_result(

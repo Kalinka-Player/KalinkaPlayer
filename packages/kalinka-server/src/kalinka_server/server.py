@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager, nullcontext, suppress
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 from fastapi import (
     Body,
@@ -137,6 +137,7 @@ from .renderer_core_settings import (
     CoreRendererSettings,
 )
 from .replaygain import ReplayGainController
+from .local_renderer_settings import LocalRendererSettings
 from .renderer_prefs import RendererPreferences
 from .renderer_registry import RendererRegistry, RendererUnavailable
 from .renderer_sessions import (
@@ -269,6 +270,9 @@ async def lifespan(app: FastAPI):
         demo_renderer = getattr(app.state, "demo_renderer", None)
         if demo_renderer is not None:
             await demo_renderer.shutdown()
+        local_renderer = getattr(app.state, "local_renderer", None)
+        if local_renderer is not None:
+            await local_renderer.shutdown()
         renderer_registry = getattr(app.state, "renderer_registry", None)
         if renderer_registry is not None:
             await renderer_registry.shutdown()
@@ -1665,6 +1669,7 @@ async def create_app(
             renderer_sessions,
             renderer_configs,
             renderer_upgrades,
+            on_ready=local_renderer.ready,
         )
 
     def _volume_control_modules() -> List[str]:
@@ -1785,7 +1790,10 @@ async def create_app(
         What the Core keeps about the renderer — which device module its output
         is wired into — is answered alongside, so one page shows both.
         """
-        snapshot = await _renderer_config_call(renderer_configs.get(renderer_id))
+        return await _renderer_config_call(_renderer_settings(renderer_id))
+
+    async def _renderer_settings(renderer_id: str) -> dict:
+        snapshot = await renderer_configs.get(renderer_id)
         await asyncio.to_thread(profiles.offer, snapshot)
         return core_renderer_settings.merge_into(snapshot, renderer_id)
 
@@ -1795,11 +1803,13 @@ async def create_app(
         if renderer_registry.get(renderer_id) is None:
             raise HTTPException(404, "Unknown renderer")
         try:
-            return await _renderer_config_call(
+            result = await _renderer_config_call(
                 profiles.edit(renderer_id, payload, renderer_configs)
             )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        local_renderer.changed(renderer_id)
+        return result
 
     @app.put("/renderer/{renderer_id}/config")
     async def renderer_config_put(renderer_id: str, payload: Dict[str, Any]):
@@ -1818,6 +1828,15 @@ async def create_app(
             raise HTTPException(status_code=400, detail="No changes given")
         if renderer_registry.get(renderer_id) is None:
             raise HTTPException(status_code=404, detail="Unknown renderer")
+        result = await _renderer_config_call(
+            _apply_renderer_settings(renderer_id, changes)
+        )
+        local_renderer.changed(renderer_id)
+        return result
+
+    async def _apply_renderer_settings(
+        renderer_id: str, changes: Mapping[str, Any]
+    ) -> dict:
         ours, theirs = core_renderer_settings.split(changes)
         if theirs:
             volume_change = (
@@ -1830,27 +1849,31 @@ async def create_app(
                 else nullcontext()
             )
             async with volume_change:
-                result = await _renderer_config_call(
-                    renderer_configs.update(renderer_id, theirs)
-                )
+                result = await renderer_configs.update(renderer_id, theirs)
         else:
             result = {
                 "config_version": "",
                 "effect": "instant",
                 "outcomes": [],
             }
-        outcomes = await _renderer_config_call(
-            core_renderer_settings.apply(renderer_id, ours)
-        )
+        outcomes = await core_renderer_settings.apply(renderer_id, ours)
         result["outcomes"] = outcomes + result["outcomes"]
         await app.state.replaygain.refresh()
         return result
+
+    local_renderer = LocalRendererSettings(
+        renderer_registry,
+        renderer_prefs,
+        _renderer_settings,
+        _apply_renderer_settings,
+    )
+    app.state.local_renderer = local_renderer
 
     async def stop_renderer(renderer_id: str) -> None:
         session = renderer_sessions.get(renderer_id)
         if session is not None:
             with suppress(SessionNotActive):
-                await _renderer_config_call(session.stop())
+                await session.stop()
 
     async def _renderer_config_call(awaitable):
         try:
