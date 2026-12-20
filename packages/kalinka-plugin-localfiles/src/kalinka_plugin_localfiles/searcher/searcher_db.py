@@ -218,11 +218,16 @@ class AsyncSearcherDb(LibraryDb):
         async with self._open() as conn:
             if self._vec_available:
                 await self._load_vec(conn)
+                # A single queue seed can use sqlite-vec's point lookup.
+                if len(wanted) == 1:
+                    predicate, value = "= ?", wanted[0]
+                else:
+                    predicate, value = "IN (SELECT value FROM json_each(?))", json.dumps(wanted)
                 cursor = await conn.execute(
                     f"SELECT v.{where.vec_key}, v.embedding FROM {where.vec_table} v"
                     f" JOIN {where.table} t ON t.id = v.{where.vec_key}"
-                    f" WHERE v.{where.vec_key} IN (SELECT value FROM json_each(?))",
-                    (json.dumps(wanted),),
+                    f" WHERE v.{where.vec_key} {predicate}",
+                    (value,),
                 )
                 found.update(await cursor.fetchall())
             missing = [i for i in wanted if i not in found]
