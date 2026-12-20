@@ -26,6 +26,12 @@ const (
 	safetyLifetime = 24 * time.Hour
 )
 
+// Exit statuses of the archive worker that call for their own answer.
+const (
+	workerDamagedData    = 3
+	workerCustomLocation = 4
+)
+
 type preview struct {
 	Mode     string    `json:"mode"`
 	Expanded int64     `json:"expanded"`
@@ -209,6 +215,15 @@ func runBackupWorker(action string, input io.Reader, output io.Writer) error {
 	return cmd.Run()
 }
 
+// workerExit is the worker's exit status, or -1 when it did not run to an exit.
+func workerExit(err error) int {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode()
+	}
+	return -1
+}
+
 func (b *Backups) verify(key []byte, f *os.File) (preview, error) {
 	var data bytes.Buffer
 	var p preview
@@ -309,12 +324,13 @@ func (b *Backups) snapshot(key []byte, mode string, needed int64) (bool, string)
 	}
 	writer := &backupWriter{out: f, remaining: budget}
 	if err = b.worker(createAction(mode), bytes.NewReader(key), writer); err != nil {
-		if writer.full {
+		switch {
+		case writer.full:
 			return false, "backup_storage"
-		}
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 3 {
+		case workerExit(err) == workerDamagedData:
 			return false, ""
+		case workerExit(err) == workerCustomLocation:
+			return false, "backup_custom_location"
 		}
 		return false, "backup_failed"
 	}

@@ -34,6 +34,10 @@ class DamagedData(BackupError):
     """A current data file is corrupt. Recovery needs explicit consent without undo."""
 
 
+class CustomLocation(BackupError):
+    """My Library keeps its database or artwork where Full recovery cannot follow."""
+
+
 def _regular(path: Path) -> bool:
     try:
         info = path.lstat()
@@ -194,7 +198,7 @@ class Installation:
         """Snapshot only the selected data. Never export either encryption key."""
         _regular(self.config)
         values, _ = unseal(self.config, read_settings(self.config))
-        _check_settings(values, mode)
+        self._check_settings(values, mode)
         sources = {_CONFIG: io.BytesIO(json.dumps(values, allow_nan=False).encode())}
         with ExitStack() as stack:
             if mode == "full":
@@ -271,10 +275,26 @@ class Installation:
             values = json.loads(config)
         except (ValueError, RecursionError):
             raise BackupError("Invalid backup settings.") from None
-        _check_settings(values, reader.manifest.mode)
+        self._check_settings(values, reader.manifest.mode)
         encrypted = encode_settings(self.config, values, create=True)
         with _new_file(self.config.parent / _STAGE / _CONFIG) as out:
             out.write(encrypted)
+
+    def _check_settings(self, values: dict, mode: str) -> None:
+        if not isinstance(values, dict) or ENVELOPE in values:
+            raise BackupError("Invalid backup settings.")
+        if mode == "settings":
+            return
+        artwork = values.get("input_modules.localfiles.artwork_path")
+        if mode == "full" and not _at_default(artwork, self.cache / "artwork"):
+            raise CustomLocation(
+                "A custom artwork directory needs a separate migration."
+            )
+        database = values.get("input_modules.localfiles.db_path")
+        if not _at_default(database, self._path("localfiles.db")):
+            raise CustomLocation(
+                "A custom Local Files database needs a separate migration."
+            )
 
     def _sync(self) -> None:
         for directory in self._directories:
@@ -359,24 +379,10 @@ class Installation:
                 stage.rmdir()
 
 
-def _check_settings(values: dict, mode: str) -> None:
-    if not isinstance(values, dict) or ENVELOPE in values:
-        raise BackupError("Invalid backup settings.")
-    if mode == "settings":
-        return
-    if (
-        mode == "full"
-        and values.get(
-            "input_modules.localfiles.artwork_path", "/var/cache/kalinka/artwork"
-        )
-        != "/var/cache/kalinka/artwork"
-    ):
-        raise BackupError("A custom artwork directory needs a separate migration.")
-    if (
-        values.get("input_modules.localfiles.db_path", "/var/lib/kalinka/localfiles.db")
-        != "/var/lib/kalinka/localfiles.db"
-    ):
-        raise BackupError("A custom Local Files database needs a separate migration.")
+def _at_default(value: object, default: Path) -> bool:
+    return value is None or (
+        isinstance(value, str) and os.path.normpath(value) == os.path.normpath(default)
+    )
 
 
 @contextmanager

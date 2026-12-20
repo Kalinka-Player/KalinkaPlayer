@@ -307,6 +307,30 @@ func TestBackupRequiresNewConfirmationForUnreadableData(t *testing.T) {
 	}
 }
 
+func TestBackupNamesCustomLibraryLocation(t *testing.T) {
+	h, b, sd := backupBox(t)
+	worker := b.worker
+	b.worker = func(action string, in io.Reader, out io.Writer) error {
+		if action == "create" {
+			return exec.Command("sh", "-c", "exit 4").Run()
+		}
+		return worker(action, in, out)
+	}
+	token := backupToken(t, backupPost(h, "create", "", ""))
+	if w := serve(h, "GET", "/v1/backup/download?token="+token, ""); w.Code != 204 {
+		t.Fatal(w.Code, w.Body)
+	}
+	w := serve(h, "GET", "/v1/backup/progress?token="+token, "")
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "backup_custom_location") || !slices.Equal(sd.calls, []string{"stop", "restart"}) {
+		t.Fatal(w.Body, sd.calls)
+	}
+	token = backupToken(t, backupPost(h, "verify", "encrypted", ""))
+	w = backupPost(h, "restore", "", token)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "backup_custom_location") || slices.Contains(sd.calls, "restore") {
+		t.Fatal(w.Body, sd.calls)
+	}
+}
+
 func TestBackupChecksSizeAndIdentity(t *testing.T) {
 	h, b, sd := backupBox(t)
 	if _, err := b.key(true); err != nil {

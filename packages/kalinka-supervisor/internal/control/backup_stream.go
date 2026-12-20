@@ -171,7 +171,11 @@ func (b *Backups) stream(w http.ResponseWriter, r *http.Request, j *backupJob) s
 		input := io.MultiReader(bytes.NewReader(key), io.TeeReader(reader, out))
 		err = b.worker("verify", input, io.Discard)
 		reader.Close()
-		if createErr := <-finished; err != nil || createErr != nil || r.Context().Err() != nil || out.remaining == maxBackup {
+		createErr := <-finished
+		if workerExit(createErr) == workerCustomLocation {
+			return "backup_custom_location"
+		}
+		if err != nil || createErr != nil || r.Context().Err() != nil || out.remaining == maxBackup {
 			return "backup_failed"
 		}
 		return ""

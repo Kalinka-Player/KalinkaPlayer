@@ -419,6 +419,8 @@ Only after a separate warning and confirmation can the dashboard retry
 with the same token and `X-Kalinka-Without-Copy: yes`. This cannot bypass
 space checks, database locks or a failed archive verification.
 
+A full backup or a full pre-restore snapshot needs My Library's database and artwork cache at their default paths. When either path is customised, the worker exits with status 4 and Supervisor answers `409 backup_custom_location`, reported through `progress` for a download. Settings-only backups are unaffected.
+
 ## The sound card
 
 A Raspberry Pi plays through a DAC HAT once its firmware loads the HAT's

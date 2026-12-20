@@ -57,6 +57,7 @@ var outcomes = map[string]struct {
 	"backup_storage":         {507, "Check available space and write access on the streamer."},
 	"backup_no_copy":         {409, "Kalinka cannot read some current data to make a safety copy. Restoring will replace that data and you won't be able to undo it. Cancel to keep the current files."},
 	"backup_failed":          {500, "Could not save a complete backup. Check disk space, saved settings and the local library."},
+	"backup_custom_location": {409, "Full recovery can't include My Library when its Database path or Artwork cache path is set to a custom location. Settings only backups still work."},
 	"backup_expired":         {409, "This request expired or was already used. Please try again."},
 	"backup_upload":          {400, "The upload was interrupted. Check disk space and try again."},
 	"restore_failed":         {500, "Could not restore this backup. Check free space and use a compatible Kalinka version."},
