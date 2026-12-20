@@ -7,6 +7,7 @@ to rank search results, plus the sqlite-vec availability check.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from dataclasses import dataclass
@@ -208,33 +209,31 @@ class AsyncSearcherDb(LibraryDb):
         """Each id's vector from the KNN index search ranks with, else from the
         row's mirror column: a library can hold either without the other. An
         index row whose track or album is gone is not one."""
-        found: dict[str, bytes] = {}
+        if not ids:
+            return {}
+        # sqlite-vec scans the index for each IN query. A single JSON
+        # parameter avoids repeating that scan for every 500 matches.
         wanted = list(dict.fromkeys(ids))
-        try:
-            async with self._open() as conn:
-                if self._vec_available:
-                    await self._load_vec(conn)
-                    indexed = await self._select_in(conn, where.vec_table, where.vec_key, "embedding", wanted)
-                    present = await self._select_in(conn, where.table, "id", "id", list(indexed))
-                    found.update({i: v for i, v in indexed.items() if i in present})
-                missing = [i for i in wanted if i not in found]
-                found.update(await self._select_in(conn, where.table, "id", where.column, missing))
-        except Exception as e:
-            logger.warning("Fetching %s vectors failed: %s", where.table, e)
+        found: dict[str, bytes] = {}
+        async with self._open() as conn:
+            if self._vec_available:
+                await self._load_vec(conn)
+                cursor = await conn.execute(
+                    f"SELECT v.{where.vec_key}, v.embedding FROM {where.vec_table} v"
+                    f" JOIN {where.table} t ON t.id = v.{where.vec_key}"
+                    f" WHERE v.{where.vec_key} IN (SELECT value FROM json_each(?))",
+                    (json.dumps(wanted),),
+                )
+                found.update(await cursor.fetchall())
+            missing = [i for i in wanted if i not in found]
+            if missing:
+                cursor = await conn.execute(
+                    f"SELECT id, {where.column} FROM {where.table}"
+                    f" WHERE id IN (SELECT value FROM json_each(?)) AND {where.column} IS NOT NULL",
+                    (json.dumps(missing),),
+                )
+                found.update(await cursor.fetchall())
         return found
-
-    @staticmethod
-    async def _select_in(conn, table: str, key: str, column: str, ids: list[str]) -> dict[str, bytes]:
-        rows: dict[str, bytes] = {}
-        for start in range(0, len(ids), _BATCH):
-            chunk = ids[start : start + _BATCH]
-            cursor = await conn.execute(
-                f"SELECT {key}, {column} FROM {table}"
-                f" WHERE {key} IN ({','.join('?' * len(chunk))}) AND {column} IS NOT NULL",
-                chunk,
-            )
-            rows.update({row[0]: row[1] for row in await cursor.fetchall()})
-        return rows
 
     async def recent_plays(self, limit: int) -> list[tuple[str, bool, bool]]:
         """The latest plays, newest first, as (track_id, completed, skipped)."""

@@ -15,6 +15,7 @@ from kalinka_plugin_sdk.datamodel import EntityId, EntityType
 from kalinka_plugin_sdk.inputmodule import ContinuationRequest
 
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
+from kalinka_plugin_localfiles.db_connection import LibraryConnection
 from kalinka_plugin_localfiles.db_schema import init_db
 from kalinka_plugin_localfiles.embedder.embedder_db import AsyncEmbedderDb
 from kalinka_plugin_localfiles.embedding_utils import encode_embedding, normalise
@@ -227,6 +228,25 @@ async def _indexed_worker(config):
     worker = _worker(config)
     await worker.db._check_vec_available()
     return worker
+
+
+@pytest.mark.asyncio
+async def test_a_large_selection_reads_the_vector_index_once(config, monkeypatch):
+    worker = await _indexed_worker(config)
+    execute = LibraryConnection.execute
+    reads = []
+
+    def record(conn, sql, *args):
+        if "vec_tracks_clap" in sql:
+            reads.append(sql)
+        return execute(conn, sql, *args)
+
+    monkeypatch.setattr(LibraryConnection, "execute", record)
+    # A decade can include thousands of tracks that have yet to be embedded.
+    ids = ["al-70s-0", *(f"pending-{i}" for i in range(2000)), "al-70s-1"]
+    vectors = await worker.db.get_track_vectors(ids)
+    assert set(vectors) == {"al-70s-0", "al-70s-1"}
+    assert len(reads) == 1
 
 
 @pytest.mark.asyncio

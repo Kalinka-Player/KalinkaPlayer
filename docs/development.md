@@ -97,11 +97,11 @@ Every one of those suites loads `tests/support/network_guard.py` through its own
 To check search deadlines on a Raspberry Pi, run this from the repository root in the development environment. Use a temporary directory with enough space for the synthetic library.
 
 ```bash
-KALINKA_SYSTEM_TEST_LARGE_TRACKS=210000 python -m pytest -q \
+KALINKA_SYSTEM_TEST_LARGE_TRACKS=47000 python -m pytest -q -s \
   packages/kalinka-plugin-localfiles/tests/test_large_library_search.py
 ```
 
-The test submits a typed query and a Home suggestion. For each one it requests name matches and Smart Search results concurrently through the HTTP routes. It uses a fixed query vector and the real SQLite indexes, so it runs offline without downloading models. The ordinary test suite uses 10,000 tracks.
+The test prints response times for a typed query, a decade search and a Home suggestion. It requests name matches and Smart Search results concurrently through the HTTP routes. It uses the real SQLite indexes and a fixed query vector so it can run offline. The timings exclude text encoding and network latency. The ordinary test suite uses 10,000 tracks.
 
 ```bash
 make e2e-test

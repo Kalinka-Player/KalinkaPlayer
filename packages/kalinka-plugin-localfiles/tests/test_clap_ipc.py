@@ -289,13 +289,12 @@ class TestSearchWorkerKnnLegAvailability:
         assert result == []
 
     @pytest.mark.asyncio
-    async def test_knn_leg_returns_empty_without_vec(self):
-        req_q = multiprocessing.Queue()
-        resp_q = multiprocessing.Queue()
-        worker = _make_worker(req_q, resp_q)
-        worker.db._vec_available = False
-        result = await worker._knn_leg("test query", 50)
-        assert result == []
+    async def test_knn_leg_needs_the_audio_index_for_an_encoded_query(self):
+        worker = _make_worker()
+        worker.db.knn_search_audio.side_effect = RuntimeError("index unavailable")
+        with pytest.raises(RuntimeError, match="index unavailable"):
+            await worker._knn_leg("test query", 50, bytes(512))
+        worker.db.knn_search_audio.assert_awaited_once_with(bytes(512), 50, required=True)
 
 
 class TestAiSearchIsOneSwitch:
