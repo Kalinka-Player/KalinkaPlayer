@@ -18,7 +18,7 @@ from collections import defaultdict
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from ..clustering.signals import ART_DIFF_MIN_HAMMING, ART_SAME_MAX_HAMMING
-from ..utils.name_utils import album_folder_for_path
+from ..utils.name_utils import album_folder_for_path, disc_folder_number
 
 FOLDER_ART, EMBEDDED_ART, NO_ART = "folder_art", "embedded_art", "none"
 
@@ -197,8 +197,19 @@ def album_folders(
         dir_albums[directory].add(album_id)
         album_dirs[album_id].add((folder, directory))
 
+    # Only a set that clustering actually joined may use the common
+    # parent's cover ahead of the individual discs' artwork.
+    for directory, albums in dir_albums.items():
+        if disc_folder_number(directory):
+            folder_albums[os.path.dirname(directory)].update(albums)
+
     result: Dict[str, AlbumFolders] = {}
     for album_id, pairs in album_dirs.items():
+        if len(pairs) > 1 and all(disc_folder_number(d) for _, d in pairs):
+            parents = {os.path.dirname(d) for _, d in pairs}
+            if len(parents) == 1:
+                parent = parents.pop()
+                pairs = {(parent, d) for _, d in pairs}
         folders = sorted(
             {
                 folder

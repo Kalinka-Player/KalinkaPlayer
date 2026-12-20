@@ -212,6 +212,17 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
         """Update track information"""
         await self._update("tracks", track_id, data)
 
+    async def fill_missing_discs(self, discs: List[Tuple[int, str]]) -> None:
+        """Keep tagged or enriched positions when filling in a multi-disc release."""
+        if not discs:
+            return
+        async with self._open() as conn:
+            await conn.executemany(
+                "UPDATE tracks SET disc_number = ? WHERE id = ? AND disc_number IS NULL",
+                discs,
+            )
+            await conn.commit()
+
     async def reassign_album(self, track_id: str, album_id: str) -> None:
         """The single owner of tracks.album_id writes — clustering / reconciler
         only. Album membership must flow through here, never through an
@@ -441,7 +452,7 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
             conn.row_factory = aiosqlite.Row
             cur = await conn.execute(
                 """
-                SELECT t.*, ar.name AS artist_name,
+                SELECT t.*, ar.name AS artist_name, e.mb_release_id,
                        e.raw_tags, e.stream_info, e.art_phash,
                        e.cue_sheet, e.cue_tracks, e.import_batch, e.path_parse
                 FROM tracks t

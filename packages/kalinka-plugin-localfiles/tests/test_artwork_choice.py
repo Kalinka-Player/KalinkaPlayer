@@ -48,6 +48,23 @@ def test_a_folder_shared_by_two_albums_is_neither_ones():
     assert owned["c"].discs == ["/m/Album/CD1", "/m/Album/CD2"]
 
 
+def test_named_discs_share_parent_artwork_only_after_grouping():
+    first, second = "/m/Box/Disc 1 Studio", "/m/Box/Disc 2 Live"
+    separate = album_folders([("a", first + "/1.flac"), ("b", second + "/1.flac")], ["/m"])
+    assert separate["a"].roots == [first]
+    assert separate["b"].roots == [second]
+
+    grouped = album_folders([("a", first + "/1.flac"), ("a", second + "/1.flac")], ["/m"])
+    assert grouped["a"].roots == ["/m/Box", first, second]
+
+    mixed = album_folders(
+        [("a", first + "/1.flac"), ("a", second + "/1.flac"),
+         ("b", "/m/Box/Disc 3 Another album/1.flac")],
+        ["/m"],
+    )
+    assert mixed["a"].roots == [first, second]
+
+
 def test_a_track_variant_needs_an_album_cover_to_differ_from():
     assert track_variants([_member(1, A), _member(2, B)], None, "embedded_art") == []
 

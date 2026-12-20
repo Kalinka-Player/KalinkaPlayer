@@ -16,6 +16,7 @@ from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_schema import init_db
 from kalinka_plugin_localfiles.indexer.indexer import FileIndexer
 from kalinka_plugin_localfiles.indexer.indexer_db import AsyncIndexerDb
+from kalinka_plugin_localfiles.input_module_db import LocalFilesInputModuleDb
 
 
 @pytest_asyncio.fixture
@@ -161,3 +162,121 @@ async def test_recluster_of_an_unchanged_library_writes_nothing(indexer, write_l
 
     assert again["reassigned"] == 0
     assert await _scalar(config, generations) == before
+
+
+@pytest.mark.asyncio
+async def test_descriptive_disc_folders_reunite_on_rescan(indexer):
+    """An older scan made one album per disc, even with identical release tags."""
+    fi, music, config = indexer
+    artist = music / "The Band"
+    release = artist / "Record (30th Anniversary Edition)"
+    folders = (
+        "Disc 1 Record (Remastered 2018)",
+        "Disc 2 Club Remixes (Remastered 2021)",
+        "Disc 3 Other Remixes (Remastered 2021)",
+        "Disc 4 B-Sides And Demos (Remastered 2021)",
+    )
+    ids = []
+    for disc, folder in enumerate(folders, 1):
+        for track in (2, 1):
+            path = release / folder / f"{track:02d}.flac"
+            _flac(path, title=f"D{disc}T{track}", album=release.name,
+                  artist=artist.name, albumartist=artist.name,
+                  tracknumber=str(track), date="2021",
+                  **({"discnumber": str(disc)} if disc % 2 else {}))
+            ids.append((await fi.process_file(str(path)))["tracks"])
+
+    old = set((await _albums_of(config, ids)).values())
+    assert len(old) == 4
+    db = LocalFilesInputModuleDb(config)
+    for old_id in old:
+        assert db.add_favorite("album", old_id, 123)
+    # Independent copies can have the very same tags.
+    other = artist / "Record (Deluxe Version)" / "01.flac"
+    _flac(other, title="Another release", album=release.name, artist=artist.name,
+          albumartist=artist.name, tracknumber="1", date="2021")
+    other_id = (await fi.process_file(str(other)))["tracks"]
+
+    await fi.run_scan()
+    albums = await _albums_of(config, ids)
+    assert len(set(albums.values())) == 1
+    album_id = albums[ids[0]]
+    assert album_id in old
+    assert (await _albums_of(config, [other_id]))[other_id] != album_id
+    for retired in old - {album_id}:
+        assert await _scalar(config, "SELECT current_id FROM entity_id_alias WHERE old_id=?",
+                             (retired,)) == album_id
+        assert not await _scalar(config, "SELECT COUNT(*) FROM albums WHERE id=?", (retired,))
+
+    assert db.favorite_ids()["album"] == [album_id]
+    tracks, total = db.get_album_tracks(album_id)
+    assert total == 8
+    assert [t["title"] for t in tracks] == [
+        f"D{disc}T{track}" for disc in range(1, 5) for track in (1, 2)
+    ]
+    # An individual file can be re-read after the original IDs have retired.
+    await fi.process_file(str(release / folders[1] / "01.flac"), force=True)
+    await fi.run_scan()
+    assert await _albums_of(config, ids) == albums
+    assert db.favorite_ids()["album"] == [album_id]
+    assert (await fi.recluster())["reassigned"] == 0
+
+
+@pytest.mark.asyncio
+async def test_bare_and_named_discs_join_on_first_scan(indexer, write_locked):
+    fi, music, config = indexer
+    for i, folder in enumerate(("CD1", "disk-02 - Live", "Disc 3_Bonus"), 1):
+        _flac(music / "Release" / folder / "01.flac", title=f"Song {i}",
+              album=f"Release (Disc {i})", artist="Group", tracknumber="1",
+              date="2000")
+
+    await fi.run_scan()
+    assert await _scalar(config, "SELECT COUNT(DISTINCT album_id) FROM tracks") == 1
+    title = await _scalar(config, "SELECT title FROM albums WHERE id != 'unknown_album'")
+    assert title == "Release"
+    assert await _scalar(config, "SELECT COUNT(*) FROM tracks WHERE disc_number IS NULL") == 0
+    folder = await _scalar(config, "SELECT primary_folder FROM album_cluster WHERE kind='multi_disc'")
+    assert folder == str(music / "Release")
+    with write_locked(config.db_path):
+        assert (await fi.recluster())["reassigned"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_volume_keeps_its_title_when_a_second_disc_arrives(indexer):
+    fi, music, config = indexer
+    release = music / "Collection Vol. 2"
+    for disc in ("Disc 1 Studio", "Disc 2 Live"):
+        path = release / disc / "1.flac"
+        _flac(path, title="Song", album=release.name, artist="Group", tracknumber="1")
+        await fi.process_file(str(path))
+        await fi.recluster()
+        assert await _scalar(config, "SELECT COUNT(DISTINCT album_id) FROM tracks") == 1
+        title = await _scalar(config, "SELECT title FROM albums WHERE id != 'unknown_album'")
+        assert title == release.name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("folder,other_tags", [
+    ("Disc 2 Live", {"album": "Another Record"}),
+    ("Disc 2 Remixes", {"album": "Record (Remastered)"}),
+    ("Disc 2 Extras", {"albumartist": "Other Band"}),
+    ("Disc 2 Extras", {"artist": "Other Band", "albumartist": ""}),
+    ("Disc 2 Extras", {"musicbrainz_albumid": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}),
+    ("Disc 2 Extras", {"discnumber": "1"}),
+    ("Disc 1 Copy", {}),
+    ("Disc 2nd Edition", {}),
+    ("CD 2021 - Reissue", {}),
+    ("Disc 2 Extras", {"album": ""}),
+])
+async def test_a_disc_label_alone_cannot_merge_releases(indexer, folder, other_tags):
+    fi, music, config = indexer
+    tags = dict(album="Record", artist="Band", albumartist="Band", tracknumber="1",
+                title="Song", date="2000",
+                musicbrainz_albumid="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+    _flac(music / "Box" / "Disc 1 Studio" / "01.flac", **tags)
+    _flac(music / "Box" / folder / "01.flac", **{**tags, **other_tags})
+    await fi.run_scan()
+    assert await _scalar(config, "SELECT COUNT(DISTINCT album_id) FROM tracks") == 2
+    if "discnumber" in other_tags:
+        sql = "SELECT disc_number FROM tracks WHERE file_path LIKE '%Extras/%'"
+        assert await _scalar(config, sql) == 1

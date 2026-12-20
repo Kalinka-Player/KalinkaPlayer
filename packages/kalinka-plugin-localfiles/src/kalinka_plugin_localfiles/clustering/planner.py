@@ -17,6 +17,7 @@ from typing import Dict, List, Optional, Tuple
 from ..resolution.resolver import FOLDER_NAME, TAG_CONSENSUS
 from ..utils.name_utils import (
     clean_display_name,
+    disc_folder_number,
     normalize_for_id,
     repair_tag_text,
 )
@@ -129,6 +130,15 @@ def build_features(track: Dict, evidence: Optional[Dict]) -> TrackFeatures:
     )
 
 
+@dataclass(frozen=True)
+class DiscSet:
+    """Shared evidence for numbered subdirectories, before display title cleanup."""
+
+    parent: str
+    album_key: str
+    release_id: Optional[str]
+
+
 @dataclass
 class ClusterPlan:
     track_ids: List[str]
@@ -146,6 +156,29 @@ class ClusterPlan:
     # travels with the title because it comes from the same reading of the
     # same folder name ("1979 - The Wall").
     year: Optional[int] = None
+    disc_set: Optional[DiscSet] = None
+
+
+def _disc_set(tracks: List[Dict], group: List[TrackFeatures]) -> Optional[DiscSet]:
+    """A directory label alone cannot distinguish a box set from separate albums."""
+    album = group[0].album_key
+    if not album or not group[0].disc_number:
+        return None
+    if len({f.albumartist_key for f in group if f.albumartist_key}) > 1:
+        return None
+    releases = {t["mb_release_id"] for t in tracks if t.get("mb_release_id")}
+    if len(releases) > 1:
+        return None
+    parents = set()
+    for track, feature in zip(tracks, group):
+        directory = os.path.dirname(track.get("file_path") or "")
+        number = disc_folder_number(directory)
+        if not number or number != feature.disc_number or feature.album_key != album:
+            return None
+        parents.add(os.path.dirname(directory))
+    if len(parents) != 1:
+        return None
+    return DiscSet(parents.pop(), album, next(iter(releases), None))
 
 
 @dataclass
@@ -379,7 +412,8 @@ def plan_folder(
 
         clusters.append(
             ClusterPlan(ids, kind, title, anchor, dict(result.basis),
-                        folder, discs, aa_key, title_source, path_album_year)
+                        folder, discs, aa_key, title_source, path_album_year,
+                        disc_set=_disc_set(member_tracks, group))
         )
 
     return FolderPlan(folder=folder, clusters=clusters, split=result.split)

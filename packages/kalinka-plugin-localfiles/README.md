@@ -72,6 +72,13 @@ example by a download or sync job). With the daily rescan off, unreported
 changes wait for a manual rescan or restart.
 Shares mounted as local filesystem paths still use local filesystem watching.
 
+With **Folder-first album grouping** enabled, a release can span numbered folders
+such as `CD1`, `Disc 2 Remixes` and `Disc 3 - Live` under one album folder.
+For descriptive names, the scanner checks the album and artist tags, release
+IDs when present, and disc numbers before joining the discs. A folder number
+fills a missing disc number so the tracks play in order. A regular rescan
+regroups existing albums and keeps favourites. No library rebuild is needed.
+
 An album's cover comes from its own folder when an image there is named `cover`, `folder`, `front` or `album` (JPEG, PNG, GIF or WebP, in any case), preferred in that order. It may sit beside the audio, in an artwork folder under it, or in a disc folder. Otherwise the cover is the embedded front cover most of the album's tracks carry, ties going to the earliest track. Failing that it is the most common embedded picture with no type, then a sleeve scan chosen by how it looks.
 
 A folder only counts when the album is the only one with tracks in it. Several albums sharing a directory, loose tracks beside an album, or a library root give their images to none of them. Local art replaces covers found online or generated, which only fill albums with none of their own.
