@@ -197,27 +197,24 @@ def album_folders(
         dir_albums[directory].add(album_id)
         album_dirs[album_id].add((folder, directory))
 
-    # Only a set that clustering actually joined may use the common
-    # parent's cover ahead of the individual discs' artwork.
+    in_disc_folders: Dict[str, Set[str]] = defaultdict(set)
     for directory, albums in dir_albums.items():
         if disc_folder_number(directory):
-            folder_albums[os.path.dirname(directory)].update(albums)
+            in_disc_folders[os.path.dirname(directory)].update(albums)
 
     result: Dict[str, AlbumFolders] = {}
     for album_id, pairs in album_dirs.items():
+        own = {folder for folder, _ in pairs if folder_albums[folder] == {album_id}}
         if len(pairs) > 1 and all(disc_folder_number(d) for _, d in pairs):
             parents = {os.path.dirname(d) for _, d in pairs}
-            if len(parents) == 1:
-                parent = parents.pop()
+            # A set joined from named discs has tracks in no folder of its
+            # own, so it takes their parent unless another album is under it.
+            if len(parents) == 1 and parents != {folder for folder, _ in pairs}:
+                (parent,) = parents
                 pairs = {(parent, d) for _, d in pairs}
-        folders = sorted(
-            {
-                folder
-                for folder, _ in pairs
-                if folder_albums[folder] == {album_id} and folder not in roots
-            },
-            key=natural_key,
-        )
+                under = folder_albums[parent] | in_disc_folders[parent]
+                own = {parent} if under == {album_id} else set()
+        folders = sorted(own - roots, key=natural_key)
         discs = sorted(
             {
                 directory

@@ -1,5 +1,7 @@
 """The album cover decision, from what the index knows about its tracks."""
 
+import pytest
+
 from kalinka_plugin_localfiles.indexer.artwork_choice import (
     Member,
     album_folders,
@@ -63,6 +65,19 @@ def test_named_discs_share_parent_artwork_only_after_grouping():
         ["/m"],
     )
     assert mixed["a"].roots == [first, second]
+
+
+@pytest.mark.parametrize("own", [
+    ["/m/Album/1.flac"],
+    ["/m/Album/CD1/1.flac", "/m/Album/CD2/1.flac"],
+])
+def test_another_albums_named_disc_leaves_an_album_its_folder(own):
+    owned = album_folders(
+        [("a", path) for path in own] + [("b", "/m/Album/Disc 3 Bonus/1.flac")],
+        ["/m"],
+    )
+    assert owned["a"].folders == ["/m/Album"]
+    assert owned["b"].roots == ["/m/Album/Disc 3 Bonus"]
 
 
 def test_a_track_variant_needs_an_album_cover_to_differ_from():
