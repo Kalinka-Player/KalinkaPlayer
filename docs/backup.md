@@ -41,7 +41,9 @@ Supervisor shows an estimate before compression and warns when artwork alone tak
 
 The renderer on the new streamer gets its audio output settings back when it first connects after a full restore. These include the output device if available, buffering, room correction, ReplayGain and its name, which shows after the next restart. Renderers on other devices keep their own settings. Restoring on a streamer that was not reinstalled leaves its renderer's settings as they are.
 
-**Connect the original DAC before restoring.** Kalinka restores Native DSD, DoP, Direct output and the pause and reopen settings for format changes only when the renderer selects the saved output and the sound card model matches. With a different or disconnected card, the system default output, or an older backup without model information, the renderer keeps its own values for those settings. Check them under **Renderer settings** after restoring.
+**Connect the original DAC before restoring.** Kalinka checks the sound card model before selecting the saved hardware output. If the card is different, disconnected or identified only by a number, or the backup predates this check, the current output stays selected.
+
+Kalinka restores Native DSD, DoP, Direct output and the pause and reopen settings for format changes only after confirming the matching card is selected. If you use the system default output, Kalinka cannot tell which card it will use. Check these options under **Renderer settings** after restoring.
 
 Choose volume control and the session start volume ceiling again for the amplifier or speakers now connected. Kalinka never restores these two settings.
 

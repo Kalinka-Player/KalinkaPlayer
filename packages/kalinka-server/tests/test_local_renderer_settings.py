@@ -302,31 +302,57 @@ async def test_a_different_model_can_reuse_the_same_card_id(
 ):
     await _back_up(registry, page, settings, TUNED | {"output.dsd_mode": mode})
     sound_card(name="Other DAC")
+    current = DEFAULTS | {"output.device": "hw:CARD=Headphones,DEV=0"}
+    _connect(registry, page, NEW, current)
+    settings.ready(NEW)
+    await _settle()
+
+    expected = dict(PORTABLE)
+    if mode in ("pcm", "disabled"):
+        expected["output.dsd_mode"] = mode
+    assert page.writes == [(NEW, expected)]
+    assert page.values[NEW] == current | expected
+    assert (
+        dict(prefs.local_renderer.settings)["output.device"] == current["output.device"]
+    )
+
+
+async def test_a_reused_card_id_does_not_redirect_even_a_plain_output_selection(
+    registry, page, settings, sound_card
+):
+    await _back_up(registry, page, settings, DEFAULTS | DEVICE | PORTABLE)
+    sound_card(usb_id="5678:abcd")
     _connect(registry, page, NEW)
     settings.ready(NEW)
     await _settle()
 
-    expected = DEVICE | PORTABLE
-    if mode in ("pcm", "disabled"):
-        expected["output.dsd_mode"] = mode
-    assert page.values[NEW] == DEFAULTS | expected
-    assert dict(prefs.local_renderer.settings) == expected
+    assert page.writes == [(NEW, PORTABLE)]
 
 
-@pytest.mark.parametrize("device", ["default", "hw:1,0", "hw:CARD=1,DEV=0", "pipewire"])
+@pytest.mark.parametrize(
+    ("device", "expected"),
+    [
+        ("default", "default"),
+        ("hw:1,0", "default"),
+        ("hw:CARD=1,DEV=0", "default"),
+        ('plughw:CARD="1",DEV=0', "default"),
+        ('hw:DEV=0,CARD="1"', "default"),
+        ("pipewire", "pipewire"),
+    ],
+)
 async def test_an_output_without_a_stable_card_cannot_carry_card_settings(
-    registry, page, settings, device
+    registry, page, settings, device, expected
 ):
     await _back_up(registry, page, settings, TUNED | {"output.device": device})
     _connect(registry, page, NEW)
     settings.ready(NEW)
     await _settle()
 
-    assert page.values[NEW] == DEFAULTS | PORTABLE | {"output.device": device}
+    assert page.values[NEW] == DEFAULTS | PORTABLE | {"output.device": expected}
 
 
 @pytest.mark.parametrize("missing", ["cards", "card1/usbid"])
-async def test_an_accepted_device_with_missing_card_information(
+async def test_an_output_with_missing_card_information_is_not_selected(
     registry, page, settings, missing
 ):
     await _back_up(registry, page, settings)
@@ -335,14 +361,18 @@ async def test_an_accepted_device_with_missing_card_information(
     settings.ready(NEW)
     await _settle()
 
-    assert page.values[NEW] == DEFAULTS | DEVICE | PORTABLE
+    assert page.writes == [(NEW, PORTABLE)]
+    assert page.values[NEW] == DEFAULTS | PORTABLE
 
 
-async def test_a_pi_sound_card_needs_no_usb_id(registry, page, settings):
+@pytest.mark.parametrize(
+    "device", ["hw:CARD=DACPro,DEV=0", 'hw:DEV=0,CARD="DACPro"', "plughw:DACPro,0"]
+)
+async def test_a_pi_sound_card_needs_no_usb_id(registry, page, settings, device):
     (local_renderer_settings._ASOUND / "cards").write_text(
         " 2 [DACPro         ]: RPi-simple - RPi DAC Pro\n"
     )
-    values = TUNED | {"output.device": "hw:CARD=DACPro,DEV=0", "output.dsd_mode": "dop"}
+    values = TUNED | {"output.device": device, "output.dsd_mode": "dop"}
     await _back_up(registry, page, settings, values)
     _connect(registry, page, NEW)
     settings.ready(NEW)
@@ -360,7 +390,7 @@ async def test_a_selection_of_another_renderer_stays(registry, prefs, page, sett
     settings.ready(NEW)
     await _settle()
 
-    assert page.writes == [(NEW, DEVICE | PORTABLE)]
+    assert page.writes == [(NEW, PORTABLE)]
     assert registry.selected_id == "living-room"
 
 
@@ -372,7 +402,7 @@ async def test_an_older_copy_restores_neither_volume_control_nor_card_overrides(
     settings.ready(NEW)
     await _settle()
 
-    assert page.writes == [(NEW, DEVICE | PORTABLE)]
+    assert page.writes == [(NEW, PORTABLE)]
 
 
 async def test_the_renderer_the_copy_came_from_keeps_what_it_has(
@@ -409,8 +439,8 @@ async def test_a_second_renderer_here_is_not_given_one_still_connected(
 async def test_a_failed_restore_is_tried_again_next_time(
     registry, prefs, page, settings, failure, caplog
 ):
-    copy = RendererSettingsCopy(OLD, tuple(RESTORED.items()))
-    prefs.set_local_renderer(copy)
+    await _back_up(registry, page, settings)
+    copy = prefs.local_renderer
     _connect(registry, page, NEW)
     page.failures.append(failure)
 
@@ -422,7 +452,7 @@ async def test_a_failed_restore_is_tried_again_next_time(
 
     settings.ready(NEW)
     await _settle()
-    assert (DEVICE | PORTABLE).items() <= page.values[NEW].items()
+    assert RESTORED.items() <= page.values[NEW].items()
     assert prefs.local_renderer.renderer_id == NEW
 
 
@@ -442,25 +472,32 @@ async def test_a_setting_the_replacement_refuses_is_reported_and_dropped(
     assert dict(prefs.local_renderer.settings) == PORTABLE
 
 
-async def test_the_renderer_must_confirm_the_exact_output(
-    registry, prefs, page, settings
+@pytest.mark.parametrize("change", ["normalised", "switched", "unplugged"])
+async def test_the_renderer_must_still_have_the_confirmed_output(
+    registry, prefs, page, settings, change
 ):
     await _back_up(registry, page, settings)
     _connect(registry, page, NEW)
 
-    async def normalise(renderer_id, changes):
+    async def select(renderer_id, changes):
         result = await page.write(renderer_id, changes)
-        for outcome in result["outcomes"]:
-            if outcome["path"] == "output.device":
-                outcome["value"] = page.values[renderer_id]["output.device"] = "default"
+        if "output.device" in changes:
+            if change == "unplugged":
+                (local_renderer_settings._ASOUND / "cards").write_text("")
+            else:
+                # Another controller can select a new output after the reply.
+                page.values[renderer_id]["output.device"] = "default"
+                if change == "normalised":
+                    result["outcomes"][0]["value"] = "default"
         return result
 
-    replacement = LocalRendererSettings(registry, prefs, page.read, normalise)
+    replacement = LocalRendererSettings(registry, prefs, page.read, select)
     replacement.ready(NEW)
     await _settle()
 
     assert page.writes == [(NEW, DEVICE), (NEW, PORTABLE)]
-    assert page.values[NEW] == DEFAULTS | PORTABLE
+    expected = DEVICE if change == "unplugged" else {}
+    assert page.values[NEW] == DEFAULTS | PORTABLE | expected
 
 
 async def test_reconnect_during_selection_requires_a_fresh_match(
@@ -627,9 +664,8 @@ async def test_a_full_backup_brings_the_settings_to_a_reflashed_box(
         app.state.local_renderer.ready(NEW)
         await _eventually(lambda: app.state.renderer_registry.selected_id == NEW)
 
-    assert new.updates == [
-        DEVICE,
-        (CARD_SETTINGS | PORTABLE) if same_card else PORTABLE,
-    ]
+    assert new.updates == (
+        [DEVICE, CARD_SETTINGS | PORTABLE] if same_card else [PORTABLE]
+    )
     assert new.values["output.volume_mode"] == "auto"
     assert new.values["output.session_start_volume_ceiling_percent"] == "30"

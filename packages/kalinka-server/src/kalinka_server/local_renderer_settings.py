@@ -43,6 +43,23 @@ WriteSettings = Callable[[str, Mapping[str, str]], Awaitable[dict]]
 _ASOUND = Path("/proc/asound")
 
 
+def _alsa_card(device: str) -> str | None:
+    """Follow soundCardOf in the renderer's OutputDeviceWatch."""
+    plugin, _, arguments = device.partition(":")
+    if not arguments:
+        return None
+    parts = arguments.split(",")
+    for part in parts:
+        if part.startswith("CARD="):
+            return part.removeprefix("CARD=").strip('"') or None
+    if (
+        plugin in {"hw", "plughw", "hdmi", "iec958", "sysdefault", "dmix"}
+        and "=" not in parts[0]
+    ):
+        return parts[0].strip('"') or None
+    return None
+
+
 def _card_model(device: str) -> str | None:
     """Match the local output without opening it or retaining a unit identifier.
 
@@ -51,17 +68,14 @@ def _card_model(device: str) -> str | None:
     Leave out the transient card index and the long name, which often
     includes a bus address.
     """
-    pcm = re.fullmatch(
-        r"(?:hw|plughw|hdmi|default|sysdefault|iec958|dmix):(?:CARD=)?([\w-]+)(?:,.*)?",
-        device,
-    )
-    if not pcm or pcm[1].isdecimal():
+    card_id = _alsa_card(device)
+    if not card_id or card_id.isdecimal():
         return None
     try:
         for line in (_ASOUND / "cards").read_text().splitlines():
             #  1 [AUDIO          ]: USB-Audio - SMSL USB AUDIO
             card = re.fullmatch(r"\s*(\d+)\s+\[([^\]]+)\]:\s*(\S+) - (.+)", line)
-            if not card or card[2].strip() != pcm[1]:
+            if not card or card[2].strip() != card_id:
                 continue
             index, _, driver, name = card.groups()
             usb = ""
@@ -194,18 +208,24 @@ class LocalRendererSettings:
             path for path, value in changes.items() if _needs_same_card(path, value)
         ]
         matched = False
-        if restricted and saved.card_model and "output.device" in changes:
-            # A renderer can reject output.device and still accept every other
-            # field in the same request. Select first and check the actual value.
+        device = changes.get("output.device")
+        if device and _alsa_card(device):
+            # Check before switching. A different DAC can share the saved ALSA
+            # id, and even a reboot can change which card an index refers to.
             session = self._registry.require_session(renderer_id)
-            device = changes.pop("output.device")
-            applied = await self._apply(renderer_id, {"output.device": device})
-            matched = (
-                applied.get("output.device") == device
-                and await asyncio.to_thread(_card_model, device) == saved.card_model
-            )
+            model = saved.card_model
+            current = await asyncio.to_thread(_card_model, device) if model else None
             if self._registry.require_session(renderer_id) is not session:
                 raise RendererUnavailable("Renderer reconnected during restore")
+            if not model or current != model:
+                logger.info(
+                    "Keeping the current output of %s, saved card unverified",
+                    renderer_id,
+                )
+                del changes["output.device"]
+            elif restricted:
+                del changes["output.device"]
+                matched = await self._select_output(renderer_id, device, model)
         if restricted and not matched:
             logger.info(
                 "Cannot confirm the saved sound card for %s, skipping %s",
@@ -218,6 +238,26 @@ class LocalRendererSettings:
             await self._apply(renderer_id, changes)
         if self._registry.selected_id == saved.renderer_id:
             self._registry.select(renderer_id)
+
+    async def _select_output(self, renderer_id: str, device: str, model: str) -> bool:
+        session = self._registry.require_session(renderer_id)
+
+        def check_session() -> None:
+            if self._registry.require_session(renderer_id) is not session:
+                raise RendererUnavailable("Renderer reconnected during restore")
+
+        # A renderer can reject the device and still accept every other field
+        # in one request. Confirm the selection before sending its overrides.
+        applied = await self._apply(renderer_id, {"output.device": device})
+        current = await asyncio.to_thread(_card_model, device)
+        check_session()
+        if applied.get("output.device") != device or current != model:
+            return False
+
+        # Another controller may have switched outputs since the acknowledgement.
+        snapshot = await self._read(renderer_id)
+        check_session()
+        return dict(restorable(snapshot)).get("output.device") == device
 
     async def _apply(self, renderer_id: str, changes: dict[str, str]) -> dict[str, str]:
         result = await self._write(renderer_id, changes)
@@ -237,11 +277,8 @@ class LocalRendererSettings:
     async def _copy(self, renderer_id: str) -> None:
         snapshot = await self._read(renderer_id)
         settings = restorable(snapshot)
-        model = None
-        if any(_needs_same_card(path, value) for path, value in settings):
-            model = await asyncio.to_thread(
-                _card_model, dict(settings).get("output.device", "")
-            )
+        device = dict(settings).get("output.device")
+        model = await asyncio.to_thread(_card_model, device) if device else None
         self._prefs.set_local_renderer(
             RendererSettingsCopy(renderer_id, settings, model)
         )
