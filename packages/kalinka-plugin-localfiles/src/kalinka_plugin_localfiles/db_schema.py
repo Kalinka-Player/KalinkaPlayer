@@ -163,6 +163,7 @@ async def init_db(db_path: str) -> None:
                 duration INTEGER,
                 track_number INTEGER,
                 disc_number INTEGER,
+                folder_disc_number INTEGER,
                 file_path TEXT NOT NULL,
                 format TEXT NOT NULL,
                 file_size BIGINT,
@@ -698,6 +699,10 @@ async def init_db(db_path: str) -> None:
         # ---------------------------------------------------------------
         await cursor.execute("PRAGMA table_info(tracks)")
         track_cols = {row[1] for row in await cursor.fetchall()}
+        # Only a position supplied by a folder may follow a folder rename.
+        # Existing disc numbers remain authoritative.
+        if "folder_disc_number" not in track_cols:
+            await cursor.execute("ALTER TABLE tracks ADD COLUMN folder_disc_number INTEGER")
         for col in ("cue_segment", "cue_signature", "cue_file_id"):
             if col not in track_cols:
                 await cursor.execute(f"ALTER TABLE tracks ADD COLUMN {col} TEXT")

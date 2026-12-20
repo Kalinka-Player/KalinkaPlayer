@@ -1918,6 +1918,7 @@ class FileIndexer:
             "duration": metadata.get("duration", 0),
             "track_number": track_number,
             "disc_number": disc_number,
+            "folder_disc_number": None,
             "file_path": file_path,
             "format": metadata.get("format", "unknown"),
             "file_size": metadata["file_size"],
@@ -2898,19 +2899,20 @@ class FileIndexer:
 
         by_folder: Dict[str, List] = {}
         current_album_of: Dict[str, str] = {}
-        missing_discs: Dict[str, int] = {}
+        folder_discs: Dict[str, Tuple[Optional[int], Optional[int]]] = {}
         for track, ev in rows:
             path = track.get("file_path") or ""
             folder = album_folder_for_path(path)
             if not folder:
                 continue
-            # Existing tracks can predate recognition of their disc folders.
-            # Only persist this hint if the siblings actually form a set.
-            if track.get("disc_number") is None:
+            # A rename can change the number or move the track out of a set.
+            # Only reconsider a missing position or our own earlier guess.
+            current = track.get("disc_number")
+            if current is None or current == track.get("folder_disc_number"):
                 disc = disc_folder_number(os.path.dirname(path))
-                if disc:
+                if disc or current:
                     track["disc_number"] = disc
-                    missing_discs[track["id"]] = disc
+                    folder_discs[track["id"]] = (current, disc)
             by_folder.setdefault(folder, []).append((track, ev))
             current_album_of[track["id"]] = track.get("album_id") or "unknown_album"
 
@@ -2927,15 +2929,20 @@ class FileIndexer:
             )
         clusters = merge_disc_siblings(clusters)
 
-        if missing_discs:
-            fills = [
-                (missing_discs[tid], tid)
+        if folder_discs:
+            confirmed = {
+                tid
                 for cluster in clusters
                 if cluster.kind == "multi_disc" and len(cluster.disc_numbers) > 1
                 for tid in cluster.track_ids
-                if tid in missing_discs
-            ]
-            await self.db_manager.fill_missing_discs(fills)
+            }
+            changes = []
+            for tid, (previous, disc) in folder_discs.items():
+                position = disc if tid in confirmed else None
+                if previous != position:
+                    changes.append((position, tid, previous))
+            if changes:
+                await self.db_manager.update_folder_discs(changes)
 
         ids, aliases = assign_stable_ids(clusters, current_album_of)
 

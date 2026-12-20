@@ -76,8 +76,10 @@ With **Folder-first album grouping** enabled, a release can span numbered folder
 such as `CD1`, `Disc 2 Remixes` and `Disc 3 - Live` under one album folder.
 For descriptive names, the scanner checks the album and artist tags, release
 IDs when present, and disc numbers before joining the discs. A folder number
-fills a missing disc number so the tracks play in order. A regular rescan
-regroups existing albums and keeps favourites. No library rebuild is needed.
+fills a missing disc number so the tracks play in order. If you rename a disc
+folder, a rescan updates inferred numbers and keeps positions supplied by tags.
+A regular rescan regroups existing albums and keeps favourites. No library
+rebuild is needed.
 
 An album's cover comes from its own folder when an image there is named `cover`, `folder`, `front` or `album` (JPEG, PNG, GIF or WebP, in any case), preferred in that order. It may sit beside the audio, in an artwork folder under it, or in a disc folder. Otherwise the cover is the embedded front cover most of the album's tracks carry, ties going to the earliest track. Failing that it is the most common embedded picture with no type, then a sleeve scan chosen by how it looks.
 
@@ -160,11 +162,12 @@ that takes it, or converted to PCM in the renderer. See the
 preserve the source rate. DST-compressed DFF can have its metadata indexed but is not
 playable by the renderer.
 
-The SMB notification integration tests run against an isolated Samba container,
-without downloading recordings or AI models:
+The live SMB tests use an isolated Samba container and generated audio to
+check multi-disc grouping, change notifications and recovery after an outage.
+Run them from the repository root.
 
 ```sh
-KALINKA_SMB_TEST=1 .venv/bin/python -m pytest packages/kalinka-plugin-localfiles/tests/test_smb_notifications_live.py
+KALINKA_SMB_TEST=1 .venv/bin/python -m pytest packages/kalinka-plugin-localfiles/tests/test_smb_*_live.py
 ```
 
 They require rootless Podman and build the existing system-test Samba image

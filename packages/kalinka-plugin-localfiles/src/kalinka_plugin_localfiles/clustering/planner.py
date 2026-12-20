@@ -30,6 +30,7 @@ from .classify import (
     normalize_album_title,
     strip_artist_prefix,
     strip_disc_label,
+    strip_disc_number,
     strip_disc_suffix,
 )
 from .engine import PartitionResult, partition_folder
@@ -136,7 +137,6 @@ class DiscSet:
 
     parent: str
     album_key: str
-    release_id: Optional[str]
 
 
 @dataclass
@@ -157,28 +157,29 @@ class ClusterPlan:
     # same folder name ("1979 - The Wall").
     year: Optional[int] = None
     disc_set: Optional[DiscSet] = None
+    release_ids: frozenset = field(default_factory=frozenset)
 
 
-def _disc_set(tracks: List[Dict], group: List[TrackFeatures]) -> Optional[DiscSet]:
+def _disc_set(group: List[TrackFeatures], display_by_id: Dict) -> Optional[DiscSet]:
     """A directory label alone cannot distinguish a box set from separate albums."""
-    album = group[0].album_key
-    if not album or not group[0].disc_number:
+    if not group[0].disc_number:
         return None
     if len({f.albumartist_key for f in group if f.albumartist_key}) > 1:
         return None
-    releases = {t["mb_release_id"] for t in tracks if t.get("mb_release_id")}
-    if len(releases) > 1:
-        return None
-    parents = set()
-    for track, feature in zip(tracks, group):
+    sets = set()
+    for feature in group:
+        track, album, cue = display_by_id[feature.track_id]
         directory = os.path.dirname(track.get("file_path") or "")
         number = disc_folder_number(directory)
-        if not number or number != feature.disc_number or feature.album_key != album:
+        if not number or number != feature.disc_number:
             return None
-        parents.add(os.path.dirname(directory))
-    if len(parents) != 1:
-        return None
-    return DiscSet(parents.pop(), album, next(iter(releases), None))
+        # The ordinary within-folder key also strips "Vol. 2", which
+        # could conflate separate releases across directories.
+        key = normalize_for_id(strip_disc_number(album or cue or ""))
+        if not key:
+            return None
+        sets.add(DiscSet(os.path.dirname(directory), key))
+    return sets.pop() if len(sets) == 1 else None
 
 
 @dataclass
@@ -413,7 +414,9 @@ def plan_folder(
         clusters.append(
             ClusterPlan(ids, kind, title, anchor, dict(result.basis),
                         folder, discs, aa_key, title_source, path_album_year,
-                        disc_set=_disc_set(member_tracks, group))
+                        disc_set=_disc_set(group, display_by_id),
+                        release_ids=frozenset(t["mb_release_id"] for t in member_tracks
+                                              if t.get("mb_release_id")))
         )
 
     return FolderPlan(folder=folder, clusters=clusters, split=result.split)

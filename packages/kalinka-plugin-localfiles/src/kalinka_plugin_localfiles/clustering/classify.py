@@ -128,10 +128,15 @@ _CUE_DISC_LABEL_RE = re.compile(
 )
 
 
+def strip_disc_number(title: str) -> str:
+    """Remove a disc label, keeping any volume number in the release name."""
+    return _CUE_DISC_LABEL_RE.sub("", title).strip() or title
+
+
 def strip_disc_label(title: str) -> str:
     """A cue-titled disc's title without its disc label, in the wider forms
     cue sheets use as well as :func:`strip_disc_suffix`'s."""
-    return _CUE_DISC_LABEL_RE.sub("", strip_disc_suffix(title)).strip() or title
+    return strip_disc_number(strip_disc_suffix(title))
 
 
 
