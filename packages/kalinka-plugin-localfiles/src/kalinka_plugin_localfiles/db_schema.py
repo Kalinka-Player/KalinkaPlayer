@@ -486,6 +486,19 @@ async def init_db(db_path: str) -> None:
             "CREATE INDEX IF NOT EXISTS idx_tracks_artist_id ON tracks (artist_id)"
         )
 
+        # Substring searches scan names. Keep that scan off the much larger
+        # rows containing artwork paths, tags and audio embeddings.
+        await cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tracks_search "
+            "ON tracks (title, id, album_id, artist_id)"
+        )
+        await cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_albums_search ON albums (title, id, artist_id)"
+        )
+        await cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_artists_search ON artists (name, id)"
+        )
+
         # ---------------------------------------------------------------
         # Views
         # ---------------------------------------------------------------
@@ -728,6 +741,11 @@ async def init_db(db_path: str) -> None:
             if col not in track_cols:
                 await cursor.execute(f"ALTER TABLE tracks ADD COLUMN {col} REAL")
                 logger.info("Added tracks.%s column", col)
+        # Nearest mood scans every analysed track, but needs only these values.
+        await cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tracks_mood "
+            "ON tracks (mood_valence, mood_arousal, id) WHERE mood_valence IS NOT NULL"
+        )
         # Per-field origin/era columns (Phase 2c) — one column, one meaning, so
         # inference can never launder a release fact into a recording fact.
         # recording_year: a track can predate the release it appears on;

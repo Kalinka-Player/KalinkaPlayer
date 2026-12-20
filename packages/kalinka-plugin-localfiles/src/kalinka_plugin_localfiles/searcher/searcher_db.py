@@ -105,12 +105,17 @@ class AsyncSearcherDb(LibraryDb):
             logger.warning("KNN text search failed: %s", e)
             return []
 
-    async def knn_search_audio(self, query_blob: bytes, limit: int = 50) -> list[dict]:
-        """KNN search on vec_tracks_clap (audio embeddings).
+    async def knn_search_audio(
+        self, query_blob: bytes, limit: int = 50, *, required: bool = False
+    ) -> list[dict]:
+        """Nearest audio embeddings, in ascending distance order.
 
-        Returns [{"track_id": str, "distance": float}] sorted by distance (ascending).
+        A recommendation or a search with an exact fallback can do without
+        this index. An ordinary Smart Search needs it to answer at all.
         """
         if not self._vec_available:
+            if required:
+                raise RuntimeError("Audio search index unavailable")
             return []
         try:
             async with self._open() as conn:
@@ -123,6 +128,8 @@ class AsyncSearcherDb(LibraryDb):
                 rows = await cursor.fetchall()
             return [{"track_id": row[0], "distance": row[1]} for row in rows]
         except Exception as e:
+            if required:
+                raise
             logger.warning("KNN audio search failed: %s", e)
             return []
 
@@ -130,7 +137,7 @@ class AsyncSearcherDb(LibraryDb):
         self, valence: float, arousal: float, limit: int = 200
     ) -> list[dict]:
         """Tracks closest to a target (valence, arousal), as
-        [{"track_id", "distance"}] (Euclidean) ascending. Full scan, no index.
+        [{"track_id", "distance"}] (Euclidean) ascending. Scan only the covering mood index.
         """
         try:
             async with self._open() as conn:
@@ -139,7 +146,7 @@ class AsyncSearcherDb(LibraryDb):
                     "(mood_valence - ?) * (mood_valence - ?) + "
                     "(mood_arousal - ?) * (mood_arousal - ?) AS d2 "
                     "FROM tracks WHERE mood_valence IS NOT NULL "
-                    "ORDER BY d2 LIMIT ?",
+                    "ORDER BY d2, rowid LIMIT ?",
                     (valence, valence, arousal, arousal, limit),
                 )
                 rows = await cursor.fetchall()

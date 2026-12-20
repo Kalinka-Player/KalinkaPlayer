@@ -101,6 +101,10 @@ def clap_query(query: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+# Leave room for retrieval and ranking before the input module stops waiting.
+_TEXT_ENCODE_TIMEOUT_S = 6.0
+
+
 class SearchWorker:
     def __init__(
         self,
@@ -114,7 +118,8 @@ class SearchWorker:
         self._recommender = Recommender(db)
         self._embedder = (
             RequestChannel(
-                text_encode_request_queue, text_encode_response_queue, timeout=30.0
+                text_encode_request_queue, text_encode_response_queue,
+                timeout=_TEXT_ENCODE_TIMEOUT_S,
             )
             if text_encode_request_queue is not None
             and text_encode_response_queue is not None
@@ -133,15 +138,12 @@ class SearchWorker:
         """Encode a text query with CLAP via IPC to the embedder process."""
         if self._embedder is None:
             return None
-        try:
-            resp = self._embedder.ask({"query": query})
-        except Exception as e:
-            logger.warning("CLAP text encoding IPC failed: %s", e)
-            return None
+        resp = self._embedder.ask({"query": query})
         if resp is None:
-            logger.warning("CLAP text encoding timed out")
-            return None
-        return resp.get("blob")
+            raise TimeoutError("CLAP text encoding timed out")
+        if resp.get("blob") is None:
+            raise RuntimeError("CLAP text encoder unavailable")
+        return resp["blob"]
 
     # ------------------------------------------------------------------
     # Mood (valence/arousal) query mapping
@@ -366,10 +368,8 @@ class SearchWorker:
             return []
         if within is not None:
             return await self._nearest_within(blob, candidate_limit, within)
-        if not self.db._vec_available:
-            return []
         t0 = time.monotonic()
-        results = await self.db.knn_search_audio(blob, candidate_limit)
+        results = await self.db.knn_search_audio(blob, candidate_limit, required=True)
         logger.info(
             "KNN audio search: %d results in %.3fs", len(results), time.monotonic() - t0
         )
@@ -476,7 +476,7 @@ class SearchWorker:
                 )
             except Exception as e:
                 logger.error("Search handler error: %s", e, exc_info=True)
-                result = {"tracks": [], "albums": []}
+                result = {"error": "timeout" if isinstance(e, TimeoutError) else "unavailable"}
 
             reply(search_response_queue, req, result)
 

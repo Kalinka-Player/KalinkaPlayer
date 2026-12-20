@@ -94,6 +94,15 @@ Runs the SDK, server and plugin test suites, each from its own package directory
 
 Every one of those suites loads `tests/support/network_guard.py` through its own pytest settings, so no unit test leaves the machine: a name lookup, connection or datagram beyond loopback is refused as it would be offline, and the test that made it fails naming each one, as does a test whose MusicBrainz call is left unstubbed. Stub the call instead. A test that has to reach the network on purpose, as the PyPI wheel check does, carries `pytest.mark.network`. A new suite needs the same `-p network_guard` and `pythonpath` settings as the others, a package in its `pyproject.toml`, anything else in a `pytest.ini`: `test_network_guard.py` in the server suite starts every suite `make test` runs and fails for one without them.
 
+To check search deadlines on a Raspberry Pi, run this from the repository root in the development environment. Use a temporary directory with enough space for the synthetic library.
+
+```bash
+KALINKA_SYSTEM_TEST_LARGE_TRACKS=210000 python -m pytest -q \
+  packages/kalinka-plugin-localfiles/tests/test_large_library_search.py
+```
+
+The test submits a typed query and a Home suggestion. For each one it requests name matches and Smart Search results concurrently through the HTTP routes. It uses a fixed query vector and the real SQLite indexes, so it runs offline without downloading models. The ordinary test suite uses 10,000 tracks.
+
 ```bash
 make e2e-test
 ```

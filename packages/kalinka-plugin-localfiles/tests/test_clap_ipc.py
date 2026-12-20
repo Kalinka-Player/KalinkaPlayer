@@ -53,7 +53,7 @@ class TestSearchWorkerEncodeQueryText:
 
         assert result == fake_blob
 
-    def test_returns_none_when_embedder_returns_none(self):
+    def test_failed_encoder_is_unavailable(self):
         req_q = multiprocessing.Queue()
         resp_q = multiprocessing.Queue()
         worker = _make_worker(req_q, resp_q)
@@ -64,23 +64,23 @@ class TestSearchWorkerEncodeQueryText:
         t = threading.Thread(target=fake_embedder)
         t.start()
 
-        result = worker._encode_query_text("some query")
+        with pytest.raises(RuntimeError, match="encoder unavailable"):
+            worker._encode_query_text("some query")
         t.join(timeout=5)
-
-        assert result is None
 
     def test_returns_none_when_no_queues(self):
         worker = _make_worker(None, None)
         result = worker._encode_query_text("some query")
         assert result is None
 
-    def test_returns_none_on_timeout(self):
+    def test_missing_encoder_reply_times_out(self):
         req_q = multiprocessing.Queue()
         resp_q = multiprocessing.Queue()
         worker = _make_worker(req_q, resp_q)
         worker._embedder = RequestChannel(req_q, resp_q, timeout=0.1)
 
-        assert worker._encode_query_text("timeout query") is None
+        with pytest.raises(TimeoutError):
+            worker._encode_query_text("timeout query")
 
 
 async def _ask_handler(handler, request: dict) -> dict:
@@ -185,7 +185,8 @@ class TestAiSearchAfterATimeout:
         )
 
         module._searcher = RequestChannel(req_q, resp_q, timeout=0.2)
-        assert (await module.ai_search("first")).items == []
+        with pytest.raises(TimeoutError):
+            await module.ai_search("first")
         reply(resp_q, req_q.get(timeout=5), {"tracks": ["track_first"]})
 
         def searcher():
@@ -201,7 +202,7 @@ class TestAiSearchAfterATimeout:
         assert [item.name for item in card.sections] == ["Second"]
 
     @pytest.mark.asyncio
-    async def test_a_closed_searcher_channel_is_no_result(self, tmp_path):
+    async def test_a_closed_searcher_channel_fails_the_request(self, tmp_path):
         module = _make_module(
             tmp_path, _TracksDb(), multiprocessing.Queue(), multiprocessing.Queue()
         )
@@ -209,7 +210,23 @@ class TestAiSearchAfterATimeout:
             ask=Mock(side_effect=ValueError("Queue is closed")), timeout=5
         )
 
-        assert (await module.ai_search("piano")).items == []
+        with pytest.raises(ValueError, match="closed"):
+            await module.ai_search("piano")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", [TimeoutError, RuntimeError])
+    async def test_search_worker_failure_survives_ipc(self, tmp_path, failure):
+        worker = _make_worker()
+
+        async def fail(query, limit):
+            raise failure("search failed")
+
+        worker._do_search = fail
+        answer = await _ask_handler(worker._run_search_handler, {"query": "piano"})
+        module = _make_module(tmp_path, _TracksDb(), None, None)
+        module._searcher = Mock(ask=Mock(return_value=answer), timeout=5)
+        with pytest.raises(failure):
+            await module.ai_search("piano")
 
     @pytest.mark.asyncio
     async def test_a_search_cancelled_while_waiting_is_never_sent(self, tmp_path):
@@ -253,11 +270,13 @@ class TestAiSearchAfterATimeout:
         module._searcher = Mock(ask=Mock(side_effect=ask), timeout=0.2)
         searches = [module.ai_search(query) for query in ("first", "second", "third")]
         try:
-            results = await asyncio.wait_for(asyncio.gather(*searches), timeout=5)
+            results = await asyncio.wait_for(
+                asyncio.gather(*searches, return_exceptions=True), timeout=5
+            )
         finally:
             unstuck.set()
 
-        assert [result.items for result in results] == [[], [], []]
+        assert all(isinstance(result, TimeoutError) for result in results)
 
 
 class TestSearchWorkerKnnLegAvailability:
@@ -344,7 +363,7 @@ class TestSearchQueueWiring:
 
 
     def test_no_queues_when_ai_search_disabled(self, tmp_path):
-        """A request nobody reads would block ai_search() for the full 30 s
+        """A request nobody reads would block ai_search() for the full
         IPC timeout, stalling the whole assembled search response."""
         assert _set_up(False, tmp_path)[0] == (None, None)
 

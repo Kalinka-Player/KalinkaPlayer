@@ -16,7 +16,10 @@ import pytest
 
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_schema import init_db
-from kalinka_plugin_localfiles.input_module_db import LocalFilesInputModuleDb
+from kalinka_plugin_localfiles.input_module_db import (
+    LocalFilesInputModuleDb,
+    fold_for_match,
+)
 
 
 def _seed(db_path: str) -> None:
@@ -127,3 +130,48 @@ class TestTokenizedRecall:
     def test_single_token_behaves_as_before(self, db):
         tracks, total = db.search_tracks("oxygene", 0, 50)
         assert total == 1
+
+
+def test_name_search_pages_only_matching_tracks_and_counts_them_all(db):
+    with sqlite3.connect(db.db_path) as conn:
+        conn.executemany(
+            "INSERT INTO tracks (id, title, album_id, artist_id, file_path, format)"
+            " VALUES (?, ?, 'al_synth', 'ar_bg', ?, 'flac')",
+            [
+                (k, title, "/" + k)
+                for k, title in [("z", "A-B"), ("d", "A-B"), ("m", "A-C"), ("f", "A-D")]
+            ],
+        )
+
+    # Match a title, the album and a different performing artist in one query.
+    query = "A greatest ГРЕБЕНЩИКОВ"
+    page, total = db.search_tracks(query, offset=1, limit=2)
+    assert total == 4
+    assert [row["id"] for row in page] == ["z", "m"]
+    assert page == db.get_tracks_by_ids(["z", "m"])
+    assert db.search_tracks(query, offset=4) == ([], 4)
+    assert db.search_tracks(query, limit=0) == ([], 4)
+    assert db.search_tracks("A greatest nonsense") == ([], 0)
+
+
+def test_name_search_folds_a_shared_album_once_not_per_track(db):
+    with sqlite3.connect(db.db_path) as conn:
+        conn.executemany(
+            "INSERT INTO tracks (id, title, album_id, artist_id, file_path, format)"
+            " VALUES (?, 'Intro', 'al_synth', 'ar_starink', ?, 'flac')",
+            [(str(i), f"/intro/{i}") for i in range(500)],
+        )
+    calls = []
+    conn = db._get_connection()
+    conn.create_function(
+        "fold", 1, lambda name: calls.append(name) or fold_for_match(name)
+    )
+    conn.close()
+    assert db.search_tracks("greatest")[1] == 501
+    assert calls.count("Synthesizer Gréatest") == 1
+
+
+def test_wildcard_still_matches_a_run_of_folded_punctuation(db):
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute("UPDATE tracks SET title = 'A -- B'")
+    assert db.search_tracks("a_b")[1] == 1

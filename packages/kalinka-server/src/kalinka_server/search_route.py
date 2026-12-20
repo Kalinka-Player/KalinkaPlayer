@@ -114,7 +114,8 @@ async def _suggestions(
 
 def _unavailable(failure: SourceFailed) -> HTTPException:
     logger.warning("search: source %s unavailable: %r", failure.source, failure.cause)
+    reason = "Search timed out" if isinstance(failure.cause, TimeoutError) else "Source unavailable"
     return HTTPException(
         status_code=503,
-        detail={"source": failure.source, "reason": "Source unavailable"},
+        detail={"source": failure.source, "reason": reason},
     )

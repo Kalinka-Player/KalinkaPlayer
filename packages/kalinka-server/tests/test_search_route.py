@@ -200,3 +200,25 @@ def test_a_hit_carries_the_art_a_browse_would_have_given_it():
 
     assert len(decorated) == 1
     assert body["items"][0]["name"] == "The Beatles (decorated)"
+
+
+@pytest.mark.parametrize("route", ["/search/matches", "/ai_search"])
+def test_timeout_is_distinct_from_unavailable_and_empty(route):
+    class TimedOut(_Module):
+        async def search(self, *args, **kwargs):
+            raise TimeoutError()
+
+        async def ai_search(self, *args, **kwargs):
+            raise TimeoutError()
+
+    params = {"query": "smooth jazz for deep focus", "sources": "localfiles"}
+
+    late = _serving(TimedOut("localfiles")).get(route, params=params)
+    down = _serving(_Module("localfiles", failing=True)).get(route, params=params)
+    assert late.status_code == down.status_code == 503
+    assert late.json()["detail"] == {"source": "localfiles", "reason": "Search timed out"}
+    assert down.json()["detail"]["reason"] == "Source unavailable"
+    params["query"] = "calm jazz"
+    empty = _serving(_Module("localfiles")).get(route, params=params)
+    assert empty.status_code == 200
+    assert empty.json()["items"] == []

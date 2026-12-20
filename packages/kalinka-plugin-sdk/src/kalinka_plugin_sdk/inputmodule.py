@@ -284,10 +284,10 @@ class InputModule(Protocol):
     structurally: methods added in later 3.x releases ship a default body,
     which only a subclass inherits.
 
-    Latency contract: every call into this interface serves a real-time
-    request, and the server enforces a hard per-call timeout (3 seconds;
-    8 for :meth:`get_track_source`) on its side — a call that overruns is
-    cancelled and treated as failed, no matter what the module was doing.
+    The server allows three seconds per call. It allows eight seconds for
+    :meth:`get_track_source` and for My Library's :meth:`search` and
+    :meth:`ai_search`. It cancels any call that overruns its deadline and
+    treats it as failed.
     Implementations must return within that budget: configure backend HTTP
     timeouts to fail fast, don't retry requests that already timed out, and
     never run provisioning or other long work inline in a request path
