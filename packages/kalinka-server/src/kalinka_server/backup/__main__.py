@@ -9,7 +9,7 @@ from kalinka_plugin_sdk import paths
 
 from ..device_secrets import DeviceKeyError
 from .archive import BackupError, Reader
-from .storage import DamagedData, Installation
+from .storage import CustomLocation, DamagedData, Installation
 
 
 def run(
@@ -46,6 +46,9 @@ def run(
                 except (DeviceKeyError, DamagedData):
                     # Supervisor asks before proceeding without a safety copy.
                     return 3
+                except CustomLocation:
+                    # Supervisor names the My Library setting that blocks it.
+                    return 4
             elif action == "restore":
                 box.restore(Reader(source, key))
             else:

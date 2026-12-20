@@ -373,10 +373,35 @@ def test_worker_rejects_corrupt_input_without_leaking_settings(source, monkeypat
         assert source.config.read_bytes() == before
 
 
-def test_custom_library_path_requires_manual_migration(source):
-    save_overrides(str(source.config), {"input_modules.localfiles.db_path": "/custom"})
+@pytest.mark.parametrize(
+    "setting",
+    ["input_modules.localfiles.db_path", "input_modules.localfiles.artwork_path"],
+)
+def test_custom_library_location_requires_manual_migration(source, setting):
+    from kalinka_server.backup.__main__ import run
+
+    save_overrides(str(source.config), {setting: "/custom"})
     with pytest.raises(BackupError, match="custom"):
         create(source)
+    out = io.BytesIO()
+    assert run("create", source, io.BytesIO(KEY), out) == 4
+    assert not out.getvalue()
+    assert run("settings", source, io.BytesIO(KEY), out) == 0
+
+
+def test_default_library_location_spelled_differently_is_not_custom(source):
+    from kalinka_server.backup.__main__ import run
+
+    save_overrides(
+        str(source.config),
+        {
+            "input_modules.localfiles.db_path": f"{source.state}//localfiles.db",
+            "input_modules.localfiles.artwork_path": f"{source.cache}/artwork/",
+        },
+    )
+    out = io.BytesIO()
+    assert run("create", source, io.BytesIO(KEY), out) == 0
+    assert out.getvalue()
 
 
 def test_full_recovery_compression_progress_and_cached_artwork(source, tmp_path):
