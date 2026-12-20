@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from kalinka_plugin_sdk.direct_playback import OutputCapabilities
+from kalinka_plugin_sdk.events import RendererOutputDevice
 
 from .media_formats import PlayableFormats
 
@@ -38,3 +39,6 @@ class RendererCapabilities:
     #: The levels carry the spectrum when the session asks for that too.
     spectrum: bool = False
     formats: PlayableFormats = PlayableFormats()
+    #: The sound card it plays through, and whether it is there; None when its
+    #: output names no card, or from a renderer too old to say.
+    output_device: Optional[RendererOutputDevice] = None

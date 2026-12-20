@@ -34,6 +34,7 @@ from .events import (
     FavoriteChangedEvent,
     PlaybackEventReport,
     RendererDescriptor,
+    RendererOutputDevice,
     ModuleDescriptor,
     ModulesSnapshot,
 )
@@ -220,6 +221,7 @@ __all__ = [
     "FavoriteChangedEvent",
     "PlaybackEventReport",
     "RendererDescriptor",
+    "RendererOutputDevice",
     "ModuleDescriptor",
     "ModulesSnapshot",
     # Storage

@@ -545,6 +545,14 @@ Report, with `Envelope.session_id` set:
   while `output.dsd_mode` is anything but `disabled`; a track can still fail on
   the output it meets.
 - `formats`: every container you decode, by its one name (`audio/flac`, `audio/mp4`, `application/dash+xml`), with the codecs you decode inside one that holds several. A Core passes over a track in a container you do not list, or repackages it into one you do, so list `audio/dsd` only while `dsd` is true. A renderer that lists nothing is sent everything, as one from before the list is, and any renderer is still sent a source whose container the Core cannot name: one declared as a type it does not know, or as none.
+- `output_device`: the sound card the configured output plays through, by the
+  kernel's id (`card_id`, the `CARD=` of the output's name), its `name`, and
+  whether it is `present`. A USB DAC switched off or unplugged leaves the
+  renderer connected with nothing to play through: say so within a few seconds
+  of the card going or coming back, and keep naming a card that has gone.
+  Leave it out for an output that names no card, such as ALSA's `default`. The
+  reference renderer reads `/proc/asound/cards` every two seconds and opens no
+  device to do it.
 - A change between `Hello` and `Welcome` goes out as a `CapabilitiesChanged`
   right after `Welcome`, since nothing may come before it.
 

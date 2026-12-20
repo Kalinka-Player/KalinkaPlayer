@@ -105,6 +105,9 @@ public:
   void
   fillCapabilities(kalinka::renderer::v1::Capabilities &out) const override;
 
+  /// The ALSA PCM `output.device` is set to, whether or not it opens.
+  std::string outputDevice() const;
+
   /**
    * @brief The buffering section, declared apart from the sink it feeds.
    *

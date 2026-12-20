@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 from kalinka_plugin_sdk.direct_playback import OutputCapabilities
+from kalinka_plugin_sdk.events import RendererOutputDevice
 
 from kalinka_server.renderer_capabilities import RendererCapabilities
 from kalinka_server.renderer_prefs import RendererPreferences
@@ -724,5 +725,40 @@ async def test_what_a_renderer_says_it_plays_is_kept_and_observed():
     assert told == [_plays(dsd=True)]
 
 
-def _plays(dsd: bool) -> RendererCapabilities:
-    return RendererCapabilities(output=OutputCapabilities(dsd=dsd))
+def _plays(dsd: bool, card: RendererOutputDevice | None = None) -> RendererCapabilities:
+    return RendererCapabilities(output=OutputCapabilities(dsd=dsd), output_device=card)
+
+
+def _smsl(present: bool) -> RendererOutputDevice:
+    return RendererOutputDevice(card_id="AUDIO", name="SMSL USB AUDIO", present=present)
+
+
+async def test_a_sound_card_going_missing_lists_the_renderer_again():
+    registry = RendererRegistry()
+    link = object()
+    _register(registry, link)
+    registry.update_capabilities("rid-1", link, _plays(dsd=False, card=_smsl(True)))
+    events = _wire(registry)
+
+    registry.update_capabilities("rid-1", link, _plays(dsd=False, card=_smsl(False)))
+
+    assert [e[0] for e in events] == ["renderers"]
+    (row,) = events[0][1]
+    assert row.output_device == _smsl(False)
+    assert registry.list()[0]["output_device"] == {
+        "card_id": "AUDIO",
+        "name": "SMSL USB AUDIO",
+        "present": False,
+    }
+
+
+async def test_a_change_nothing_lists_does_not_list_the_renderer_again():
+    registry = RendererRegistry()
+    link = object()
+    _register(registry, link)
+    registry.update_capabilities("rid-1", link, _plays(dsd=False, card=_smsl(True)))
+    events = _wire(registry)
+
+    registry.update_capabilities("rid-1", link, _plays(dsd=True, card=_smsl(True)))
+
+    assert events == []

@@ -12,6 +12,7 @@ from unittest.mock import create_autospec
 import pytest
 from fastapi import WebSocketDisconnect
 from kalinka_plugin_sdk.direct_playback import OutputCapabilities
+from kalinka_plugin_sdk.events import RendererOutputDevice
 
 from kalinka_server.config_model import KalinkaConfig
 from kalinka_server.media_formats import MediaFormat, PlayableFormats
@@ -330,6 +331,36 @@ async def test_an_incompatible_renderer_is_not_believed_about_what_it_plays():
     hello.hello.capabilities.dsd = True
     _, registry = await _run([hello, _capabilities_changed(True)])
     assert registry.get("old-rid").capabilities is None
+
+
+async def test_the_sound_card_hello_names_is_kept():
+    hello = _hello(PROTOCOL_VERSION, PROTOCOL_VERSION)
+    card = hello.hello.capabilities.output_device
+    card.card_id = "AUDIO"
+    card.name = "SMSL USB AUDIO"
+    card.present = True
+    _, registry = await _run([hello])
+    assert registry.get("old-rid").capabilities.output_device == RendererOutputDevice(
+        card_id="AUDIO", name="SMSL USB AUDIO", present=True
+    )
+
+
+async def test_a_renderer_naming_no_sound_card_has_none():
+    hello = _hello(PROTOCOL_VERSION, PROTOCOL_VERSION)
+    hello.hello.capabilities.dsd = True
+    _, registry = await _run([hello])
+    assert registry.get("old-rid").capabilities.output_device is None
+
+
+async def test_a_sound_card_gone_is_believed():
+    hello = _hello(PROTOCOL_VERSION, PROTOCOL_VERSION)
+    hello.hello.capabilities.output_device.card_id = "AUDIO"
+    hello.hello.capabilities.output_device.present = True
+    gone = pb.Envelope()
+    gone.capabilities_changed.capabilities.output_device.card_id = "AUDIO"
+    _, registry = await _run([hello, gone])
+    card = registry.get("old-rid").descriptor().output_device
+    assert card == RendererOutputDevice(card_id="AUDIO", present=False)
 
 
 async def test_playback_events_reach_the_session_they_name():

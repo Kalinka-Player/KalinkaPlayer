@@ -1,7 +1,7 @@
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .api import BaseEvent, BaseState
 
@@ -38,6 +38,22 @@ class PlayQueueEventType(Enum):
     FavoriteChanged = "favorite_changed"
 
 
+class RendererOutputDevice(BaseModel):
+    """SDK 3.29: the sound card a renderer is set to play through.
+
+    A USB DAC switched off or unplugged leaves its renderer connected with
+    nothing to play through; ``present`` is then false.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    #: The kernel's id for the card, as the renderer's output names it: "AUDIO".
+    card_id: str
+    #: "SMSL USB AUDIO"; empty until the renderer has seen the card.
+    name: str = ""
+    present: bool = True
+
+
 class RendererDescriptor(BaseModel):
     """One playback endpoint as the Core knows it.
 
@@ -63,6 +79,9 @@ class RendererDescriptor(BaseModel):
     platform: Dict[str, str] = Field(default_factory=dict)
     connected_at: float = 0.0
     last_seen: float = 0.0
+    # SDK 3.29. None when the renderer names no card it plays through, or
+    # predates saying so.
+    output_device: Optional[RendererOutputDevice] = None
 
 
 class ModuleDescriptor(BaseModel):

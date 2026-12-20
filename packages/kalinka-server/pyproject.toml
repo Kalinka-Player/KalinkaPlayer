@@ -67,7 +67,7 @@ dependencies = [
     # >=3.25: SignalStep.bit_perfect for the signal path trace.
     # >=3.26: downloads.download_file fetches the text model.
     # >=3.28: TagSummary says a file's sample rate and bit depth.
-    # >=3.29: Track says where its file is.
+    # >=3.29: Track says where its file is; RendererDescriptor.output_device.
     "kalinka-plugin-sdk[media]>=3.29,<4",
 ]
 dynamic = ["version"]

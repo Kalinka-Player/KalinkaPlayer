@@ -37,13 +37,23 @@ template <typename T> struct FreeingAllocator {
   bool operator==(const FreeingAllocator &) const = default;
 };
 
+class FakeCardSource : public CapabilitySource {
+public:
+  bool present = true;
+
+  void fillCapabilities(renderer_pb::Capabilities &out) const override {
+    out.mutable_output_device()->set_card_id("AUDIO");
+    out.mutable_output_device()->set_present(present);
+  }
+};
+
 }  // namespace
 
 class CapabilityServiceTest : public ::testing::Test {
 protected:
   std::shared_ptr<FakeCapabilitySource> source =
       std::make_shared<FakeCapabilitySource>();
-  CapabilityService service{source};
+  CapabilityService service{{source}};
 };
 
 TEST_F(CapabilityServiceTest, TheAnswerIsWhatTheSourceSaysNow) {
@@ -69,7 +79,7 @@ TEST_F(CapabilityServiceTest, EveryListenerIsToldOfAChangeOnce) {
 
 TEST_F(CapabilityServiceTest, TheAnswerAtStartIsNotAChange) {
   source->dsd = true;
-  CapabilityService started{source};
+  CapabilityService started{{source}};
   auto listener = std::make_shared<RecordingListener>();
   started.addListener(listener);
 
@@ -104,4 +114,31 @@ TEST_F(CapabilityServiceTest, AListenerThatIsGoneIsFreedWithoutAChange) {
   service.addListener(std::make_shared<RecordingListener>());
 
   EXPECT_TRUE(freed);
+}
+
+TEST(CapabilityServiceSources, EachSourceStatesItsOwnPart) {
+  auto player = std::make_shared<FakeCapabilitySource>();
+  auto card = std::make_shared<FakeCardSource>();
+  CapabilityService service{{player, card}};
+  player->dsd = true;
+  card->present = false;
+
+  const renderer_pb::Capabilities capabilities = service.current();
+
+  EXPECT_TRUE(capabilities.dsd());
+  EXPECT_EQ(capabilities.output_device().card_id(), "AUDIO");
+  EXPECT_FALSE(capabilities.output_device().present());
+}
+
+TEST(CapabilityServiceSources, AChangeFromAnySourceIsTold) {
+  auto player = std::make_shared<FakeCapabilitySource>();
+  auto card = std::make_shared<FakeCardSource>();
+  CapabilityService service{{player, card}};
+  auto listener = std::make_shared<RecordingListener>();
+  service.addListener(listener);
+
+  card->present = false;
+  service.refresh();
+
+  EXPECT_EQ(listener->told.size(), 1u);
 }

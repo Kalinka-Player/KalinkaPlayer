@@ -2002,6 +2002,10 @@ void NativePlayer::fillSnapshot(renderer_pb::StateSnapshot &out) const {
   }
 }
 
+std::string NativePlayer::outputDevice() const {
+  return settings_.at("output.device");
+}
+
 void NativePlayer::fillCapabilities(renderer_pb::Capabilities &out) const {
   out.set_dsd(settings_.at("output.dsd_mode") != "disabled");
   out.set_live_pcm(1);
