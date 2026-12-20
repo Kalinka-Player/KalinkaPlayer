@@ -46,7 +46,9 @@ _DOTTED_ABBREV_RE = re.compile(r"(?<=\w)\.(?=[^\W\d_]{2})")
 _WHITESPACE_RUN_RE = re.compile(r"\s+")
 _PUNCT_FOR_ID_RE = re.compile(r"[\-_./]")
 _NON_WORD_RE = re.compile(r"[^\w\s]")
-_DISC_SUBDIR_RE = re.compile(r"^(cd|disc|disk)[\s\-_]*\d+$", re.IGNORECASE)
+_DISC_PREFIX = r"(?:cd|disc|disk)[\s\-_]*"
+_DISC_SUBDIR_RE = re.compile(rf"^{_DISC_PREFIX}\d+$", re.IGNORECASE)
+_NUMBERED_DISC_RE = re.compile(rf"^{_DISC_PREFIX}(\d{{1,3}})(?:[\s\-–—_]+.+)?$", re.IGNORECASE)
 
 
 def unescape_web_entities(text: str) -> str:
@@ -163,6 +165,17 @@ def clean_display_name(name: str) -> str:
     cleaned = _LEADING_TRAILING_PUNCT_RE.sub("", cleaned)
     cleaned = _WHITESPACE_RUN_RE.sub(" ", cleaned).strip()
     return cleaned
+
+
+@functools.lru_cache(maxsize=4096)
+def disc_folder_number(directory: str) -> Optional[int]:
+    """Read a disc number from 'CD1' or 'Disc 2 - Remixes'.
+
+    A descriptive directory keeps its own album ID until clustering can
+    compare the release tags of its siblings.
+    """
+    match = _NUMBERED_DISC_RE.fullmatch(os.path.basename(directory))
+    return (int(match[1]) or None) if match else None
 
 
 def album_folder_for_path(file_path: str) -> str:

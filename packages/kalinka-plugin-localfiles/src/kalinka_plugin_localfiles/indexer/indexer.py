@@ -97,6 +97,7 @@ from ..storage import (
 from ..utils.name_utils import (
     album_folder_for_path,
     clean_display_name,
+    disc_folder_number,
     repair_tag_text,
 )
 from .cue import CueSheetRefused, CueSheets
@@ -2897,10 +2898,19 @@ class FileIndexer:
 
         by_folder: Dict[str, List] = {}
         current_album_of: Dict[str, str] = {}
+        missing_discs: Dict[str, int] = {}
         for track, ev in rows:
-            folder = album_folder_for_path(track.get("file_path") or "")
+            path = track.get("file_path") or ""
+            folder = album_folder_for_path(path)
             if not folder:
                 continue
+            # Existing tracks can predate recognition of their disc folders.
+            # Only persist this hint if the siblings actually form a set.
+            if track.get("disc_number") is None:
+                disc = disc_folder_number(os.path.dirname(path))
+                if disc:
+                    track["disc_number"] = disc
+                    missing_discs[track["id"]] = disc
             by_folder.setdefault(folder, []).append((track, ev))
             current_album_of[track["id"]] = track.get("album_id") or "unknown_album"
 
@@ -2916,6 +2926,16 @@ class FileIndexer:
                 ).clusters
             )
         clusters = merge_disc_siblings(clusters)
+
+        if missing_discs:
+            fills = [
+                (missing_discs[tid], tid)
+                for cluster in clusters
+                if cluster.kind == "multi_disc" and len(cluster.disc_numbers) > 1
+                for tid in cluster.track_ids
+                if tid in missing_discs
+            ]
+            await self.db_manager.fill_missing_discs(fills)
 
         ids, aliases = assign_stable_ids(clusters, current_album_of)
 
