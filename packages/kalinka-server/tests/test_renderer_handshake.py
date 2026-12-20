@@ -88,13 +88,13 @@ def _volume_report() -> pb.Envelope:
 
 
 async def _run(
-    incoming: list[pb.Envelope], pool=None, **connection
+    incoming: list[pb.Envelope], pool=None, on_ready=None, websocket=None, **connection
 ) -> tuple[FakeWebSocket, RendererRegistry]:
     registry = RendererRegistry(offline_timeout_s=30.0)
     if pool is None:
         pool = SessionPool(registry, "test-server-id")
     registry.set_on_removed(pool.handle_renderer_removed)
-    websocket = FakeWebSocket(incoming, **connection)
+    websocket = websocket or FakeWebSocket(incoming, **connection)
 
     async def no_playback(_renderer_id: str) -> None:
         pass
@@ -107,6 +107,7 @@ async def _run(
             pool,
             RendererConfigService(registry),
             RendererUpgradeService(registry, lambda _: False, no_playback),
+            on_ready=on_ready,
         ),
         timeout=5,
     )
@@ -156,6 +157,27 @@ async def test_a_compatible_renderer_is_reconciled_and_its_state_believed():
     )
     pool.reconcile.assert_awaited_once()
     pool.handle_state.assert_called_once()
+
+
+async def test_a_compatible_renderer_is_ready_once_it_has_been_welcomed():
+    """Before its Welcome a renderer drops settings requests unanswered."""
+    ready = []
+    websocket = FakeWebSocket([_hello()])
+
+    def on_ready(renderer_id):
+        sent = [e.WhichOneof("payload") for e in websocket.sent]
+        ready.append((renderer_id, sent))
+
+    await _run([], on_ready=on_ready, websocket=websocket)
+    assert ready == [("old-rid", ["welcome"])]
+
+
+async def test_an_incompatible_renderer_is_never_ready():
+    ready = []
+    await _run(
+        [_hello(PROTOCOL_VERSION + 5, PROTOCOL_VERSION + 6)], on_ready=ready.append
+    )
+    assert ready == []
 
 
 MACHINE_ID = "1234567890abcdef1234567890abcdef"

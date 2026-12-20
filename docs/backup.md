@@ -8,7 +8,7 @@ This feature needs updated versions of both Supervisor and Kalinka Server. It wo
 
 | Option | What it saves and replaces |
 | --- | --- |
-| **Full recovery** (default) | Server settings and saved passwords, playlists and collections, local favourites, queue, Local Files database, renderer preferences, DSP profiles, and saved artwork |
+| **Full recovery** (default) | Server settings and saved passwords, playlists and collections, local favourites, queue, Local Files database, renderer preferences, the streamer's own audio output settings, DSP profiles, and saved artwork |
 | **Settings only** | Server settings and saved passwords. All other data on the destination stays in place, including the library, playlists and artwork. |
 
 Choose **Full recovery** before replacing or erasing a drive. Kalinka can read most covers from music files. Retrieving missing covers and artist photos again through services such as MusicBrainz requires internet access and can take a long time. Full recovery saves both embedded and online artwork already in the cache, including Local Files images, catalog covers and drive thumbnails. A settings-only backup on a new drive requires rebuilding the library and artwork.
@@ -38,6 +38,8 @@ Supervisor shows an estimate before compression and warns when artwork alone tak
 2. After flashing, copy the original `kalinka-recovery.key` to the top level of the new boot partition before first boot. Keep the name and contents unchanged. If the new drive already has a key, save it separately first so its own backups remain usable.
 3. Start the streamer, join the network and restore the archive through Supervisor as above. If a key is missing or incorrect, power off and put the correct key on the drive. Never upload the key to a web page.
 4. Reconnect music storage, install any missing plugins and sign in to external services as needed. Check network shares and hardware-specific settings when moving between machines.
+
+The renderer on the new streamer gets its audio output settings back when it first connects after the restore: output device, DSD, buffering, room correction, ReplayGain and its name, which shows after the next restart. Volume control and the session start volume ceiling are not restored, so choose them again for the amplifier or speakers now connected. Nor is a setting the new hardware does not offer, such as a DAC that is not plugged in. Renderers on other devices keep their own settings, and restoring on a streamer that was not reinstalled leaves its renderer's settings as they are.
 
 ## Storage and limits
 

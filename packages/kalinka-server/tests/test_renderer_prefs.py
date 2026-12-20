@@ -2,7 +2,9 @@
 
 import json
 
-from kalinka_server.renderer_prefs import RendererPreferences
+import pytest
+
+from kalinka_server.renderer_prefs import RendererPreferences, RendererSettingsCopy
 from kalinka_server.renderer_registry import RendererRegistry
 
 
@@ -67,6 +69,42 @@ def test_unreadable_file_starts_empty_instead_of_raising(tmp_path):
     # Still usable: the next write replaces the junk.
     prefs.set_selected("rid-1")
     assert RendererPreferences(str(path)).selected_renderer_id == "rid-1"
+
+
+def test_the_local_renderer_copy_survives_a_reload_in_its_order(tmp_path):
+    path = str(tmp_path / "renderers.json")
+    copy = RendererSettingsCopy(
+        "rid-1", (("renderer.name", "Study"), ("output.device", "hw:1"))
+    )
+    RendererPreferences(path).set_local_renderer(copy)
+
+    assert RendererPreferences(path).local_renderer == copy
+
+
+def test_a_file_from_before_the_copy_has_none(tmp_path):
+    path = tmp_path / "renderers.json"
+    path.write_text('{"selected_renderer_id": "rid-1", "renderers": {}}')
+    assert RendererPreferences(str(path)).local_renderer is None
+
+
+@pytest.mark.parametrize(
+    "local",
+    [
+        [],
+        {"renderer_id": 7, "settings": []},
+        {"renderer_id": "rid-1", "settings": {"output.device": "hw:1"}},
+        {"renderer_id": "rid-1", "settings": [["output.device"]]},
+        {"renderer_id": "rid-1", "settings": [["output.device", 1]]},
+    ],
+)
+def test_a_malformed_copy_is_dropped_and_the_rest_still_read(tmp_path, local):
+    path = tmp_path / "renderers.json"
+    path.write_text(
+        json.dumps({"selected_renderer_id": "rid-1", "local_renderer": local})
+    )
+    prefs = RendererPreferences(str(path))
+    assert prefs.local_renderer is None
+    assert prefs.selected_renderer_id == "rid-1"
 
 
 def test_directory_is_created_on_first_write(tmp_path):

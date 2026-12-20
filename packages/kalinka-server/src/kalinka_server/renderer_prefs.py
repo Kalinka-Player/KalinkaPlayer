@@ -1,4 +1,5 @@
-"""Per-renderer selection, volume ownership and ReplayGain policy.
+"""Per-renderer selection, volume ownership and ReplayGain policy, and a copy of
+the local renderer's own settings.
 
 Deliberately not part of the config-overrides file. Entries are keyed by
 renderer ids that appear and vanish at runtime, so they would churn the config
@@ -6,6 +7,9 @@ schema; writes must take effect immediately, without a ``schema_version``
 handshake or a module restart; and these policies belong to individual renderers.
 The same reasoning already keeps renderer settings out of ``/server/config``
 (see :mod:`renderer_config`).
+
+The copy is here because this file is in a full backup and the renderer's own
+state directory is not (see :mod:`local_renderer_settings`).
 
 A store built without a path keeps everything in memory.
 """
@@ -16,11 +20,20 @@ import json
 import logging
 import os
 import tempfile
+from dataclasses import dataclass
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
 REPLAYGAIN_MODES = ("disabled", "album", "track")
+
+
+@dataclass(frozen=True)
+class RendererSettingsCopy:
+    """A renderer's settings as this Core last read them, in the renderer's order."""
+
+    renderer_id: str
+    settings: tuple[tuple[str, str], ...]
 
 
 class RendererPreferences:
@@ -29,6 +42,7 @@ class RendererPreferences:
         self._selected_renderer_id: Optional[str] = None
         self._selected_renderer_name: Optional[str] = None
         self._renderers: dict[str, dict[str, Any]] = {}
+        self._local_renderer: Optional[RendererSettingsCopy] = None
         if path:
             self._load()
 
@@ -47,12 +61,24 @@ class RendererPreferences:
         when the renderer controls its own."""
         return self._renderers.get(renderer_id, {}).get("volume_control")
 
+    @property
+    def local_renderer(self) -> Optional[RendererSettingsCopy]:
+        """The settings last read from the renderer on this machine."""
+        return self._local_renderer
+
     def to_dict(self) -> dict:
-        return {
+        data: dict[str, Any] = {
             "selected_renderer_id": self._selected_renderer_id,
             "selected_renderer_name": self._selected_renderer_name,
             "renderers": {k: dict(v) for k, v in self._renderers.items()},
         }
+        if self._local_renderer is not None:
+            # Pairs: sort_keys would reorder an object, and order matters to a renderer.
+            data["local_renderer"] = {
+                "renderer_id": self._local_renderer.renderer_id,
+                "settings": [list(pair) for pair in self._local_renderer.settings],
+            }
+        return data
 
     def replaygain(self, renderer_id: str) -> str:
         value = self._renderers.get(renderer_id, {}).get("replaygain", "disabled")
@@ -92,6 +118,12 @@ class RendererPreferences:
             del self._renderers[renderer_id]
         self._save()
 
+    def set_local_renderer(self, copy: RendererSettingsCopy) -> None:
+        if copy == self._local_renderer:
+            return
+        self._local_renderer = copy
+        self._save()
+
     # -------------------------------------------------------------- on disk
     def _load(self) -> None:
         assert self._path is not None
@@ -123,6 +155,12 @@ class RendererPreferences:
                 for key, value in renderers.items()
                 if isinstance(key, str) and isinstance(value, dict)
             }
+        if "local_renderer" in data:
+            self._local_renderer = _settings_copy(data["local_renderer"])
+            if self._local_renderer is None:
+                logger.warning(
+                    "Ignoring the malformed local renderer settings in %s", self._path
+                )
 
     def _save(self) -> None:
         if not self._path:
@@ -143,3 +181,19 @@ class RendererPreferences:
                 os.unlink(tmp_path)
             except OSError:
                 pass
+
+
+def _settings_copy(data: Any) -> Optional[RendererSettingsCopy]:
+    if not isinstance(data, dict):
+        return None
+    renderer_id, settings = data.get("renderer_id"), data.get("settings")
+    if not isinstance(renderer_id, str) or not isinstance(settings, list):
+        return None
+    if not all(
+        isinstance(pair, list)
+        and len(pair) == 2
+        and all(isinstance(part, str) for part in pair)
+        for pair in settings
+    ):
+        return None
+    return RendererSettingsCopy(renderer_id, tuple((p, v) for p, v in settings))
