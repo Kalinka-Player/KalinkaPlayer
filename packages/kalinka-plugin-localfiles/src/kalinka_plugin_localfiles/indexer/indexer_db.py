@@ -213,13 +213,19 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
         await self._update("tracks", track_id, data)
 
     async def update_folder_discs(
-        self, changes: List[Tuple[Optional[int], str, Optional[int]]]
+        self,
+        changes: List[Tuple[Optional[int], Optional[int], str, Optional[int], Optional[int]]],
     ) -> None:
-        """Apply only positions still missing or unchanged since our last inference."""
+        """Give tracks the disc number their folder settled on.
+
+        @param changes Per track: the ``disc_number`` and ``folder_disc_number``
+            to store, its id, and the two as the pass read them. A row another
+            writer changed since is left alone.
+        """
         async with self._open() as conn:
             await conn.executemany(
-                "UPDATE tracks SET disc_number = ?1, folder_disc_number = ?1 "
-                "WHERE id = ?2 AND disc_number IS ?3 AND folder_disc_number IS ?3",
+                "UPDATE tracks SET disc_number = ?, folder_disc_number = ? "
+                "WHERE id = ? AND disc_number IS ? AND folder_disc_number IS ?",
                 changes,
             )
             await conn.commit()
@@ -448,14 +454,15 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
         """All tracks paired with their track_evidence (empty dict if none),
         for the clustering pass."""
         _ev_cols = ("raw_tags", "stream_info", "art_phash", "cue_sheet",
-                    "cue_tracks", "import_batch", "path_parse")
+                    "cue_tracks", "import_batch", "path_parse", "tag_gaps")
         async with self._open() as conn:
             conn.row_factory = aiosqlite.Row
             cur = await conn.execute(
                 """
                 SELECT t.*, ar.name AS artist_name, e.mb_release_id,
                        e.raw_tags, e.stream_info, e.art_phash,
-                       e.cue_sheet, e.cue_tracks, e.import_batch, e.path_parse
+                       e.cue_sheet, e.cue_tracks, e.import_batch, e.path_parse,
+                       e.tag_gaps
                 FROM tracks t
                 LEFT JOIN artists ar ON ar.id = t.artist_id
                 LEFT JOIN track_evidence e ON e.track_id = t.id

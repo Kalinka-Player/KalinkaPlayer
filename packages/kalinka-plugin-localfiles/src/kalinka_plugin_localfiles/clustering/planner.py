@@ -40,6 +40,7 @@ from .signals import TrackFeatures
 _ALBUM_TAGS = ("album", "TALB")
 _ALBUMARTIST_TAGS = ("albumartist", "album artist", "TPE2")
 _COMPILATION_TAGS = ("compilation", "TCMP")
+_DISC_TAGS = ("discnumber", "TPOS")
 
 
 def _loads(s: Optional[str]) -> Dict:
@@ -180,6 +181,75 @@ def _disc_set(group: List[TrackFeatures], display_by_id: Dict) -> Optional[DiscS
             return None
         sets.add(DiscSet(os.path.dirname(directory), key))
     return sets.pop() if len(sets) == 1 else None
+
+
+def _named_disc(evidence: Dict) -> Optional[int]:
+    """The disc a file names for itself: by its tags, or by its path where
+    the tags left the disc to it."""
+    text = _tag(_loads(evidence.get("raw_tags")), *_DISC_TAGS) or ""
+    try:
+        tagged = int(text.split("/")[0])
+    except ValueError:
+        tagged = 0
+    if tagged or "disc_number" not in _loads(evidence.get("tag_gaps")):
+        return tagged or None
+    return _loads(evidence.get("path_parse")).get("disc_number") or None
+
+
+@dataclass(frozen=True)
+class FolderDisc:
+    """A track's disc number as stored, beside the one its numbered folder gives.
+
+    @param stored The row's ``disc_number``.
+    @param guess The row's ``folder_disc_number``: what a folder last gave it.
+    @param number The disc its folder names now, if any.
+    """
+
+    stored: Optional[int]
+    guess: Optional[int]
+    number: Optional[int]
+
+    def settled(self, in_set: bool) -> Tuple[Optional[int], Optional[int]]:
+        """The ``disc_number`` and ``folder_disc_number`` to keep.
+
+        Outside a set a number the folder gave goes, and any other stays.
+
+        @param in_set Whether clustering made the folder one disc of several.
+        """
+        if in_set and self.number:
+            return self.number, self.number
+        if self.stored is None or self.stored == self.guess:
+            return None, None
+        return self.stored, self.guess
+
+
+def planned_disc(
+    track: Dict, evidence: Optional[Dict]
+) -> Tuple[Optional[int], Optional[FolderDisc]]:
+    """The disc number to plan ``track`` with, and its folder's claim to it.
+
+    A numbered folder places a track whose own file names no disc. A number
+    an enricher stored is not the file's word: it places the track on the
+    release its album matched, however that album was grouped at the time.
+
+    @return The claim is None where the folder has no say: the stored number
+        stands, or the one the file names when an enricher wrote over it.
+    """
+    stored = track.get("disc_number")
+    guess = track.get("folder_disc_number")
+    number = disc_folder_number(os.path.dirname(track.get("file_path") or ""))
+    if stored is None or stored == guess:
+        if not (number or stored):
+            return None, None
+        return number, FolderDisc(stored, guess, number)
+    evidence = evidence or {}
+    # A cue sheet's disc is not kept as evidence, and no enricher moves its tracks.
+    if not number or track.get("cue_segment") or evidence.get("raw_tags") is None:
+        return stored, None
+    named = _named_disc(evidence)
+    if named:
+        return named, None
+    return number, FolderDisc(stored, guess, number)
 
 
 @dataclass

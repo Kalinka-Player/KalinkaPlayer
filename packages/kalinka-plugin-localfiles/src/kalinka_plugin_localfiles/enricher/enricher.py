@@ -1091,6 +1091,13 @@ class MetadataEnricher:
             # Every position in this image comes from the same local tracklist.
             updated_track["track_number"] = track["track_number"]
             updated_track["disc_number"] = track.get("disc_number")
+        elif (
+            track.get("folder_disc_number") is not None
+            and updated_track.get("disc_number") != track.get("disc_number")
+        ):
+            # Its folder placed it: on another disc it would land among that disc's tracks.
+            updated_track["track_number"] = track.get("track_number")
+            updated_track["disc_number"] = track.get("disc_number")
 
         # Resolve the display title from claims: an external match (e.g.
         # AcoustID) re-cases a matching local title but never replaces or invents

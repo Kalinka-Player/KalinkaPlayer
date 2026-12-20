@@ -97,7 +97,6 @@ from ..storage import (
 from ..utils.name_utils import (
     album_folder_for_path,
     clean_display_name,
-    disc_folder_number,
     repair_tag_text,
 )
 from .cue import CueSheetRefused, CueSheets
@@ -2891,7 +2890,7 @@ class FileIndexer:
         from ..clustering.cluster_db import AsyncClusterDb
         from ..clustering.identity import assign_stable_ids
         from ..clustering.merge import merge_disc_siblings
-        from ..clustering.planner import plan_folder
+        from ..clustering.planner import FolderDisc, plan_folder, planned_disc
 
         rows = await self.db_manager.get_tracks_with_evidence()
         if not rows:
@@ -2899,20 +2898,14 @@ class FileIndexer:
 
         by_folder: Dict[str, List] = {}
         current_album_of: Dict[str, str] = {}
-        folder_discs: Dict[str, Tuple[Optional[int], Optional[int]]] = {}
+        folder_discs: Dict[str, FolderDisc] = {}
         for track, ev in rows:
-            path = track.get("file_path") or ""
-            folder = album_folder_for_path(path)
+            folder = album_folder_for_path(track.get("file_path") or "")
             if not folder:
                 continue
-            # A rename can change the number or move the track out of a set.
-            # Only reconsider a missing position or our own earlier guess.
-            current = track.get("disc_number")
-            if current is None or current == track.get("folder_disc_number"):
-                disc = disc_folder_number(os.path.dirname(path))
-                if disc or current:
-                    track["disc_number"] = disc
-                    folder_discs[track["id"]] = (current, disc)
+            track["disc_number"], placed = planned_disc(track, ev)
+            if placed is not None:
+                folder_discs[track["id"]] = placed
             by_folder.setdefault(folder, []).append((track, ev))
             current_album_of[track["id"]] = track.get("album_id") or "unknown_album"
 
@@ -2937,10 +2930,10 @@ class FileIndexer:
                 for tid in cluster.track_ids
             }
             changes = []
-            for tid, (previous, disc) in folder_discs.items():
-                position = disc if tid in confirmed else None
-                if previous != position:
-                    changes.append((position, tid, previous))
+            for tid, placed in folder_discs.items():
+                kept = placed.settled(tid in confirmed)
+                if kept != (placed.stored, placed.guess):
+                    changes.append((*kept, tid, placed.stored, placed.guess))
             if changes:
                 await self.db_manager.update_folder_discs(changes)
 
