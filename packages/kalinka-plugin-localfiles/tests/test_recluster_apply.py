@@ -280,3 +280,71 @@ async def test_a_disc_label_alone_cannot_merge_releases(indexer, folder, other_t
     if "discnumber" in other_tags:
         sql = "SELECT disc_number FROM tracks WHERE file_path LIKE '%Extras/%'"
         assert await _scalar(config, sql) == 1
+
+
+@pytest.mark.asyncio
+async def test_renumbering_a_folder_updates_only_inferred_positions(indexer):
+    fi, music, config = indexer
+    album = music / "Live"
+    for disc in (1, 2):
+        path = album / f"Disc {disc} Concert" / "01.flac"
+        _flac(path, title=f"Song {disc}", artist="Band", album="Live", date="2019",
+              tracknumber="1", **({"discnumber": "1"} if disc == 1 else {}))
+
+    await fi.run_scan()
+    (album / "Disc 2 Concert").rename(album / "Disc 3 Concert")
+    await fi.run_scan()
+    assert await _scalar(config, "SELECT COUNT(DISTINCT album_id) FROM tracks") == 1
+    position = "SELECT disc_number FROM tracks WHERE title=?"
+    assert await _scalar(config, position, ("Song 2",)) == 3
+
+    (album / "Disc 1 Concert").rename(album / "Disc 4 Concert")
+    await fi.run_scan()
+    assert await _scalar(config, position, ("Song 1",)) == 1
+    assert await _scalar(config, "SELECT COUNT(DISTINCT album_id) FROM tracks") == 2
+    assert await _scalar(config, position, ("Song 2",)) is None
+
+
+@pytest.mark.asyncio
+async def test_distinct_numbered_volumes_are_separate_releases(indexer):
+    fi, music, config = indexer
+    for n in (1, 2):
+        path = music / "Series" / f"Disc {n} Concert" / "01.flac"
+        _flac(path, title="Song", artist="Group", album=f"Series Vol. {n}",
+              tracknumber="1", date="2019")
+
+    await fi.run_scan()
+    assert await _scalar(config, "SELECT COUNT(DISTINCT album_id) FROM tracks") == 2
+
+
+@pytest.mark.asyncio
+async def test_one_disc_with_a_release_id_can_join_a_disc_without_one(indexer):
+    fi, music, config = indexer
+    for n in (1, 2):
+        path = music / "Live" / f"Disc {n} Concert" / "01.flac"
+        release = {"musicbrainz_albumid": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}
+        _flac(path, title="Song", artist="Group", album="Live", tracknumber="1",
+              date="2019", **(release if n == 1 else {}))
+
+    await fi.run_scan()
+    assert await _scalar(config, "SELECT COUNT(DISTINCT album_id) FROM tracks") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_new_tag_supersedes_an_equal_folder_guess(indexer):
+    fi, music, config = indexer
+    for n in (1, 2):
+        path = music / "Set" / f"Disc {n} Concert" / "01.flac"
+        _flac(path, title=f"Song {n}", artist="Group", album="Set", tracknumber="1")
+
+    await fi.run_scan()
+    second = music / "Set" / "Disc 2 Concert" / "01.flac"
+    tags = FLAC(second)
+    tags["discnumber"] = "2"
+    tags.save()
+    await fi.process_file(str(second), force=True)
+    second.parent.rename(music / "Set" / "Disc 3 Concert")
+    await fi.run_scan()
+    sql = "SELECT disc_number FROM tracks WHERE title = 'Song 2'"
+    assert await _scalar(config, sql) == 2
+    assert await _scalar(config, "SELECT COUNT(DISTINCT album_id) FROM tracks") == 2

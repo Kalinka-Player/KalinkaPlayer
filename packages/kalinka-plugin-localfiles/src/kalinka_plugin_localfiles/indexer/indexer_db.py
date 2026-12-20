@@ -212,14 +212,15 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
         """Update track information"""
         await self._update("tracks", track_id, data)
 
-    async def fill_missing_discs(self, discs: List[Tuple[int, str]]) -> None:
-        """Keep tagged or enriched positions when filling in a multi-disc release."""
-        if not discs:
-            return
+    async def update_folder_discs(
+        self, changes: List[Tuple[Optional[int], str, Optional[int]]]
+    ) -> None:
+        """Apply only positions still missing or unchanged since our last inference."""
         async with self._open() as conn:
             await conn.executemany(
-                "UPDATE tracks SET disc_number = ? WHERE id = ? AND disc_number IS NULL",
-                discs,
+                "UPDATE tracks SET disc_number = ?1, folder_disc_number = ?1 "
+                "WHERE id = ?2 AND disc_number IS ?3 AND folder_disc_number IS ?3",
+                changes,
             )
             await conn.commit()
 

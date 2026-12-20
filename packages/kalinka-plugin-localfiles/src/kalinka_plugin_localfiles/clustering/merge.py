@@ -16,7 +16,7 @@ from collections import defaultdict
 from typing import List
 
 from ..utils.name_utils import normalize_for_id
-from .classify import strip_disc_suffix
+from .classify import strip_disc_number, strip_disc_suffix
 from .planner import ClusterPlan, DiscSet
 
 
@@ -31,6 +31,10 @@ def _compatible(clusters: List[ClusterPlan], *, numbered: bool) -> bool:
     """Same album-artist and complementary (disjoint) disc numbers."""
     aa = {c.albumartist_key for c in clusters if c.albumartist_key}
     if len(aa) > 1:
+        return False
+    # Some discs have no MusicBrainz tags. A missing ID contributes no
+    # evidence, while two different releases must never be joined.
+    if numbered and len({r for c in clusters for r in c.release_ids}) > 1:
         return False
     if numbered and any(not c.albumartist_key for c in clusters):
         artists = {c.anchor_artist_id for c in clusters}
@@ -68,10 +72,8 @@ def merge_disc_siblings(clusters: List[ClusterPlan]) -> List[ClusterPlan]:
             continue
         primary = max(members, key=lambda m: len(m.track_ids))
         folder = key.parent if numbered else (os.path.dirname(primary.folder) or primary.folder)
-        title = strip_disc_suffix(primary.title)
-        if numbered and all(m.title == primary.title for m in members):
-            # "Collection Vol. 2" can itself span several discs.
-            title = primary.title
+        # "Collection Vol. 2" can itself span several numbered discs.
+        title = strip_disc_number(primary.title) if numbered else strip_disc_suffix(primary.title)
         track_ids: List[str] = []
         discs: frozenset = frozenset()
         for m in members:
