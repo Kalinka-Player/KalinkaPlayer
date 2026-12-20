@@ -210,3 +210,22 @@ async def test_upgrade_and_enrichment_keep_cue_track_order(tmp_path):
     row = await db.get_track_by_id("t1")
     assert (row["disc_number"], row["track_number"]) == (2, 4)
     assert (row["mbid"], row["enriched"], row["embedding_clap_audio"]) == ("verified-recording", 1, b"B")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("matched_disc,kept", [(1, (2, 1)), (2, (2, 7))])
+async def test_enrichment_keeps_the_disc_a_folder_gave(tmp_path, matched_disc, kept):
+    cfg, db, enricher = await _library(tmp_path)
+    await _execute(cfg, "UPDATE tracks SET disc_number = 2, folder_disc_number = 2 "
+                        "WHERE id = 't1'")
+
+    class ExternalPosition(_FillsMbid):
+        async def enrich_track(self, track):
+            return {"updates": {"disc_number": matched_disc, "track_number": 7,
+                                "mbid": "recording-1"}}
+
+    enricher.plugins = [ExternalPosition()]
+    await enricher._enrich_track(await db.get_track_by_id("t1"))
+    row = await db.get_track_by_id("t1")
+    assert (row["disc_number"], row["track_number"]) == kept
+    assert (row["folder_disc_number"], row["mbid"]) == (2, "recording-1")

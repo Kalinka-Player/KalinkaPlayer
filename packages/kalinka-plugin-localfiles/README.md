@@ -76,7 +76,8 @@ With **Folder-first album grouping** enabled, a release can span numbered folder
 such as `CD1`, `Disc 2 Remixes` and `Disc 3 - Live` under one album folder.
 For descriptive names, the scanner checks the album and artist tags, release
 IDs when present, and disc numbers before joining the discs. A folder number
-fills a missing disc number so the tracks play in order. If you rename a disc
+fills a missing disc number, or replaces one an online match supplied, so the
+tracks play in order. If you rename a disc
 folder, a rescan updates inferred numbers and keeps positions supplied by tags.
 A regular rescan regroups existing albums and keeps favourites. No library
 rebuild is needed.

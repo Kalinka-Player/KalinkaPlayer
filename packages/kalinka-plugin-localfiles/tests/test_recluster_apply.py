@@ -348,3 +348,60 @@ async def test_a_new_tag_supersedes_an_equal_folder_guess(indexer):
     sql = "SELECT disc_number FROM tracks WHERE title = 'Song 2'"
     assert await _scalar(config, sql) == 2
     assert await _scalar(config, "SELECT COUNT(DISTINCT album_id) FROM tracks") == 2
+
+
+async def _execute(config, sql):
+    async with aiosqlite.connect(config.db_path) as conn:
+        await conn.execute(sql)
+        await conn.commit()
+
+
+def _box(music, **tags):
+    discs = ("Disc 1 Studio", "Disc 2 Live", "Disc 3 Demos")
+    for n, disc in enumerate(discs, 1):
+        _flac(music / "Box" / disc / "01.flac", title=f"Song {n}", album="Record",
+              artist="Band", albumartist="Band", tracknumber="1",
+              **{key: value.format(n=n) for key, value in tags.items()})
+    return [music / "Box" / disc / "01.flac" for disc in discs]
+
+
+@pytest.mark.asyncio
+async def test_discs_an_enricher_numbered_apart_reunite_on_rescan(indexer):
+    """Each disc was an album of its own when its release was matched."""
+    fi, music, config = indexer
+    for path in _box(music):
+        await fi.process_file(str(path))
+    await _execute(config, "UPDATE tracks SET disc_number = 1")
+
+    await fi.run_scan()
+    assert await _scalar(config, "SELECT COUNT(DISTINCT album_id) FROM tracks") == 1
+    discs = "SELECT group_concat(disc_number) FROM (SELECT * FROM tracks ORDER BY title)"
+    assert await _scalar(config, discs) == "1,2,3"
+    assert (await fi.recluster())["reassigned"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tags,kept", [({}, 3), ({"discnumber": "{n}"}, 2)])
+async def test_an_enrichers_number_cannot_split_a_joined_set(indexer, tags, kept):
+    fi, music, config = indexer
+    _box(music, **tags)
+    await fi.run_scan()
+    await _execute(config, "UPDATE tracks SET disc_number = 2 WHERE title = 'Song 3'")
+
+    await fi.run_scan()
+    assert await _scalar(config, "SELECT COUNT(DISTINCT album_id) FROM tracks") == 1
+    # Only a number the folder gave is the folder's to put back.
+    position = "SELECT disc_number FROM tracks WHERE title = 'Song 3'"
+    assert await _scalar(config, position) == kept
+
+
+@pytest.mark.asyncio
+async def test_a_folder_number_another_writer_cleared_comes_back(indexer):
+    fi, music, config = indexer
+    _box(music)
+    await fi.run_scan()
+    await _execute(config, "UPDATE tracks SET disc_number = NULL WHERE title = 'Song 2'")
+
+    await fi.run_scan()
+    position = "SELECT disc_number FROM tracks WHERE title = 'Song 2'"
+    assert await _scalar(config, position) == 2

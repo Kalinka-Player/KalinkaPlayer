@@ -9,8 +9,10 @@ import json
 import pytest
 
 from kalinka_plugin_localfiles.clustering.planner import (
+    FolderDisc,
     build_features,
     plan_folder,
+    planned_disc,
 )
 
 
@@ -399,3 +401,66 @@ class TestThePathTitleRung:
             path_album_year=1979,
         )
         assert [c.year for c in plan.clusters] == [1979]
+
+
+def _disc_row(path, stored=None, guess=None, **more):
+    return {"id": "t", "file_path": path, "disc_number": stored,
+            "folder_disc_number": guess, **more}
+
+
+def _disc_evidence(raw=None, path_disc=None, gaps=("disc_number",)):
+    return {"raw_tags": json.dumps(raw or {}), "tag_gaps": json.dumps(list(gaps)),
+            "path_parse": json.dumps({"disc_number": path_disc})}
+
+
+def test_a_folder_places_a_track_whose_file_names_no_disc():
+    track = _disc_row("/m/Box/Disc 2 Live/1.flac")
+    assert planned_disc(track, _disc_evidence()) == (2, FolderDisc(None, None, 2))
+
+
+@pytest.mark.parametrize("evidence", [
+    _disc_evidence(),
+    _disc_evidence(path_disc=3, gaps=("year",)),
+    _disc_evidence({"discnumber": ["side b"]}),
+])
+def test_an_enrichers_number_gives_way_to_the_folder(evidence):
+    track = _disc_row("/m/Box/Disc 2 Live/1.flac", stored=1)
+    assert planned_disc(track, evidence) == (2, FolderDisc(1, None, 2))
+
+
+@pytest.mark.parametrize("evidence", [
+    _disc_evidence({"discnumber": ["3/4"]}),
+    _disc_evidence({"TPOS": "3"}),
+    _disc_evidence(path_disc=3),
+])
+def test_the_disc_a_file_names_stands_whatever_was_stored_over_it(evidence):
+    track = _disc_row("/m/Box/Disc 2 Live/1.flac", stored=1)
+    assert planned_disc(track, evidence) == (3, None)
+
+
+@pytest.mark.parametrize("track,evidence", [
+    (_disc_row("/m/Box/Live/1.flac", stored=1), _disc_evidence()),
+    (_disc_row("/m/Box/Disc 2 Live/1.flac", stored=1, cue_segment="{}"), _disc_evidence()),
+    (_disc_row("/m/Box/Disc 2 Live/1.flac", stored=1), {"raw_tags": None}),
+    (_disc_row("/m/Box/Disc 2 Live/1.flac", stored=1), None),
+])
+def test_a_stored_number_stands_where_the_folder_has_no_say(track, evidence):
+    assert planned_disc(track, evidence) == (1, None)
+
+
+def test_a_number_the_folder_gave_leaves_with_the_folder():
+    track = _disc_row("/m/Box/Live/1.flac", stored=2, guess=2)
+    planned, placed = planned_disc(track, _disc_evidence())
+    assert (planned, placed.settled(False)) == (None, (None, None))
+
+
+@pytest.mark.parametrize("placed,in_set,kept", [
+    (FolderDisc(None, None, 2), True, (2, 2)),
+    (FolderDisc(1, None, 2), True, (2, 2)),
+    (FolderDisc(None, 2, 2), True, (2, 2)),
+    (FolderDisc(2, 2, 3), True, (3, 3)),
+    (FolderDisc(2, 2, 2), False, (None, None)),
+    (FolderDisc(1, None, 2), False, (1, None)),
+])
+def test_a_folder_number_is_kept_only_inside_a_set(placed, in_set, kept):
+    assert placed.settled(in_set) == kept
