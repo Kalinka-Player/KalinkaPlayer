@@ -97,6 +97,11 @@ class RendererRecord:
             platform=self.platform,
             connected_at=self.connected_at,
             last_seen=self.last_seen,
+            output_device=(
+                self.capabilities.output_device
+                if self.capabilities is not None
+                else None
+            ),
         )
 
 
@@ -330,11 +335,16 @@ class RendererRegistry:
         session: RendererLink,
         capabilities: RendererCapabilities,
     ) -> None:
-        """What the renderer can do changed; a replaced link is not believed."""
+        """What the renderer can do changed; a replaced link is not believed.
+
+        Its sound card coming or going is listed too, so clients hear of it."""
         record = self._renderers.get(renderer_id)
         if record is None or record.session is not session:
             return
+        listed = record.descriptor()
         record.capabilities = capabilities
+        if record.descriptor() != listed:
+            self._publish_renderers()
         self._notify_observers()
 
     def _notify_observers(self) -> None:

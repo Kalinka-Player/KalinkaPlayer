@@ -402,6 +402,14 @@ def get_version() -> str:
 # `folder_id`, the folder catalog listing it, which GET /get/{id} answers.
 # Both are null for a source that keeps no files; localfiles and Drives fill
 # them.
+# Also 0.31: a renderer row in GET /renderer/list, and in renderers_changed and
+# the replay's `renderers`, carries `output_device`, {card_id, name, present}:
+# the sound card the renderer is set to play through, and whether it is there.
+# A USB DAC switched off or unplugged leaves its renderer connected with
+# `present` false, and renderers_changed follows within a few seconds of the
+# card going or coming back. `name` is empty until the renderer has seen the
+# card. Null where the renderer's output names no card, as ALSA's default does,
+# and from a renderer that predates it.
 REST_API_VERSION = "0.31"
 
 

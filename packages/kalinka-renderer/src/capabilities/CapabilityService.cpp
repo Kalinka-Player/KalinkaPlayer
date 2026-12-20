@@ -5,12 +5,15 @@
 namespace renderer_pb = kalinka::renderer::v1;
 
 CapabilityService::CapabilityService(
-    std::shared_ptr<const CapabilitySource> source)
-    : source_(std::move(source)), announced_(current().SerializeAsString()) {}
+    std::vector<std::shared_ptr<const CapabilitySource>> sources)
+    : sources_(std::move(sources)),
+      announced_(current().SerializeAsString()) {}
 
 renderer_pb::Capabilities CapabilityService::current() const {
   renderer_pb::Capabilities capabilities;
-  source_->fillCapabilities(capabilities);
+  for (const auto &source : sources_) {
+    source->fillCapabilities(capabilities);
+  }
   return capabilities;
 }
 

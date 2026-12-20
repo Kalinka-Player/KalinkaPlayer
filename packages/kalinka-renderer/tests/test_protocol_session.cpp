@@ -103,7 +103,8 @@ protected:
       std::make_shared<ConfigService>(
           std::vector<std::shared_ptr<ConfigContributor>>{player}),
       upgrade,
-      std::make_shared<CapabilityService>(capabilities),
+      std::make_shared<CapabilityService>(
+          std::vector<std::shared_ptr<const CapabilitySource>>{capabilities}),
   };
 };
 

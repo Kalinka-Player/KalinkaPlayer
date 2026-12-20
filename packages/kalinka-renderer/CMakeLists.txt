@@ -266,6 +266,7 @@ target_link_libraries(kalinka_browser PUBLIC kalinka_native_player)
 # exercise.
 add_library(kalinka_renderer_core STATIC
   src/capabilities/CapabilityService.cpp
+  src/capabilities/OutputDeviceWatch.cpp
   src/config/DspProfile.cpp
   src/config/DspProfileCache.cpp
   src/config/ProfileDownloads.cpp
@@ -429,6 +430,7 @@ if(GTest_FOUND AND TARGET GTest::gmock)
     src/player/StateTranslator.cpp
     tests/test_audio_player.cpp
     tests/test_capability_service.cpp
+    tests/test_output_device_watch.cpp
     tests/test_config_service.cpp
     tests/test_core_grouper.cpp
     tests/test_decoder_start_offset.cpp

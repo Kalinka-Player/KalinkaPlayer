@@ -21,6 +21,7 @@
 #include "Daemon.h"
 #include "Identity.h"
 #include "RendererServices.h"
+#include "capabilities/OutputDeviceWatch.h"
 #include "upgrade/TriggerFileUpgradeService.h"
 #include "config/ConfigService.h"
 #include "config/RendererName.h"
@@ -163,7 +164,17 @@ int main(int argc, char **argv) {
 
   asio::io_context ioc;
   auto player = std::make_shared<NativePlayer>(ioc);
-  auto capabilities = std::make_shared<CapabilityService>(player);
+  auto outputDevice = std::make_shared<OutputDeviceWatch>(
+      ioc, [player] { return player->outputDevice(); });
+  auto capabilities = std::make_shared<CapabilityService>(
+      std::vector<std::shared_ptr<const CapabilitySource>>{player,
+                                                           outputDevice});
+  // Weak: the service already holds the watch as one of its sources.
+  outputDevice->start(
+      [weak = std::weak_ptr<CapabilityService>(capabilities)] {
+        if (const auto service = weak.lock())
+          service->refresh();
+      });
   RendererServices services{
       std::make_shared<SessionManager>(
           ioc, std::chrono::seconds(opts.sessionGraceSeconds), player),
@@ -171,7 +182,10 @@ int main(int argc, char **argv) {
           std::vector<std::shared_ptr<ConfigContributor>>{
               name, player, player->dsdSettings(), player->bufferSettings(),
               player->networkSettings(), player->dspSettings()},
-          [capabilities] { capabilities->refresh(); }),
+          [capabilities, outputDevice] {
+            outputDevice->check();
+            capabilities->refresh();
+          }),
       std::make_shared<TriggerFileUpgradeService>(),
       capabilities,
       std::make_shared<ProfileDownloads>(ioc),
@@ -207,6 +221,7 @@ int main(int argc, char **argv) {
         // Playback first: it must not outlive the process into the owner
         // grace, and closing while connections are up tells them cleanly.
         services.sessions->shutdown();
+        outputDevice->stop();
         manager.stop();  // Goodbye + close on every connection
       });
 

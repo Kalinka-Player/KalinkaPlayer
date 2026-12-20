@@ -305,7 +305,7 @@ message Hello {
 
 // What the renderer can play right now, stated whole every time: in Hello, then
 // in a CapabilitiesChanged to every welcomed Core whenever it changes, whichever
-// Core's settings write changed it.
+// Core's settings write changed it, or the sound card coming or going.
 message Capabilities {
   // DSD sources are taken rather than refused outright. A given track can
   // still fail on the output it meets.
@@ -322,6 +322,20 @@ message Capabilities {
   // predates the list, which a Core sends what it always has. Live PCM is
   // `live_pcm` alone, and DSD is listed only while `dsd` is set.
   repeated MediaFormat formats = 6;
+  // The sound card the configured output plays through. Absent when the output
+  // names no card, as ALSA's "default" or PipeWire's does, and from a renderer
+  // that predates it.
+  OutputDevice output_device = 7;
+}
+
+// A sound card, and whether it is there: a USB DAC switched off or unplugged
+// leaves the renderer connected with nothing to play through.
+message OutputDevice {
+  // The kernel's id for the card, the CARD= of the configured output: "AUDIO".
+  string card_id = 1;
+  // "SMSL USB AUDIO". Empty until the renderer has seen the card.
+  string name = 2;
+  bool present = 3;
 }
 
 // One container a renderer plays. A Core that holds a source in another one

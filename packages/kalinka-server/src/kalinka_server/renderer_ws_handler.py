@@ -15,6 +15,7 @@ from typing import Callable, Optional
 from fastapi import WebSocket, WebSocketDisconnect
 from google.protobuf.message import DecodeError
 from kalinka_plugin_sdk.direct_playback import OutputCapabilities
+from kalinka_plugin_sdk.events import RendererOutputDevice
 
 from .config_model import KalinkaConfig
 from .media_formats import MediaFormat, PlayableFormats
@@ -107,6 +108,15 @@ def _capabilities(capabilities: pb.Capabilities) -> RendererCapabilities:
                 MediaFormat(entry.media_type, tuple(entry.codecs))
                 for entry in capabilities.formats
             )
+        ),
+        output_device=(
+            RendererOutputDevice(
+                card_id=capabilities.output_device.card_id,
+                name=capabilities.output_device.name,
+                present=capabilities.output_device.present,
+            )
+            if capabilities.HasField("output_device")
+            else None
         ),
     )
 
