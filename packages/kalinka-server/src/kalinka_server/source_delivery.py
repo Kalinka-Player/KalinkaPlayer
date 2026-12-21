@@ -22,11 +22,14 @@ def playable_image(source: TrackSource, renderer: RendererRecord) -> Optional[Di
     image = source.disc_image
     if image is None or renderer.capabilities is None:
         return None
-    if renderer.capabilities.formats.plays(
-        image.format, canonical_codec(image.audio_codec), frame_ranges=True
+    media_type = canonical_media_type(image.format) or image.format
+    if not renderer.capabilities.formats.plays(
+        media_type, canonical_codec(image.audio_codec), frame_ranges=True
     ):
-        return image
-    return None
+        return None
+    if media_type != image.format:
+        return image.model_copy(update={"format": media_type})
+    return image
 
 
 def unplayable_reason(source: TrackSource, renderer: RendererRecord) -> Optional[str]:

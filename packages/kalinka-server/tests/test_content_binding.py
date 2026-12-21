@@ -129,8 +129,9 @@ async def test_the_same_asset_follows_the_renderer_it_moves_to(renderers, queue)
     assert _sources(second)[0].uri == "http://192.168.5.4:8000/content/localfiles/1"
 
 
+@pytest.mark.parametrize("image_format", ["audio/flac", "audio/x-flac; rate=44100"])
 async def test_disc_boundaries_only_go_to_a_renderer_that_honours_them(
-    renderers, queue, sources
+    renderers, queue, sources, image_format
 ):
     registry, _pool, first, second = renderers
     for renderer_id, ranges in [("rid-a", True), ("rid-b", False)]:
@@ -149,7 +150,7 @@ async def test_disc_boundaries_only_go_to_a_renderer_that_honours_them(
             audio_codec="pcm",
             disc_image=DiscImage(
                 asset=ModuleAsset(module="localfiles", asset_id="disc"),
-                format="audio/flac",
+                format=image_format,
                 audio_codec="flac",
                 start_frame=45864,
                 end_frame=107604,

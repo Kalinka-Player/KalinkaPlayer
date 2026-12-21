@@ -309,7 +309,6 @@ class RendererPlayer:
                     image=image,
                 )
             except BaseException:
-                self._streams.pop(stream_id, None)
                 self._retire_routes(stream_id)
                 raise
             return
@@ -323,11 +322,9 @@ class RendererPlayer:
             return
         if op == "remove":
             self._retire_routes(args[0])
-            self._streams.pop(args[0], None)
             await session.remove_source(to_source_token(args[0]))
         elif op == "clear_all":
             self._retire_routes()
-            self._streams.clear()
             await session.clear_queue()
         elif op == "pause":
             await session.pause()
@@ -362,6 +359,10 @@ class RendererPlayer:
 
     def _retire_routes(self, stream_id: int | None = None) -> None:
         """Stop serving what was bound for one stream, or for all of them."""
+        if stream_id is None:
+            self._streams.clear()
+        else:
+            self._streams.pop(stream_id, None)
         self._retire_live(stream_id)
         ids = list(self._repackaged_routes) if stream_id is None else [stream_id]
         for key in ids:
@@ -466,7 +467,6 @@ class RendererPlayer:
     async def _release(self, synthesize_stopped: bool) -> None:
         self._retire_routes()
         self._cancel_release()
-        self._streams.clear()
         session, self._session = self._session, None
         if session is not None:
             self._registry.session_released(session.renderer_id)
@@ -554,7 +554,13 @@ class RendererPlayer:
     ) -> None:
         if session is not self._session:
             return
-        route = self._live_routes.get(to_stream_id(snapshot.get("source_token")))
+        stream_id = to_stream_id(snapshot.get("source_token"))
+        if change in (StateChange.SOURCE, StateChange.SNAPSHOT) and stream_id in self._streams:
+            # Gapless transitions do not send a remove command. Retire only
+            # predecessors, keeping any already queued successor available.
+            while (previous := next(iter(self._streams))) != stream_id:
+                self._retire_routes(previous)
+        route = self._live_routes.get(stream_id)
         if route is not None and change is StateChange.PLAYBACK:
             if snapshot.get("live_ready"):
                 route.activate()
@@ -562,7 +568,7 @@ class RendererPlayer:
                 if not route.feedback(
                     snapshot.get("position_ms", 0), snapshot.get("live_source_frame")
                 ):
-                    self._retire_live(to_stream_id(snapshot.get("source_token")))
+                    self._retire_live(stream_id)
                     self._resume(0)
                     return
         if change is StateChange.SOURCE:
@@ -570,7 +576,7 @@ class RendererPlayer:
                 StreamState(
                     state=AudioGraphNodeState.SOURCE_CHANGED,
                     timestamp=time.monotonic_ns(),
-                    stream_id=to_stream_id(snapshot.get("source_token")),
+                    stream_id=stream_id,
                 )
             )
             return
@@ -587,7 +593,7 @@ class RendererPlayer:
                 # Readiness is an event, absent from reconnect snapshots. If
                 # it was lost with the control link, both ends would wait
                 # forever. A fresh route repeats the hardware-ready handshake.
-                self._retire_live(to_stream_id(snapshot.get("source_token")))
+                self._retire_live(stream_id)
                 self._resume(0)
                 return
             # At open this restates what we already report and publishing it
