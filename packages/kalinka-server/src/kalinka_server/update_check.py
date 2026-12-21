@@ -1,9 +1,9 @@
 """Background check for a newer Kalinka release.
 
 A background task (started from the app lifecycle) reads the public
-``releases.atom`` feeds of this repo and the app's once an hour, and after a
-check that could not fetch one again within minutes — no token, not subject
-to the GitHub API rate limit. ``GET /server/update`` serves the cached result only
+``releases.atom`` feeds of this repo and the app's once an hour, and every
+few minutes while one cannot be fetched — no token, not subject to the
+GitHub API rate limit. ``GET /server/update`` serves the cached result only
 and never does network I/O. With ``server.auto_upgrade`` on, the task also
 fires the upgrade itself during quiet hours while playback is stopped. With
 ``server.update_check`` off it reads no feed at all and offers nothing.
@@ -58,7 +58,7 @@ _SUPERVISOR_PACKAGE = "kalinka-supervisor"
 _WEB_TAG_PREFIX = "v"
 _WEB_PACKAGE = "kalinka-web"
 _TICK_INTERVAL = 3600  # check hourly; also guarantees ticks inside quiet hours
-_RETRY_DELAYS = (60, 120, 300)  # after a check that could not fetch a feed
+_RETRY_DELAYS = (60, 120, 300)  # while a feed cannot be fetched; the last repeats
 _QUIET_HOURS = range(3, 6)  # local time — auto-upgrade fires in [3:00, 6:00)
 
 #: The setting, as a configuration save names it.
@@ -508,9 +508,10 @@ class UpdateChecker:
         can be installed. :meth:`wake` brings the next tick forward.
 
         A check that cannot fetch a releases feed, as on a box that starts
-        before its network is up, is tried again after each of
-        ``_RETRY_DELAYS`` before the hour resumes. A check that fetches both,
-        a wake or the switch going off starts that ladder over.
+        before its network is up or joins Wi-Fi later, is tried again after
+        each of ``_RETRY_DELAYS``, the last repeating until a check fetches
+        both; then the hour resumes. A wake or the switch going off starts
+        that ladder over.
 
         ``feed_read`` is given each repository and the releases feed just
         read from it; it must not raise.
@@ -533,8 +534,9 @@ class UpdateChecker:
             if failed == 1:
                 logger.info(
                     "A releases feed could not be fetched; checking again %s "
-                    "minutes from now, then hourly",
+                    "minutes from now, then every %d minutes until it answers",
                     ", ".join(str(at // 60) for at in accumulate(_RETRY_DELAYS)),
+                    _RETRY_DELAYS[-1] // 60,
                 )
             if await _woken_within(woken, _next_check_after(failed)):
                 failed = 0
@@ -619,9 +621,9 @@ class UpdateChecker:
 
 def _next_check_after(failed: int) -> int:
     """Seconds to the next check after ``failed`` checks in a row could not
-    fetch a releases feed."""
-    if 0 < failed <= len(_RETRY_DELAYS):
-        return _RETRY_DELAYS[failed - 1]
+    fetch a releases feed; the last retry delay repeats until one does."""
+    if failed:
+        return _RETRY_DELAYS[min(failed, len(_RETRY_DELAYS)) - 1]
     return _TICK_INTERVAL
 
 

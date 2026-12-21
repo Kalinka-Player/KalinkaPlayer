@@ -963,8 +963,8 @@ def _ladder_reasons(caplog):
 
 class TestTheRetryLadder:
     """A check that cannot fetch a releases feed, as on a box that starts
-    before its network is up, is tried again 1, 3 and 8 minutes later before
-    the hour resumes."""
+    before its network is up, is tried again 1, 3 and 8 minutes later and
+    then every 5 minutes until both feeds answer; then the hour resumes."""
 
     @pytest.fixture
     def github(self, monkeypatch):
@@ -994,22 +994,26 @@ class TestTheRetryLadder:
         assert clock.waits == [60, 3600]
         assert checker.latest == "3.3.0"
 
-    async def test_it_climbs_to_the_hour_and_says_why_once(
+    async def test_it_keeps_trying_every_five_minutes_and_says_why_once(
         self, github, clock, caplog
     ):
         caplog.set_level("INFO", logger=update_check.__name__)
         checker = UpdateChecker()
         async with _ticking(checker):
-            for count in range(1, 5):
+            for count in range(1, 6):
                 await clock.waiting(count)
                 clock.lapse()
-            await clock.waiting(5)
+            await clock.waiting(6)
+            github.down = set()
+            clock.lapse()
+            await clock.waiting(7)
 
-        assert github.checks == 5
-        assert clock.waits == [60, 120, 300, 3600, 3600]
+        assert github.checks == 7
+        assert clock.waits == [60, 120, 300, 300, 300, 300, 3600]
+        assert checker.latest == "3.3.0"
         assert _ladder_reasons(caplog) == [
             "A releases feed could not be fetched; checking again 1, 3, 8 "
-            "minutes from now, then hourly"
+            "minutes from now, then every 5 minutes until it answers"
         ]
 
     async def test_an_unreachable_app_feed_alone_is_tried_again(self, github, clock):
