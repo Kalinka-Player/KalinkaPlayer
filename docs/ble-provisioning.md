@@ -311,7 +311,10 @@ takes, so a streamer can join a network without a DHCP server:
 ```
 
 Without it, or with `{"method":"auto"}`, the address comes from DHCP. Settings
-that would not work are refused as an invalid request. Send a fixed address only
+that would not work are refused as an invalid request. When they name a gateway,
+it must answer on the network joined within ten seconds; otherwise the join
+fails as `no_address` and rolls back. Without one, a wrong address cannot be
+told from a right one. Send a fixed address only
 when capability bit 5 is set: a streamer without it that predates the field
 ignores it and joins by DHCP, and one on DietPi's networking refuses the join.
 
