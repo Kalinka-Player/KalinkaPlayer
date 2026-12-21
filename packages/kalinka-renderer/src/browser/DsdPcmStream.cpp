@@ -38,7 +38,8 @@ StreamAudioFormat rawTransport(unsigned rate, unsigned channels) {
 } // namespace
 
 std::unique_ptr<DsdPcmStream>
-DsdPcmStream::open(std::span<const uint8_t> head) {
+DsdPcmStream::open(std::span<const uint8_t> head, const std::string &rate,
+                   const std::string &filter) {
   std::unique_ptr<DsdPcmStream> stream(new DsdPcmStream());
   SpanReader reader(head);
   ContainerFormat::Header header;
@@ -50,10 +51,12 @@ DsdPcmStream::open(std::span<const uint8_t> head) {
   stream->audioStart = reader.position();
   stream->channels_ = header.info.format.channels;
   stream->dsdRate_ = header.info.format.dsdSampleRate;
-  stream->pcmRate_ = 2 * dsdBaseRate(stream->dsdRate_);
+  stream->pcmRate_ = dsdPcmMultiple(rate).value_or(2) * dsdBaseRate(stream->dsdRate_);
+  const auto lowpass = dsdFilterSetting(filter).value_or(
+      automaticDsdFilter(stream->dsdRate_));
   const DsdToPcm::Spec spec{stream->dsdRate_, stream->pcmRate_,
                             stream->channels_,
-                            automaticDsdFilter(stream->dsdRate_),
+                            lowpass,
                             DsdBitOrder::MsbFirst};
   if (!DsdToPcm::converts(spec))
     throw std::runtime_error(dsdRateName(stream->dsdRate_) +

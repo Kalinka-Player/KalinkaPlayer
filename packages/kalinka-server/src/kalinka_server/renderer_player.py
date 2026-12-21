@@ -31,7 +31,7 @@ from dataclasses import replace
 from typing import Any, Awaitable, Callable, Optional
 
 from kalinka_plugin_sdk.direct_playback import OutputUnavailable
-from kalinka_plugin_sdk.inputmodule import DirectUrl, TrackSource
+from kalinka_plugin_sdk.inputmodule import DirectUrl, DiscImage, TrackSource
 from kalinka_plugin_sdk.live_audio import LiveAudioRef
 
 from .config_model import KalinkaConfig
@@ -49,7 +49,7 @@ from .renderer_sessions import (
 )
 from .renderer_state import StateChange
 from .repackaged_sources import RepackagedSources, repackaged_url
-from .source_delivery import repackaged_format, unplayable_reason
+from .source_delivery import playable_image, repackaged_format, unplayable_reason
 from .stream_state import (
     AudioGraphNodeState,
     StateMonitor,
@@ -124,7 +124,7 @@ class RendererPlayer:
         self._interrupted: Optional[Callable[[int], Any]] = None
         self._session_lost: Optional[Callable[[Optional[CloseReason]], Any]] = None
         # What each live stream was addressed as — minted per renderer, here.
-        self._stream_uris: dict[int, str] = {}
+        self._streams: dict[int, tuple[str, Optional[DiscImage]]] = {}
         # Commands are applied strictly in call order by one sender task.
         self._ops: asyncio.Queue = asyncio.Queue()
         self._sender_task: Optional[asyncio.Task] = None
@@ -143,7 +143,13 @@ class RendererPlayer:
         """Where the renderer is fetching this stream from, while it holds it."""
         if stream_id is None:
             return None
-        return self._stream_uris.get(stream_id)
+        stream = self._streams.get(stream_id)
+        return stream[0] if stream else None
+
+    def stream_image(self, stream_id: Optional[int]) -> Optional[DiscImage]:
+        """The disc fetched for this stream, when the renderer took that option."""
+        stream = self._streams.get(stream_id) if stream_id is not None else None
+        return stream[1] if stream else None
 
     def unplayable_reason(self, source: TrackSource) -> Optional[str]:
         """Why the renderer an append would go to cannot play ``source``, fit
@@ -288,20 +294,24 @@ class RendererPlayer:
                 self._live_routes[stream_id] = route
                 uri = route_url(record.server_addr, route)
                 mime_type = source.format or ""
+                image = None
             else:
                 session = await self._ensure_session()
-                uri, mime_type = self._deliver(stream_id, source, session.renderer_id)
+                uri, mime_type, image = self._deliver(stream_id, source, session.renderer_id)
+            # The renderer can announce the source before enqueue returns.
+            self._streams[stream_id] = (uri, image)
             try:
                 await session.enqueue_source(
                     uri,
                     mime_type=mime_type,
                     source_token=to_source_token(stream_id),
                     start_offset_ms=start_offset_ms,
+                    image=image,
                 )
             except BaseException:
+                self._streams.pop(stream_id, None)
                 self._retire_routes(stream_id)
                 raise
-            self._stream_uris[stream_id] = uri
             return
         if op == "stop":
             await self._release(synthesize_stopped=True)
@@ -313,11 +323,11 @@ class RendererPlayer:
             return
         if op == "remove":
             self._retire_routes(args[0])
-            self._stream_uris.pop(args[0], None)
+            self._streams.pop(args[0], None)
             await session.remove_source(to_source_token(args[0]))
         elif op == "clear_all":
             self._retire_routes()
-            self._stream_uris.clear()
+            self._streams.clear()
             await session.clear_queue()
         elif op == "pause":
             await session.pause()
@@ -367,16 +377,25 @@ class RendererPlayer:
 
     def _deliver(
         self, stream_id: int, source: TrackSource, renderer_id: str
-    ) -> tuple[str, str]:
+    ) -> tuple[str, str, Optional[DiscImage]]:
         """Where this renderer fetches the source, and in what container: its
         own, unless the renderer needs it in another this server can serve."""
+        record = self._registry.get(renderer_id)
+        if record is not None and record.server_addr is not None:
+            image = playable_image(source, record)
+            if image is not None:
+                return (
+                    content_url(record.server_addr, image.asset.module, image.asset.asset_id),
+                    image.format,
+                    image,
+                )
         container = self._repackaged_format(source, renderer_id)
         if container is None:
-            return self._resolve_uri(source, renderer_id), source.format or ""
+            return self._resolve_uri(source, renderer_id), source.format or "", None
         route_id = self._repackaged.bind(source).id
         self._repackaged_routes[stream_id] = route_id
         server_addr = self._registry.get(renderer_id).server_addr
-        return repackaged_url(server_addr, route_id), container
+        return repackaged_url(server_addr, route_id), container, None
 
     def _resolve_uri(self, source: TrackSource, renderer_id: str) -> str:
         """The URI this renderer should fetch the source from.
@@ -447,7 +466,7 @@ class RendererPlayer:
     async def _release(self, synthesize_stopped: bool) -> None:
         self._retire_routes()
         self._cancel_release()
-        self._stream_uris.clear()
+        self._streams.clear()
         session, self._session = self._session, None
         if session is not None:
             self._registry.session_released(session.renderer_id)

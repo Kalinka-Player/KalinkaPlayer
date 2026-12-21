@@ -1,4 +1,5 @@
 #include "AudioGraphHttpStream.h"
+#include "AudioStreamSwitcher.h"
 #include "FileInputNode.h"
 #include "FlacStreamDecoder.h"
 
@@ -25,6 +26,96 @@ protected:
 };
 
 TEST_F(FlacStreamDecoderTest, constructor_destructor) {}
+
+TEST_F(FlacStreamDecoderTest, QueuedCueTracksMatchContinuousHttpFlac) {
+  using namespace std::chrono_literals;
+  const auto path = testFile("tone440.flac");
+  FlacStreamDecoder reference(0, bufferSize);
+  reference.connectTo(std::make_shared<FileInputNode>(0, path));
+  const auto all = container_test::drain(reference);
+  ASSERT_EQ(all.size(), 44100 * 4);
+
+  LocalHttpServer server(path);
+  auto track = [&](StreamId id, FrameRange range) {
+    // Less than one FLAC block. Preparing a seek must not need a reader.
+    auto decoder = std::make_shared<FlacStreamDecoder>(id, 256);
+    decoder->connectTo(std::make_shared<AudioGraphHttpStream>(
+                           id, server.url("/ranged"), 32768, 16384),
+                       range);
+    return decoder;
+  };
+  constexpr size_t join = 17 * 588; // A CD sector inside a FLAC block.
+  auto first = track(1, {0, join, 44100});
+  auto second = track(2, {join, 44100, 44100});
+  AudioStreamSwitcher queue;
+  queue.connectTo(first);
+  queue.connectTo(second);
+  for (auto &decoder : {first, second}) {
+    ASSERT_GE(decoder->waitForDataFor({}, 3s, 4), 4u);
+    const auto state = decoder->getState();
+    ASSERT_EQ(state.state, AudioGraphNodeState::STREAMING);
+    ASSERT_TRUE(state.streamInfo);
+    EXPECT_EQ(state.streamInfo->streamSize,
+              decoder == first ? join : 44100 - join);
+    EXPECT_EQ(decoder->streamReadPosition(), 0);
+  }
+
+  std::vector<uint8_t> heard;
+  std::array<uint8_t, 1024> data;
+  const auto deadline = std::chrono::steady_clock::now() + 3s;
+  while (std::chrono::steady_clock::now() < deadline) {
+    const auto state = queue.getState().state;
+    if (state == AudioGraphNodeState::FINISHED)
+      break;
+    if (state == AudioGraphNodeState::SOURCE_CHANGED)
+      queue.acceptSourceChange();
+    if (queue.waitForDataFor({}, 50ms, 4)) {
+      const auto bytes = queue.read(data.data(), data.size());
+      heard.insert(heard.end(), data.begin(), data.begin() + bytes);
+    }
+  }
+  EXPECT_EQ(queue.getState().state, AudioGraphNodeState::FINISHED);
+  EXPECT_EQ(first->streamReadPosition(), join);
+  EXPECT_EQ(second->streamReadPosition(), 44100 - join);
+  EXPECT_EQ(heard, all);
+  queue.disconnect(first);
+  queue.disconnect(second);
+}
+
+TEST_F(FlacStreamDecoderTest, CueResumeAndSeekAreTrackRelative) {
+  const auto path = testFile("tone440.flac");
+  FlacStreamDecoder reference(0, bufferSize);
+  reference.connectTo(std::make_shared<FileInputNode>(0, path));
+  const auto all = container_test::drain(reference);
+  ASSERT_EQ(all.size(), 44100 * 4);
+  constexpr FrameRange range{10001, 25003, 44100};
+  FlacStreamDecoder track(1, 512, 100);
+  track.connectTo(std::make_shared<FileInputNode>(1, path), range);
+  auto check = [&](size_t relative) {
+    EXPECT_EQ(container_test::drain(track),
+              std::vector<uint8_t>(all.begin() + (range.start + relative) * 4,
+                                   all.begin() + range.end * 4));
+    EXPECT_EQ(track.streamReadPosition(), range.end - range.start);
+  };
+  check(4410);
+  for (const size_t frame : {15001u, 42000u, 0u, 9876u}) {
+    const auto clamped = std::min<size_t>(frame, range.end - range.start);
+    ASSERT_EQ(track.seekTo(frame), clamped);
+    check(clamped);
+  }
+}
+
+TEST_F(FlacStreamDecoderTest, InvalidCueRangeFailsBeforeOutput) {
+  for (FrameRange range :
+       {FrameRange{1, 1, 44100}, FrameRange{7, 1, 44100},
+        FrameRange{0, 44101, 44100}, FrameRange{0, 10, 48000}}) {
+    FlacStreamDecoder track(1, bufferSize);
+    track.connectTo(
+        std::make_shared<FileInputNode>(1, testFile("tone440.flac")), range);
+    EXPECT_TRUE(container_test::drain(track).empty());
+    EXPECT_EQ(track.getState().state, AudioGraphNodeState::ERROR);
+  }
+}
 
 TEST_F(FlacStreamDecoderTest, connectTo) {
   auto flacStreamDecoder = std::make_shared<FlacStreamDecoder>(1, bufferSize);

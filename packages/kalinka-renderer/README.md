@@ -206,8 +206,15 @@ resume, a seek, or once a request has succeeded, fails the track.
 ### The browser's DSD converter
 
 A browser renderer converts DSD with this renderer's own reader, converter and
-quantiser, built to WebAssembly from [wasm/](wasm/) with Emscripten. The app
-keeps the built module and rebuilds it from a checkout of this repo:
+quantiser, built to WebAssembly from [wasm/](wasm/) with Emscripten. The
+browser passes the PCM rate multiple, filter and gain to `kdsd_open_config`.
+The original `kdsd_open` entry point keeps the browser defaults of twice the
+base rate, automatic filter and safe gain. `kdsd_pcm` returns interleaved
+24-bit samples in signed 32-bit integers for Web Audio. The browser worker
+normalises and separates the channels before scheduling them.
+
+The app keeps the compiled module. Rebuild it from the renderer directory
+with Emscripten active.
 
 ```sh
 source /path/to/emsdk/emsdk_env.sh

@@ -7,6 +7,13 @@
 #include <optional>
 #include <string>
 
+/// A half-open interval of decoded frames in the original file.
+struct FrameRange {
+  uint64_t start;
+  uint64_t end;
+  unsigned sampleRate;
+};
+
 /// @brief Defines the type of the stream.
 enum StreamType {
   // Indicates that the stream is a sequence of bytes

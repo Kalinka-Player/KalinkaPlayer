@@ -23,12 +23,15 @@ from kalinka_plugin_sdk.datamodel import (
 from kalinka_plugin_sdk.inputmodule import (
     DirectUrl,
     ModuleAsset,
+    DiscImage,
     TrackSource,
 )
 from kalinka_server.config_model import KalinkaConfig
 from kalinka_server.playqueue import PlayQueueImpl
+from kalinka_server.renderer_proto import renderer_pb2 as pb
 from kalinka_server.renderer_registry import RendererRegistry
 from kalinka_server.renderer_sessions import SessionPool
+from kalinka_server.renderer_ws_handler import _capabilities
 
 from tests.fake_track_sources import FakeTrackSources
 from tests.sim_renderer import SimRenderer
@@ -124,6 +127,58 @@ async def test_the_same_asset_follows_the_renderer_it_moves_to(renderers, queue)
 
     assert _sources(first)[0].uri.startswith("http://10.0.0.1:8000/")
     assert _sources(second)[0].uri == "http://192.168.5.4:8000/content/localfiles/1"
+
+
+async def test_disc_boundaries_only_go_to_a_renderer_that_honours_them(
+    renderers, queue, sources
+):
+    registry, _pool, first, second = renderers
+    for renderer_id, ranges in [("rid-a", True), ("rid-b", False)]:
+        registry.get(renderer_id).capabilities = _capabilities(
+            pb.Capabilities(formats=[
+                pb.MediaFormat(media_type="audio/flac", frame_ranges=ranges),
+                pb.MediaFormat(media_type="audio/wav", frame_ranges=not ranges),
+            ])
+        )
+    track = _asset_track()
+
+    async def cue():
+        return TrackSource(
+            source=ModuleAsset(module="localfiles", asset_id="track2"),
+            format="audio/wav",
+            audio_codec="pcm",
+            disc_image=DiscImage(
+                asset=ModuleAsset(module="localfiles", asset_id="disc"),
+                format="audio/flac",
+                audio_codec="flac",
+                start_frame=45864,
+                end_frame=107604,
+                sample_rate_hz=44100,
+            ),
+        )
+
+    sources.serve(track.id, cue)
+    await queue.add([track])
+    await queue.play()
+    await asyncio.sleep(0.2)
+    native = _sources(first)[0]
+    assert native.uri == "http://10.0.0.1:8000/content/localfiles/disc"
+    assert native.mime_type == "audio/flac"
+    state = await queue.get_playback_state()
+    assert (state.mime_type, state.audio_codec) == ("audio/flac", "flac")
+    assert native.start_offset_ms == 0
+    assert native.frame_range == pb.FrameRange(
+        start_frame=45864, end_frame=107604, sample_rate_hz=44100
+    )
+
+    await queue.switch_renderer("rid-b")
+    await asyncio.sleep(0.2)
+    fallback = _sources(second)[0]
+    assert fallback.uri == "http://192.168.5.4:8000/content/localfiles/track2"
+    assert fallback.mime_type == "audio/wav"
+    state = await queue.get_playback_state()
+    assert (state.mime_type, state.audio_codec) == ("audio/wav", "pcm")
+    assert not fallback.HasField("frame_range")
 
 
 async def test_a_direct_url_reaches_the_renderer_untouched(renderers, queue, sources):

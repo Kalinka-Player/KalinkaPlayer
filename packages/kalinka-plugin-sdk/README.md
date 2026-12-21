@@ -214,6 +214,15 @@ GPL-3.0-or-later
 Please refer to the main Kalinka Player repository for contribution guidelines.
 
 
+## Tracks in a shared disc image (SDK 3.29)
+
+For a CUE track, a module can supply a `TrackSource.disc_image` alongside
+the ordinary single-track source. Give `DiscImage` the shared module asset,
+its MIME type, the sample rate in Hz and the first and exclusive end frame.
+Count decoded sample frames at the original rate. Adjacent tracks share the
+same boundary. The server selects the image when the renderer supports exact
+frame ranges for that format. Otherwise it uses the single-track source.
+
 ## Live receiver audio (SDK 3.21)
 
 Bluetooth/AirPlay-style inputs can publish decoded PCM through

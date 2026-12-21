@@ -35,6 +35,7 @@ void FlacStreamDecoder::forget() {
   }
   flacInfo.reset();
   atEnd = false;
+  converted.clear();
 }
 
 StreamInfo FlacStreamDecoder::open() {
@@ -62,7 +63,13 @@ bool FlacStreamDecoder::decodeNext() {
   if (atEnd) {
     return false;
   }
-  check(process_single(), "decode");
+  // seek_absolute can deliver the first partial block inside its callback.
+  if (converted.empty())
+    check(process_single(), "decode");
+  if (!converted.empty()) {
+    write(converted);
+    converted.clear();
+  }
   return get_state() != FLAC__STREAM_DECODER_END_OF_STREAM;
 }
 
@@ -70,6 +77,7 @@ void FlacStreamDecoder::seekSource(uint64_t frame) {
   // libFLAC reads its way to the target, which a stalled source can hold up:
   // the seek is answered now, and a later one can cut it short.
   answerSeek();
+  converted.clear();
   atEnd = flacInfo->total_samples && frame >= flacInfo->total_samples;
   if (atEnd) {
     return;
@@ -92,11 +100,8 @@ FlacStreamDecoder::write_callback(const ::FLAC__Frame *frame,
     const auto format = bitsToFormat(frame->header.bits_per_sample);
     const auto blockSize = frame->header.blocksize;
     const auto bytes = sampleSize(format) * blockSize * frame->header.channels;
-    if (bytes > converted.size()) {
-      converted.resize(bytes);
-    }
+    converted.resize(bytes);
     convertToFormat(converted.data(), buffer, blockSize, format);
-    write(std::span(converted.data(), bytes));
     return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
   } catch (...) {
     keepCallbackFailure();

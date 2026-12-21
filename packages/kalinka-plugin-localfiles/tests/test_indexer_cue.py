@@ -355,7 +355,21 @@ async def test_album_playback_and_clap_use_identical_track_windows(indexer, suff
     module._music_folders = [str(music)]
     infos = await module.get_track_info(ids)
     assert [i.metadata.title for i in infos] == ["First", "Second"]
-    assert [(await i.source_retriever()).format for i in infos] == ["audio/wav"] * 2
+    sources = [await i.source_retriever() for i in infos]
+    assert [s.format for s in sources] == ["audio/wav"] * 2
+    left, right = [s.disc_image for s in sources]
+    assert left.asset == right.asset
+    assert left.sample_rate_hz == right.sample_rate_hz == 44100
+    assert left.start_frame == 0
+    assert left.end_frame == right.start_frame == 78 * 588
+    assert right.end_frame == len(samples)
+    disc = await module.get_content_info(left.asset.asset_id)
+    assert disc.mime_type == left.format == right.format
+    if suffix == "flac":
+        assert disc.mime_type == "audio/flac"
+        assert str(disc.local_path) == str(image)
+    else:
+        assert disc.mime_type == "audio/wav"
 
     storage = fi.storage.for_path(str(image))
     opens, seeks = [], []
@@ -417,6 +431,13 @@ async def test_album_playback_and_clap_use_identical_track_windows(indexer, suff
         response = await client.get(f"/content/localfiles/{ids[1]}", headers={"Range": "bytes=45-51"})
         assert response.status_code == 206
         assert response.content == audio[1][1:8]
+        response = await client.get(f"/content/localfiles/{left.asset.asset_id}")
+        assert response.status_code == 200
+        if suffix == "bin":
+            assert response.content[:4] == b"RIFF"
+            assert response.content[44:] == image.read_bytes()
+        else:
+            assert response.content == image.read_bytes()
 
     class Encoder:
         def get_audio_embedding(self, stream):
@@ -480,6 +501,8 @@ async def test_cue_edits_and_removal_reconcile_the_image(indexer):
 @pytest.mark.asyncio
 async def test_mixed_mode_bin_excludes_data_and_its_pregap(indexer):
     from kalinka_plugin_localfiles.cue_audio import CueSegment, CueWave, open_pcm
+    from kalinka_plugin_localfiles.input_module_db import LocalFilesInputModuleDb
+    from kalinka_plugin_localfiles.localfiles import LocalFilesInputModule
 
     fi, music, config = indexer
     image = music / "mixed.bin"
@@ -493,6 +516,11 @@ async def test_mixed_mode_bin_excludes_data_and_its_pregap(indexer):
     await fi.process_file(str(image))
     rows = sorted(await fi.db_manager.get_all_tracks(), key=lambda row: row["track_number"])
     assert [r["track_number"] for r in rows] == [1, 3]
+    db = LocalFilesInputModuleDb(config)
+    module = LocalFilesInputModule(config, db, storage_source=lambda: fi.storage)
+    module._music_folders = [str(music)]
+    assert (await module.get_track_source(rows[0]["id"])).disc_image is None
+    assert await module.get_content_info("image_" + rows[0]["cue_file_id"]) is None
     storage = fi.storage.for_path(str(image))
     for row, sample in zip(rows, [b"A", b"B"]):
         with CueWave(CueSegment.decode(row["cue_segment"]), open_pcm(storage, str(image))) as stream:
@@ -615,22 +643,33 @@ async def test_high_resolution_cue_serves_source_precision(indexer, suffix, subt
     tracks = sorted(await fi.db_manager.get_all_tracks(), key=lambda r: r["track_number"])
     boundary = rate * 30 // 75
     assert len(tracks) == 2
+    source = await module.get_track_source(tracks[1]["id"])
+    assert source.disc_image.start_frame == boundary
+    assert source.disc_image.end_frame == rate
+    assert source.disc_image.sample_rate_hz == rate
+    disc = await module.get_content_info(source.disc_image.asset.asset_id)
+    assert str(disc.local_path) == str(image)
     for track, reference in zip(tracks, [samples[:boundary], samples[boundary:]]):
+        width = precision // 8
+        expected = reference.astype("<i4").view("u1").reshape(-1, 4)[:, -width:].tobytes()
         content = await module.get_content_info(track["id"])
         with content.reader() as wav:
             prefix = wav.read(20)
             fmt = wav.read(struct.unpack_from("<I", prefix, 16)[0])
-            assert struct.unpack_from("<HHIIHH", fmt) == (
-                0xfffe if precision == 24 else 1, 2, rate, rate * 8, 8, 32
+            # Chromium rejects 24 valid bits in a 32-bit WAV container.
+            assert struct.unpack("<HHIIHH", fmt) == (
+                1, 2, rate, rate * 2 * width, 2 * width, precision
             )
-            if precision == 24:
-                assert struct.unpack_from("<HH", fmt, 16) == (22, precision)
-                assert fmt[24:] == bytes.fromhex("0100000000001000800000aa00389b71")
-            assert wav.read(8) == struct.pack("<4sI", b"data", reference.nbytes)
+            assert wav.read(8) == struct.pack("<4sI", b"data", len(expected))
             data_offset = wav.tell()
-            assert content.size == data_offset + reference.nbytes
+            assert content.size == data_offset + len(expected)
             assert struct.unpack_from("<I", prefix, 4)[0] == content.size - 8
-            assert wav.read() == reference.tobytes()
+            assert wav.read(1) + wav.read(7) + wav.read() == expected
             wav.seek(data_offset - 2)
-            assert wav.read(7) == struct.pack("<I", reference.nbytes)[-2:] + reference.tobytes()[:5]
+            assert wav.read(7) == struct.pack("<I", len(expected))[-2:] + expected[:5]
+            wav.seek(data_offset + 101)
+            assert wav.read(17) == expected[101:118]
+            wav.seek(-5, 2)
+            assert wav.read(10) == expected[-5:]
+            assert wav.read() == b""
     fi.storage.close()

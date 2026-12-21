@@ -83,12 +83,12 @@ class CueReaders(ReaderPool):
         self._guards = WeakValueDictionary()
         self._guards_lock = threading.Lock()
 
-    def wave(self, path, size, segment, measured, header):
+    def wave(self, path, size, segment, measured, layout):
         with self._guards_lock:
             guard = self._guards.get(path)
             if guard is None:
                 guard = self._guards[path] = threading.Lock()
-        return CueWave(segment, _Cursor(self, path, size, measured, guard), header=header)
+        return CueWave(segment, _Cursor(self, path, size, measured, guard), layout=layout)
 
 
 class _Cursor(io.RawIOBase):

@@ -457,8 +457,14 @@ before relying on multi-interface discovery.
   - `Resume` is the inverse of `Pause` and nothing more: holding no source,
     there is nothing to resume.
   - `Stop` closes the device; `ClearQueue` drops everything but keeps it open.
-  - `Source.start_offset_ms` begins the stream partway in without a seek behind
-    it. Positions you report stay **absolute in the stream**.
+  - `Source.start_offset_ms` resumes playback within the track.
+  - A renderer that advertises `MediaFormat.frame_ranges` can receive a
+    shared disc URL and a `Source.frame_range` for each track. Check the
+    sample rate and bounds, then seek during preparation. Play from
+    `start_frame` up to but excluding `end_frame`. Apply the resume offset
+    relative to the start. Duration, positions and later seeks all use this
+    track's timeline. Each queued track has its own token and can prebuffer
+    while the preceding track plays.
   - `Source.source_token` is Core-assigned and opaque. Echo it back on every
     state message about that source; never infer which source a state belongs
     to from ordering.

@@ -105,7 +105,7 @@ def _capabilities(capabilities: pb.Capabilities) -> RendererCapabilities:
         spectrum=capabilities.spectrum,
         formats=PlayableFormats(
             tuple(
-                MediaFormat(entry.media_type, tuple(entry.codecs))
+                MediaFormat(entry.media_type, tuple(entry.codecs), entry.frame_ranges)
                 for entry in capabilities.formats
             )
         ),

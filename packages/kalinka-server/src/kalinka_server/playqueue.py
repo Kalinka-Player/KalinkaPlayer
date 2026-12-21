@@ -445,8 +445,9 @@ class PlayQueueImpl(PlayQueueController):
             return
         track_source, self.current_stream_id = entry
         self.current_track_id = index
-        self.current_format = track_source.format
-        self.current_audio_codec = track_source.audio_codec
+        media = self._track_player.stream_image(self.current_stream_id) or track_source
+        self.current_format = media.format
+        self.current_audio_codec = media.audio_codec
         self._request_more_tracks()
 
     def stream_duration_ms(self, stream_id: Optional[int]) -> Optional[int]:
@@ -899,6 +900,7 @@ class PlayQueueImpl(PlayQueueController):
         self.current_track_id = min(self.current_track_id, len(self.track_list) - 1)
         if self.current_track_id < 0:
             self.current_track_id = 0
+        self._schedule_missing_successor()
         self.event_emitter.dispatch(TracksRemovedEvent(indices=tracks))
         if prev_track_id != self.current_track_id or prev_track_id in tracks:
             self._notify_track_change()
@@ -1356,9 +1358,26 @@ class PlayQueueImpl(PlayQueueController):
             nxt = 0
         return nxt
 
+    def _schedule_missing_successor(self) -> None:
+        # A queue edit can remove the prepared track or supply the first
+        # successor after the timer already fired at the end of the queue.
+        # The current stream need not report another position before it ends.
+        if (
+            self.current_stream_id is None
+            or self.prepared_tracks
+            or self._resolution.active
+            or self._next_index() not in range(len(self.track_list))
+            or (self._prefetch_task is not None and not self._prefetch_task.done())
+        ):
+            return
+        state = self._track_player.get_state()
+        if state.state == AudioGraphNodeState.STREAMING and state.stream_id == self.current_stream_id:
+            self._setup_prefetch_timer(state)
+
     def _revalidate_prefetched_next(self) -> None:
         """After a structural change, drop any prefetched stream that is no
         longer the correct next track and re-prefetch the right one."""
+        self._schedule_missing_successor()
         expected_next = self._next_index()
         for idx in list(self.prepared_tracks.keys()):
             if idx == self.current_track_id:

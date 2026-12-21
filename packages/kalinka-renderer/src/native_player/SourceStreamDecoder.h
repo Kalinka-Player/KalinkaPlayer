@@ -19,6 +19,9 @@ class SourceStreamDecoder : public BufferedStreamDecoder,
                             public AudioGraphInputNode {
 public:
   void connectTo(std::shared_ptr<AudioGraphOutputNode> source) final;
+  /// Present only the selected frames, with a track-relative clock.
+  void connectTo(std::shared_ptr<AudioGraphOutputNode> source,
+                 std::optional<FrameRange> range);
   void disconnect(std::shared_ptr<AudioGraphOutputNode> source) final;
 
 protected:

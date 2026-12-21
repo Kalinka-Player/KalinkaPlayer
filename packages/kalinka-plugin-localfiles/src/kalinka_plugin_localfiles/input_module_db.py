@@ -863,6 +863,36 @@ class LocalFilesInputModuleDb:
         finally:
             conn.close()
 
+    def get_cue_image(self, file_id: str) -> Optional[Dict]:
+        """The shared file behind a CUE, with a PCM envelope for audio-only BINs."""
+        conn = self._get_connection()
+        try:
+            rows = conn.execute(
+                "SELECT t.file_path, t.file_size, t.cue_segment FROM library_file f "
+                "JOIN tracks t ON t.file_path = f.current_path AND t.cue_file_id = f.file_id "
+                "WHERE f.file_id = ? AND t.cue_segment IS NOT NULL",
+                (file_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        if not rows:
+            return None
+        path, size, _ = rows[0]
+        if path.lower().endswith((".flac", ".wav", ".wave")):
+            return {"file_path": path}
+        if not path.lower().endswith(".bin"):
+            return None
+        # Never expose the data sectors or skipped gaps of a mixed-mode image.
+        end = 0
+        for segment in sorted((CueSegment.decode(r[2]) for r in rows), key=lambda s: s.start):
+            if segment.start != end:
+                return None
+            end = segment.end
+        disc = CueSegment(0, end, 44100, 2, "int16")
+        if disc.data_size != size or size > 0xffffffff - 36:
+            return None
+        return {"file_path": path, "cue_segment": disc.encode()}
+
     def get_root_signature(self, root: str) -> Optional[str]:
         """The mount identity the indexer recorded for a music root, or None.
         Lets the playback path tell an unmounted static share (identity

@@ -150,12 +150,13 @@ struct PlayedContainer {
   // The codecs decoded inside it, where it holds more than one.
   std::vector<const char *> codecs = {};
   bool dsd = false;
+  bool frameRanges = false;
 };
 
 const std::vector<PlayedContainer> kPlayedContainers = {
-    {"audio/flac"},
+    {"audio/flac", {}, false, true},
     {"audio/mpeg"},
-    {"audio/wav"},
+    {"audio/wav", {}, false, true},
     {"audio/ogg", {"vorbis"}},
     {"audio/mp4", {"aac", "flac", "alac"}},
     {"audio/aac"},
@@ -1219,8 +1220,14 @@ void NativePlayer::reportUnavailable(const char *command) {
 StreamId NativePlayer::appendSource(const renderer_pb::Source &source) {
   const StreamId id = nextStreamId_++;
   sources_.push_back(TrackedSource{source, id});
-  player_->append(id, source.uri(), formatOf(source),
-                  source.start_offset_ms());
+  std::optional<FrameRange> range;
+  if (source.has_frame_range()) {
+    const auto &frames = source.frame_range();
+    range = FrameRange{frames.start_frame(), frames.end_frame(),
+                       frames.sample_rate_hz()};
+  }
+  player_->append(id, source.uri(), formatOf(source), source.start_offset_ms(),
+                  range);
   return id;
 }
 
@@ -2023,6 +2030,7 @@ void NativePlayer::fillCapabilities(renderer_pb::Capabilities &out) const {
     }
     renderer_pb::MediaFormat *format = out.add_formats();
     format->set_media_type(container.mediaType);
+    format->set_frame_ranges(container.frameRanges);
     for (const char *codec : container.codecs) {
       format->add_codecs(codec);
     }

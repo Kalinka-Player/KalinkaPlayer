@@ -36,6 +36,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, Optional
 
+from kalinka_plugin_sdk.inputmodule import DiscImage
+
 from . import renderer_state
 from .renderer_link import RendererLink
 from .renderer_proto import renderer_pb2 as pb
@@ -110,12 +112,17 @@ class SessionVolumePolicy:
 
 
 def _fill_source(
-    source, uri: str, mime_type: str, source_token: str, start_offset_ms: int
+    source, uri: str, mime_type: str, source_token: str, start_offset_ms: int,
+    image: Optional[DiscImage],
 ) -> None:
     source.uri = uri
     source.mime_type = mime_type
     source.source_token = source_token
     source.start_offset_ms = start_offset_ms
+    if image is not None:
+        source.frame_range.start_frame = image.start_frame
+        source.frame_range.end_frame = image.end_frame
+        source.frame_range.sample_rate_hz = image.sample_rate_hz
 
 
 def _fanout(callbacks, args: tuple, what: str) -> None:
@@ -203,6 +210,7 @@ class PlaybackSession:
         mime_type: str = "",
         source_token: str = "",
         start_offset_ms: int = 0,
+        image: Optional[DiscImage] = None,
     ) -> None:
         """Replace what is playing — append() plus removal of the old stream."""
         command = pb.Command()
@@ -212,6 +220,7 @@ class PlaybackSession:
             mime_type,
             source_token,
             start_offset_ms,
+            image,
         )
         await self._send(command)
 
@@ -222,6 +231,7 @@ class PlaybackSession:
         mime_type: str = "",
         source_token: str = "",
         start_offset_ms: int = 0,
+        image: Optional[DiscImage] = None,
     ) -> None:
         """Prefetch for a gapless switch — append() alongside the current source."""
         command = pb.Command()
@@ -231,6 +241,7 @@ class PlaybackSession:
             mime_type,
             source_token,
             start_offset_ms,
+            image,
         )
         await self._send(command)
 

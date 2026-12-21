@@ -55,7 +55,8 @@ public:
   // seek follows the append.
   void append(StreamId id, const std::string &url,
               const AudioFormat format = AudioFormat::FormatFlac,
-              size_t startOffsetMs = 0);
+              size_t startOffsetMs = 0,
+              std::optional<FrameRange> range = std::nullopt);
 
   // Remove a stream from the playback queue by StreamId.
   void remove(StreamId id);
