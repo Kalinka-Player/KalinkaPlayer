@@ -426,7 +426,7 @@ class TestUpdateChecker:
             monkeypatch,
             installed="0.1.0",
         )
-        assert asyncio.run(checker.check_now()) == "3.3.0"
+        asyncio.run(checker.check_now())
         assert checker.latest == "3.3.0"
         assert checker.latest_renderer == "0.2.0"
         assert checker.installed_renderer == "0.1.0"
@@ -440,7 +440,7 @@ class TestUpdateChecker:
 
         async def run():
             await checker.check_now()
-            assert await checker.check_now() is None
+            await checker.check_now()
 
         asyncio.run(run())
         assert checker.latest == "3.3.0"
@@ -691,7 +691,7 @@ class TestRefreshInstalled:
         checker, install, _ = box
         install("supervisor", "0.2.0", 2)
 
-        assert asyncio.run(checker.check_now()) is None
+        assert not asyncio.run(checker.check_now())
 
         assert checker.latest_supervisor == "0.2.0"
         assert not checker.supervisor_update_available()
@@ -725,7 +725,7 @@ class TestBrowserPlayerUpdates:
         checker = self._checker(
             monkeypatch, "0.21.1", [_feed("kalinka-v5.7.0")], [_feed("v0.21.2")]
         )
-        asyncio.run(checker.check_now())
+        assert asyncio.run(checker.check_now())
 
         assert checker.latest == "5.7.0"
         assert checker.latest_web == "0.21.2"
@@ -758,19 +758,33 @@ class TestBrowserPlayerUpdates:
 
         async def run():
             await checker.check_now()
-            await checker.check_now()
+            return await checker.check_now()
 
-        asyncio.run(run())
+        assert not asyncio.run(run())
         assert checker.latest_web == "0.21.2"
         assert checker.web_update_available()
 
     def test_waits_for_a_bundle_target_to_echo(self, monkeypatch):
         checker = self._checker(monkeypatch, "0.21.1", [None], [_feed("v0.21.2")])
-        asyncio.run(checker.check_now())
+        assert not asyncio.run(checker.check_now())
 
         assert checker.latest is None
         assert checker.latest_web == "0.21.2"
         assert not checker.web_update_available()
+
+    def test_a_fetched_feed_without_a_server_release_is_still_an_answer(
+        self, monkeypatch
+    ):
+        # Four trains share the feed's ten entries, so the bundle can fall off.
+        checker = self._checker(
+            monkeypatch,
+            "0.21.1",
+            [_feed("kalinka-renderer-v0.2.0")],
+            [_feed("v0.21.2")],
+        )
+        assert asyncio.run(checker.check_now())
+
+        assert checker.latest is None
 
 
 @asynccontextmanager
@@ -921,25 +935,42 @@ class TestTheSwitch:
 
 
 class _GitHub:
-    """This repository's releases feed, unreachable while ``down``."""
+    """Both releases feeds; a repository in ``down`` does not answer."""
 
     def __init__(self):
-        self.down = True
-        self.asked = 0
+        self.bundle = update_check._repo()
+        self.web = update_check._web_repo()
+        self.down = {self.bundle, self.web}
+        self.feed = _feed("kalinka-v3.3.0", "v0.21.2")
+        self.asked = []
+
+    @property
+    def checks(self):
+        return self.asked.count(self.bundle)
 
     async def fetch_feed(self, repo):
-        self.asked += 1
-        return None if self.down else _feed("kalinka-v3.3.0")
+        self.asked.append(repo)
+        return None if repo in self.down else self.feed
+
+
+def _ladder_reasons(caplog):
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith("A releases feed could not be fetched")
+    ]
 
 
 class TestTheRetryLadder:
-    """A check that reads nothing, as on a box that starts before its network
-    is up, is tried again 1, 3 and 8 minutes later before the hour resumes."""
+    """A check that cannot fetch a releases feed, as on a box that starts
+    before its network is up, is tried again 1, 3 and 8 minutes later before
+    the hour resumes."""
 
     @pytest.fixture
     def github(self, monkeypatch):
         github = _GitHub()
         monkeypatch.setattr(update_check, "_fetch_feed", github.fetch_feed)
+        monkeypatch.setattr(UpdateChecker, "_fetch_web", _FETCH_WEB)
         monkeypatch.setattr(update_check, "installed_renderer_version", lambda: None)
         monkeypatch.setattr(update_check, "installed_supervisor_version", lambda: None)
         return github
@@ -955,11 +986,11 @@ class TestTheRetryLadder:
         async with _ticking(checker):
             await clock.waiting(1)
             assert checker.latest is None
-            github.down = False
+            github.down = set()
             clock.lapse()
             await clock.waiting(2)
 
-        assert github.asked == 2
+        assert github.checks == 2
         assert clock.waits == [60, 3600]
         assert checker.latest == "3.3.0"
 
@@ -974,28 +1005,53 @@ class TestTheRetryLadder:
                 clock.lapse()
             await clock.waiting(5)
 
-        assert github.asked == 5
+        assert github.checks == 5
         assert clock.waits == [60, 120, 300, 3600, 3600]
-        reasons = [
-            r.getMessage()
-            for r in caplog.records
-            if r.getMessage().startswith("No release could be read")
-        ]
-        assert reasons == [
-            "No release could be read; checking again 1, 3, 8 minutes "
-            "from now, then hourly"
+        assert _ladder_reasons(caplog) == [
+            "A releases feed could not be fetched; checking again 1, 3, 8 "
+            "minutes from now, then hourly"
         ]
 
-    async def test_a_check_that_reads_a_release_starts_it_over(self, github, clock):
+    async def test_an_unreachable_app_feed_alone_is_tried_again(self, github, clock):
+        github.down = {github.web}
+        checker = UpdateChecker()
+        async with _ticking(checker):
+            await clock.waiting(1)
+            assert checker.latest == "3.3.0"
+            assert checker.latest_web is None
+            github.down = set()
+            clock.lapse()
+            await clock.waiting(2)
+
+        assert clock.waits == [60, 3600]
+        assert checker.latest_web == "0.21.2"
+
+    async def test_a_feed_without_a_server_release_starts_no_ladder(
+        self, github, clock, caplog
+    ):
+        caplog.set_level("INFO", logger=update_check.__name__)
+        github.down = set()
+        github.feed = _feed("kalinka-renderer-v0.2.0", "v0.21.2")
+        checker = UpdateChecker()
+        async with _ticking(checker):
+            await clock.waiting(1)
+
+        assert clock.waits == [3600]
+        assert checker.latest is None
+        assert _ladder_reasons(caplog) == []
+
+    async def test_a_check_that_fetches_both_feeds_starts_it_over(
+        self, github, clock
+    ):
         checker = UpdateChecker()
         async with _ticking(checker):
             await clock.waiting(1)
             clock.lapse()
             await clock.waiting(2)
-            github.down = False
+            github.down = set()
             clock.lapse()
             await clock.waiting(3)
-            github.down = True
+            github.down = {github.bundle}
             clock.lapse()
             await clock.waiting(4)
 
@@ -1011,7 +1067,7 @@ class TestTheRetryLadder:
             checker.wake()
             await clock.waiting(3)
 
-        assert github.asked == 3
+        assert github.checks == 3
         assert clock.waits == [60, 120, 60]
 
     async def test_switched_off_it_asks_github_nothing_and_waits_the_hour(
@@ -1027,5 +1083,5 @@ class TestTheRetryLadder:
             checker.wake()
             await clock.waiting(3)
 
-        assert github.asked == 1
+        assert sorted(github.asked) == sorted([github.bundle, github.web])
         assert clock.waits == [60, 3600, 3600]
