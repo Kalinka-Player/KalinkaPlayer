@@ -11,6 +11,7 @@ starts. That is a real failure, seen on 4.3.0.
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -38,6 +39,7 @@ def install_dir(tmp_path):
     venv_bin = tmp_path / "venv" / "bin"
     venv_bin.mkdir(parents=True)
     (tmp_path / "wheels").mkdir()
+    (tmp_path / "constraints.txt").symlink_to(BOOTSTRAP.parents[3] / "constraints.txt")
 
     pip = venv_bin / "pip"
     # Fails whenever asked for more than one wheel at once (pip's
@@ -51,7 +53,10 @@ def install_dir(tmp_path):
         "exit 0\n"
     )
     pip.chmod(0o755)
-    (venv_bin / "python").symlink_to(sys.executable)
+    # A symlink outside the test venv loses access to its packaging module.
+    python = venv_bin / "python"
+    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+    python.chmod(0o755)
     return tmp_path
 
 
@@ -71,6 +76,14 @@ def _run(install_dir, wheels, tmp_path):
     )
     calls = log.read_text().splitlines() if log.exists() else []
     return result, calls
+
+
+def test_missing_constraints_stop_bootstrap_before_pip(install_dir, tmp_path):
+    (install_dir / "constraints.txt").unlink()
+    result, calls = _run(install_dir, BUNDLE, tmp_path)
+    assert result.returncode != 0
+    assert "Missing runtime constraints" in result.stderr
+    assert not calls
 
 
 def test_a_stray_wheel_no_longer_costs_the_server_its_startup(
@@ -174,6 +187,34 @@ def _source_release(directory, name, version):
             archive.addfile(member, io.BytesIO(data))
 
 
+def test_external_plugin_must_respect_even_an_absent_optional_library(
+    tmp_path, monkeypatch
+):
+    """Use real pip, a local wheel index and the shipped release constraints."""
+    from kalinka_server.plugin_management import operations
+
+    (tmp_path / "opt/kalinka").mkdir(parents=True)
+    (tmp_path / "opt/kalinka/constraints.txt").symlink_to(BOOTSTRAP.parents[3] / "constraints.txt")
+    monkeypatch.setenv("KALINKA_PREFIX", str(tmp_path))
+    monkeypatch.setattr(operations, "_pip_env", lambda: {
+        "PIP_NO_INDEX": "1",
+        "PIP_FIND_LINKS": str(tmp_path),
+        "PIP_IGNORE_INSTALLED": "1",
+        "PIP_CONFIG_FILE": os.devnull,
+    })
+    _wheel(tmp_path, "tokenizers", "0.23.3")
+    _wheel(tmp_path, "tokenizers", "1.0.0")
+    compatible = _wheel(tmp_path, "demo", "1.0", ["tokenizers>=0.15"])
+    _wheel(tmp_path, "helper", "1.0", ["tokenizers>=1"])
+    incompatible = _wheel(tmp_path, "demo", "2.0", ["helper"])
+
+    report = operations._pip_report(tmp_path / compatible)
+    versions = {i["metadata"]["name"]: i["metadata"]["version"] for i in report["install"]}
+    assert versions == {"demo": "1.0", "tokenizers": "0.23.3"}
+    with pytest.raises(operations.Failure, match="requirements"):
+        operations._pip_report(tmp_path / incompatible)
+
+
 @pytest.mark.parametrize("fallback", [False, True], ids=["batch", "fallback"])
 def test_bootstrap_installs_available_wheels_without_building_sources(
     tmp_path, fallback
@@ -183,6 +224,9 @@ def test_bootstrap_installs_available_wheels_without_building_sources(
     install = tmp_path / "install"
     wheels = install / "wheels"
     wheels.mkdir(parents=True)
+    (install / "constraints.txt").write_text(
+        "bootstrap-dependency==1.0\ntokenizers==0.23.3\nunused-feature==1.0\n"
+    )
     index = tmp_path / "index"
     index.mkdir()
     venv = install / "venv"
@@ -195,6 +239,14 @@ def test_bootstrap_installs_available_wheels_without_building_sources(
     )
     _wheel(wheels, "bootstrap_probe", "1.0", ["bootstrap_dependency>=1"])
     _wheel(index, "bootstrap_dependency", "1.0")
+    _wheel(index, "bootstrap_dependency", "1.1")
+    _wheel(index, "unused_feature", "1.0")
+    _wheel(index, "tokenizers", "0.23.3")
+    old = _wheel(index, "tokenizers", "1.0.0")
+    subprocess.run(
+        [str(venv / "bin" / "pip"), "install", "--no-index", str(index / old)],
+        check=True, capture_output=True, timeout=30,
+    )
     _source_release(index, "bootstrap_dependency", "2.0")
     if fallback:
         broken = _wheel(
@@ -242,6 +294,8 @@ def test_bootstrap_installs_available_wheels_without_building_sources(
     }
     assert packages["bootstrap-probe"] == "1.0"
     assert packages["bootstrap-dependency"] == "1.0"
+    assert packages["tokenizers"] == "0.23.3"
+    assert "unused-feature" not in packages
     assert "bootstrap-source-only" not in packages
     assert "bootstrap-broken-plugin" not in packages
     if fallback:

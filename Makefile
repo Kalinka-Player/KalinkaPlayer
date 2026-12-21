@@ -70,7 +70,7 @@ require-venv:
 ## drift.
 build-env: venv-env
 	@echo "Installing kalinka-plugin-sdk (editable)..."
-	@$(PIP) install --quiet -e packages/kalinka-plugin-sdk
+	@$(PIP) install --quiet --constraint constraints.txt -e packages/kalinka-plugin-sdk
 
 ## One-shot setup: create venv (unless one is active/exists), install sdk +
 ## server + all plugins (editable) and the test and lint tools, and seed the
@@ -81,16 +81,17 @@ build-env: venv-env
 ## undeclared runtime dependency.
 dev-setup: venv-env
 	@echo "Installing sdk, server and plugins (editable)..."
-	@$(PIP) install $(addprefix -e ,$(DEV_PACKAGES))
+	@$(PIP) install --constraint constraints.txt $(addprefix -e ,$(DEV_PACKAGES))
 	@echo "Verifying the server imports (catches missing runtime deps)..."
 	@$(PY) -c "import kalinka_server.__main__" || { \
 		echo "ERROR: kalinka_server failed to import after install — likely an"; \
 		echo "  undeclared runtime dependency. See the traceback above."; \
 		exit 1; }
 	@echo "Installing the test and lint tools (requirements-dev.txt)..."
-	@$(PIP) install --quiet -r requirements-dev.txt
+	@$(PIP) install --quiet --constraint constraints.txt -r requirements-dev.txt
 	@echo "Seeding fakeroot under $(KALINKA_PREFIX)..."
 	@mkdir -p \
+		$(KALINKA_PREFIX)/opt/kalinka \
 		$(KALINKA_PREFIX)/etc/kalinka \
 		$(KALINKA_PREFIX)/var/lib/kalinka \
 		$(KALINKA_PREFIX)/srv/kalinka/music \
@@ -98,6 +99,7 @@ dev-setup: venv-env
 		$(KALINKA_PREFIX)/run/kalinka \
 		$(KALINKA_PREFIX)/var/cache/kalinka/numba \
 		$(KALINKA_PREFIX)/var/cache/kalinka/artwork
+	@cp constraints.txt $(KALINKA_PREFIX)/opt/kalinka/
 	@echo ""
 	@echo "Dev environment ready. Start the server with:  make dev-run"
 	@echo "  config: $(KALINKA_PREFIX)/etc/kalinka/kalinka_conf.cfg"

@@ -140,17 +140,19 @@ class MiniLmOnnx:
             raise FileNotFoundError(
                 f"MiniLM model/tokenizer missing in {self._model_dir}"
             )
+        tokenizer = Tokenizer.from_file(tok_path)
+        tokenizer.enable_truncation(max_length=MAX_TOKENS)
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = 2
         opts.inter_op_num_threads = 1
         opts.enable_cpu_mem_arena = False
         opts.enable_mem_pattern = False
-        self._session = ort.InferenceSession(
+        session = ort.InferenceSession(
             model_path, sess_options=opts, providers=["CPUExecutionProvider"]
         )
-        self._input_names = {i.name for i in self._session.get_inputs()}
-        self._tokenizer = Tokenizer.from_file(tok_path)
-        self._tokenizer.enable_truncation(max_length=MAX_TOKENS)
+        self._input_names = {i.name for i in session.get_inputs()}
+        self._tokenizer = tokenizer
+        self._session = session
         logger.info("MiniLM ONNX encoder loaded from %s", self._model_dir)
 
     def unload(self) -> None:

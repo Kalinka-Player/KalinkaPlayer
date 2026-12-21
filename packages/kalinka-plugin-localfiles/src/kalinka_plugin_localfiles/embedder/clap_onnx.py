@@ -487,22 +487,19 @@ class ClapOnnxModel:
                 f"into {self._model_dir}"
             )
 
+        from tokenizers import Tokenizer
+
+        tokenizer = Tokenizer.from_file(tok_path)
+        tokenizer.enable_truncation(max_length=_TOKEN_MAX_LEN)
+        tokenizer.enable_padding(length=_TOKEN_MAX_LEN, pad_id=1, pad_token="<pad>")
+
         sess_opts = self._session_options()
         providers = ["CPUExecutionProvider"]
-
         self._text_session = ort.InferenceSession(
             text_path, sess_options=sess_opts, providers=providers
         )
+        self._tokenizer = tokenizer
         logger.info("CLAP text ONNX session loaded from %s", text_path)
-
-        from tokenizers import Tokenizer
-
-        self._tokenizer = Tokenizer.from_file(tok_path)
-        self._tokenizer.enable_truncation(max_length=_TOKEN_MAX_LEN)
-        self._tokenizer.enable_padding(
-            length=_TOKEN_MAX_LEN, pad_id=1, pad_token="<pad>"
-        )
-        logger.info("CLAP tokenizer loaded")
 
         # VA (mood) head — best-effort/optional; on failure mood ranking stays
         # off (get_valence_arousal returns None) without breaking CLAP embedding.

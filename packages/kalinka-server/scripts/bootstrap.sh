@@ -43,41 +43,66 @@ fi
 # Install all wheels found in the wheels directory
 shopt -s nullglob
 wheels=( "$WHEELS_DIR"/*.whl )
+constraints="$INSTALL_DIR/constraints.txt"
+if [ ${#wheels[@]} -gt 0 ] && [ ! -r "$constraints" ]; then
+  echo "[bootstrap] Missing runtime constraints: $constraints" >&2
+  exit 1
+fi
+requirements=( "${wheels[@]}" )
 # Only the newest wheel of each package. A hand-copied wheel outlives the deb
 # upgrade beside it; pip refuses the pair, and the singly fallback would then
 # leave whichever came last in glob order installed: 5.9.1+local over 5.10.0.
 # On any failure here every wheel is kept, as before.
-if [ ${#wheels[@]} -gt 1 ] && newest=$("$VENV_DIR/bin/python" - "${wheels[@]}" <<'PY'
+if [ ${#wheels[@]} -gt 0 ] && selected=$("$VENV_DIR/bin/python" - "$constraints" "${wheels[@]}" <<'PY'
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 try:
+    from packaging.requirements import Requirement
     from packaging.utils import parse_wheel_filename
 except ImportError:
+    from pip._vendor.packaging.requirements import Requirement
     from pip._vendor.packaging.utils import parse_wheel_filename
 
+constraints, *wheels = sys.argv[1:]
 best = {}
-for path in sys.argv[1:]:
+for path in wheels:
     try:
-        name, version, *_ = parse_wheel_filename(Path(path).name)
+        name, release, *_ = parse_wheel_filename(Path(path).name)
     except Exception:
-        name, version = path, None
-    if name not in best or (version is not None and version > best[name][0]):
-        best[name] = (version, path)
+        name, release = path, None
+    if name not in best or (release is not None and release > best[name][0]):
+        best[name] = (release, path)
 kept = {path for _, path in best.values()}
-for path in sys.argv[1:]:
+for path in wheels:
     if path in kept:
         print(path)
     else:
         print(f"[bootstrap] ignoring older {Path(path).name}", file=sys.stderr)
+
+# pip only applies constraints to packages it resolves. Include previously
+# enabled features that drifted, without installing any unused features.
+for line in Path(constraints).read_text().splitlines():
+    if not line.strip() or line.startswith("#"):
+        continue
+    req = Requirement(line)
+    if req.marker and not req.marker.evaluate():
+        continue
+    try:
+        installed = version(req.name)
+    except PackageNotFoundError:
+        continue
+    if installed not in req.specifier:
+        print(req.name)
 PY
 ); then
-  mapfile -t wheels <<<"$newest"
+  mapfile -t requirements <<<"$selected"
 fi
 if [ ${#wheels[@]} -gt 0 ]; then
-  echo "[bootstrap] Installing wheels: ${wheels[*]}"
+  echo "[bootstrap] Installing wheels: ${requirements[*]}"
   if ! "$VENV_DIR/bin/pip" install --quiet --upgrade --no-input \
-      --only-binary=:all: "${wheels[@]}"; then
+      --only-binary=:all: --constraint "$constraints" "${requirements[@]}"; then
     # One wheel pip cannot place must not cost the server its startup. A plugin
     # from outside the bundle is left behind by an SDK major — its pin excludes
     # the SDK now shipping, and resolving the whole directory at once turns that
@@ -88,15 +113,15 @@ if [ ${#wheels[@]} -gt 0 ]; then
     ordered=()
     # The SDK leads: everything else requires it, and no index carries it, so a
     # plugin installed ahead of it has nowhere to resolve it from.
-    for wheel in "${wheels[@]}"; do
+    for wheel in "${requirements[@]}"; do
       case "${wheel##*/}" in kalinka_plugin_sdk-*) ordered+=( "$wheel" ) ;; esac
     done
-    for wheel in "${wheels[@]}"; do
+    for wheel in "${requirements[@]}"; do
       case "${wheel##*/}" in kalinka_plugin_sdk-*) ;; *) ordered+=( "$wheel" ) ;; esac
     done
     for wheel in "${ordered[@]}"; do
       "$VENV_DIR/bin/pip" install --quiet --upgrade --no-input \
-        --only-binary=:all: "$wheel" \
+        --only-binary=:all: --constraint "$constraints" "$wheel" \
         || echo "[bootstrap] skipped ${wheel##*/}" >&2
     done
   fi

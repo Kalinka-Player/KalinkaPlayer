@@ -7,19 +7,16 @@ These resolve every plugin's optional pip_spec on PyPI for each Python and
 architecture a box runs it on, and skip when PyPI cannot be reached. An
 architecture a spec leaves out must really have no wheel, or the plugin
 calls a feature unavailable that one install would bring.
-
-bootstrap.sh installs the server the same way, from piwheels and PyPI, so
-the server's own dependencies are also resolved for 32-bit Raspberry Pi OS,
-the one box that takes piwheels' wheels.
 """
 
 from __future__ import annotations
 
+import json
 import socket
 import subprocess
 import sys
 import tomllib
-from importlib.metadata import entry_points
+from importlib.metadata import EntryPoint
 from pathlib import Path
 
 import pytest
@@ -30,28 +27,29 @@ from kalinka_plugin_sdk import OptionalPackageSpec
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
-pytestmark = pytest.mark.network
-
-SERVER_PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
-SDK_PYPROJECT = (
-    Path(__file__).resolve().parents[2] / "kalinka-plugin-sdk" / "pyproject.toml"
-)
+PACKAGES = Path(__file__).resolve().parents[2]
+CONSTRAINTS = PACKAGES.parent / "constraints.txt"
 PYPI = "https://pypi.org/simple"
-PIWHEELS = "https://www.piwheels.org/simple"
 # Each Python with the glibc of the system that ships it: Debian 12, Ubuntu
 # 24.04, Debian 13 under Raspberry Pi OS, DietPi and the images, and Fedora 43
 # for the RPM.
 GLIBC_MINOR = {"3.11": 36, "3.12": 39, "3.13": 41, "3.14": 42}
 ARCHITECTURES = ("aarch64", "x86_64")
-# Raspberry Pi OS ships 32-bit images of Debian 12 and Debian 13.
-ARMV7L_PYTHONS = ("3.11", "3.13")
+
+
+def bundled_projects():
+    for path in PACKAGES.glob("*/pyproject.toml"):
+        yield tomllib.loads(path.read_text())["project"]
 
 
 def optional_packages() -> list[tuple[str, OptionalPackageSpec]]:
-    """Every (key, spec) a plugin offers, as the server registers them."""
+    """Read every bundled plugin, independent of other plugins installed locally."""
     offers: list[tuple[str, OptionalPackageSpec]] = []
-    for plugin in entry_points(group="kalinka.plugins"):
-        offers += getattr(plugin.load(), "OPTIONAL_PACKAGES", {}).items()
+    for project in bundled_projects():
+        plugins = project.get("entry-points", {}).get("kalinka.plugins", {})
+        for name, target in plugins.items():
+            plugin = EntryPoint(name, target, "kalinka.plugins").load()
+            offers += getattr(plugin, "OPTIONAL_PACKAGES", {}).items()
     return offers
 
 
@@ -64,22 +62,9 @@ def optional_package_specs(arch: str | None = None) -> list[str]:
     ]
 
 
-def server_requirements() -> list[str]:
-    """What installing the server's wheel pulls from an index: its own
-    requirements and the SDK's, but not the SDK, which ships beside it."""
-    requirements: list[str] = []
-    for pyproject in (SERVER_PYPROJECT, SDK_PYPROJECT):
-        requirements += tomllib.loads(pyproject.read_text())["project"]["dependencies"]
-    return [
-        requirement
-        for requirement in requirements
-        if canonicalize_name(Requirement(requirement).name) != "kalinka-plugin-sdk"
-    ]
-
-
 def wheel_platforms(arch: str, glibc_minor: int) -> list[str]:
     """Every manylinux tag a glibc this new runs, since pip given one tag
-    matches only that tag, and the plain tag piwheels builds with."""
+    matches only that tag, and the plain Linux tag."""
     legacy = ("manylinux1", "manylinux2010", "manylinux2014")
     return (
         [f"{tag}_{arch}" for tag in legacy]
@@ -93,7 +78,6 @@ def resolve(
     python: str,
     arch: str,
     *pip_args: str,
-    indexes: tuple[str, ...] = (PYPI,),
 ) -> subprocess.CompletedProcess:
     platforms = wheel_platforms(arch, GLIBC_MINOR[python])
     return subprocess.run(
@@ -109,8 +93,7 @@ def resolve(
             "--no-input",
             "--quiet",
             "--index-url",
-            indexes[0],
-            *(arg for index in indexes[1:] for arg in ("--extra-index-url", index)),
+            PYPI,
             "--implementation",
             "cp",
             "--python-version",
@@ -134,14 +117,6 @@ def pypi():
         pytest.skip(f"PyPI cannot be reached: {e}")
 
 
-@pytest.fixture(scope="module")
-def piwheels(pypi):
-    try:
-        socket.create_connection(("www.piwheels.org", 443), timeout=5).close()
-    except OSError as e:
-        pytest.skip(f"piwheels cannot be reached: {e}")
-
-
 def test_every_plugins_optional_packages_are_checked():
     specs = optional_package_specs()
 
@@ -162,19 +137,99 @@ def test_a_package_two_plugins_offer_is_offered_on_the_same_terms():
     assert {key: found for key, found in terms.items() if len(found) > 1} == {}
 
 
-def test_a_package_the_server_requires_is_offered_on_its_terms():
-    """The server installs its own dependencies unpinned; a pin on an
-    optional package would move that copy when someone asks for it."""
-    project = tomllib.loads(SERVER_PYPROJECT.read_text())["project"]
-    server = {
+def runtime_requirements():
+    for project in bundled_projects():
+        yield from project.get("dependencies", [])
+        for extra, requirements in project.get("optional-dependencies", {}).items():
+            if extra not in {"dev", "test"}:
+                yield from requirements
+
+    requirements = (PACKAGES.parent / "requirements.txt").read_text()
+    for line in requirements.partition("# Build dependencies")[0].splitlines():
+        spec = line.partition("#")[0].strip()
+        if spec and spec != "-c constraints.txt":
+            yield spec
+
+
+def test_optional_installs_respect_server_and_plugin_requirements():
+    """An optional install must not downgrade a library shipped with a plugin."""
+    offered = {
         canonicalize_name(requirement.name): requirement.specifier
-        for requirement in map(Requirement, project["dependencies"])
+        for requirement in map(Requirement, optional_package_specs())
     }
 
-    for offered in map(Requirement, optional_package_specs()):
-        name = canonicalize_name(offered.name)
-        if name in server:
-            assert offered.specifier == server[name], offered
+    for required in map(Requirement, runtime_requirements()):
+        name = canonicalize_name(required.name)
+        if name in offered:
+            assert offered[name] == required.specifier, required
+
+
+def test_runtime_dependencies_have_an_upper_bound():
+    """A new major release must require a deliberate change to the manifest."""
+    specs = [*optional_package_specs(), *runtime_requirements()]
+
+    unbounded = {
+        spec
+        for spec in specs
+        if not any(
+            bound.operator in {"==", "~=", "<", "<="}
+            for bound in Requirement(spec).specifier
+        )
+    }
+    assert not unbounded, sorted(unbounded)
+
+
+def release_pins(python):
+    """Evaluate markers for the target. pip can evaluate them for the test host."""
+    pins = {}
+    for line in CONSTRAINTS.read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        req = Requirement(line)
+        if req.marker and not req.marker.evaluate({"python_version": python}):
+            continue
+        [pin] = req.specifier
+        assert pin.operator == "==" and "*" not in pin.version, line
+        name = canonicalize_name(req.name)
+        assert name not in pins, line
+        pins[name] = pin.version
+    return pins
+
+
+def bundle_requirements(arch):
+    return [
+        spec for spec in (*runtime_requirements(), *optional_package_specs(arch))
+        if canonicalize_name(Requirement(spec).name) != "kalinka-plugin-sdk"
+    ]
+
+
+@pytest.mark.parametrize("arch", ARCHITECTURES)
+def test_every_module_accepts_the_release_pins(arch):
+    for python in GLIBC_MINOR:
+        pins = release_pins(python)
+        for req in map(Requirement, bundle_requirements(arch)):
+            assert pins[canonicalize_name(req.name)] in req.specifier, req
+
+
+@pytest.mark.network
+@pytest.mark.parametrize("arch", ARCHITECTURES)
+@pytest.mark.parametrize("python", GLIBC_MINOR)
+def test_every_module_installs_from_wheels(pypi, tmp_path, python, arch):
+    pins = release_pins(python)
+    constraints = CONSTRAINTS
+    if python != f"{sys.version_info.major}.{sys.version_info.minor}":
+        constraints = tmp_path / "target.txt"
+        constraints.write_text("".join(f"{k}=={v}\n" for k, v in pins.items()))
+    report = tmp_path / "report.json"
+    result = resolve(
+        bundle_requirements(arch), python, arch,
+        "--constraint", str(constraints), "--report", str(report),
+    )
+    assert result.returncode == 0, result.stderr
+    for item in json.loads(report.read_text())["install"]:
+        metadata = item["metadata"]
+        # Also catch new transitive dependencies before a device resolves them.
+        assert pins[canonicalize_name(metadata["name"])] == metadata["version"]
 
 
 def test_pip_takes_the_check_as_written():
@@ -185,41 +240,65 @@ def test_pip_takes_the_check_as_written():
     assert "No matching distribution found for numpy==2.0.0" in result.stderr
 
 
-@pytest.mark.parametrize("arch", ARCHITECTURES)
-@pytest.mark.parametrize("python", GLIBC_MINOR)
-def test_every_optional_package_installs_from_wheels(pypi, python, arch):
-    """One resolution, so the pins also have to agree with each other."""
-    result = resolve(optional_package_specs(arch), python, arch)
+@pytest.mark.network
+def test_tokenizer_wheel_can_encode_search_queries(pypi, tmp_path):
+    """The 1.0 wheel installs successfully but removed these Tokenizer methods."""
+    spec = LOCALFILES_OPTIONAL_PACKAGES["tokenizers"].pip_spec
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--isolated",
+            "--quiet",
+            "--only-binary=:all:",
+            "--constraint",
+            str(CONSTRAINTS),
+            "--no-deps",
+            "--target",
+            str(tmp_path),
+            spec,
+        ],
+        check=True,
+    )
+    # Keep the developer's site-packages and PYTHONPATH out of the check.
+    subprocess.run(
+        [sys.executable, "-I", "-S", "-", str(tmp_path)],
+        check=True,
+        text=True,
+        input="""
+import sys
+sys.path.insert(0, sys.argv[1])
+from tokenizers import Tokenizer, models, pre_tokenizers
 
-    assert result.returncode == 0, result.stderr
-
-
-@pytest.mark.parametrize("python", ARMV7L_PYTHONS)
-def test_every_package_offered_on_32_bit_arm_installs_there(piwheels, python):
-    result = resolve(
-        optional_package_specs("armv7l"), python, "armv7l", indexes=(PIWHEELS, PYPI)
+tokenizer = Tokenizer(models.WordLevel({"jazz": 0, "<pad>": 1}))
+tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+tokenizer.enable_truncation(max_length=2)
+tokenizer.enable_padding(length=2, pad_id=1, pad_token="<pad>")
+assert tokenizer.encode("jazz").ids == [0, 1]
+assert tokenizer.encode("jazz").attention_mask == [1, 0]
+assert tokenizer.encode("jazz jazz jazz").ids == [0, 0]
+""",
     )
 
-    assert result.returncode == 0, result.stderr
 
-
-def test_an_architecture_a_package_leaves_out_has_no_wheel_for_it(piwheels):
+@pytest.mark.network
+def test_an_architecture_a_package_leaves_out_has_no_wheel_for_it(pypi):
     """There a plugin calls the feature unavailable; once a wheel appears the
     package should be offered instead."""
     installable_anyway = [
         (key, arch)
         for key, spec in dict(optional_packages()).items()
-        for arch in (*ARCHITECTURES, "armv7l")
+        for arch in ARCHITECTURES
         if not spec.has_wheels_for(arch)
-        and resolve(
-            [spec.pip_spec], "3.13", arch, indexes=(PIWHEELS, PYPI)
-        ).returncode
-        == 0
+        and resolve([spec.pip_spec], "3.13", arch).returncode == 0
     ]
 
     assert installable_anyway == []
 
 
+@pytest.mark.network
 def test_a_pin_without_a_wheel_fails_the_check(pypi):
     """numpy 1.26.4 has no wheel for Python 3.13: every Pi that turned Smart
     Search on built it from source."""
@@ -227,22 +306,3 @@ def test_a_pin_without_a_wheel_fails_the_check(pypi):
 
     assert result.returncode != 0
     assert "No matching distribution found for numpy==1.26.4" in result.stderr
-
-
-@pytest.mark.parametrize("python", ARMV7L_PYTHONS)
-def test_the_server_installs_from_wheels_on_32_bit_arm(piwheels, python):
-    """A dependency with no armv7l wheel fails bootstrap's joint install, and
-    its one-at-a-time retry then skips the server's own wheel: the Pi is left
-    with no server."""
-    result = resolve(server_requirements(), python, "armv7l", indexes=(PIWHEELS, PYPI))
-
-    assert result.returncode == 0, result.stderr
-
-
-def test_a_dependency_without_an_armv7l_wheel_fails_the_check(piwheels):
-    """onnxruntime publishes no 32-bit ARM wheel and piwheels builds none,
-    which is why it is not a server dependency."""
-    result = resolve(["onnxruntime>=1.17"], "3.13", "armv7l", indexes=(PIWHEELS, PYPI))
-
-    assert result.returncode != 0
-    assert "No matching distribution found for onnxruntime" in result.stderr

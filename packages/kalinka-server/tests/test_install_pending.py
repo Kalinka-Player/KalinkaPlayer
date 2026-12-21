@@ -163,6 +163,7 @@ def test_pip_installs_wheels_only(monkeypatch):
     [cmd] = commands
     assert cmd[:4] == [sys.executable, "-m", "pip", "install"]
     assert "--only-binary=:all:" in cmd
+    assert cmd[cmd.index("--constraint") + 1] == install_pending.constraints_path()
     assert cmd[-1] == "numpy==2.4.6"
 
 
@@ -218,6 +219,8 @@ def real_pip(env, monkeypatch):
             }
         )
     )
+    constraints = Path(__file__).resolve().parents[3] / "constraints.txt"
+    monkeypatch.setattr(install_pending, "constraints_path", lambda: str(constraints))
     monkeypatch.setattr(install_pending, "_pip_install", PIP_INSTALL)
     for variable in ("PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS", "PIP_NO_INDEX"):
         monkeypatch.delenv(variable, raising=False)

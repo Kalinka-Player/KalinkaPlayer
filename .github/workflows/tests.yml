@@ -65,11 +65,10 @@ jobs:
           cache: pip
           cache-dependency-path: |
             packages/*/pyproject.toml
+            constraints.txt
             requirements-dev.txt
       - name: Install the SDK, server and plugins
-        run: |
-          make dev-setup KALINKA_PREFIX="$RUNNER_TEMP/kalinka"
-          .venv/bin/pip install --quiet -r requirements-dev.txt
+        run: make dev-setup KALINKA_PREFIX="$RUNNER_TEMP/kalinka"
       - name: Release installer and versioning tests
         run: python3 -m unittest discover -s scripts/tests -v
       - name: Lint
@@ -97,11 +96,10 @@ jobs:
           cache: pip
           cache-dependency-path: |
             packages/*/pyproject.toml
+            constraints.txt
             requirements-dev.txt
       - name: Install the SDK, server and plugins
-        run: |
-          make dev-setup KALINKA_PREFIX="$RUNNER_TEMP/kalinka"
-          .venv/bin/pip install --quiet -r requirements-dev.txt
+        run: make dev-setup KALINKA_PREFIX="$RUNNER_TEMP/kalinka"
       - name: Play queue
         # The suite is known to be flaky: one retry of just the failures.
         run: . .venv/bin/activate && (make test-playqueue ARGS=-rfE || make test-playqueue ARGS="-rfE --last-failed")

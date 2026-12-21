@@ -29,26 +29,13 @@ from typing import Optional
 from ..config_model import LocalFilesConfig
 from ..embedding_utils import decode_embedding
 from ..ipc import RequestChannel, reply
-from ..pip_utils import ensure_package
+from ..pip_utils import ensure_package as _ensure_package
 from ..worker_utils import configure_worker_logging, set_proc_title
 from .context_filter import facets_of
 from .recommender import Recommender
 from .searcher_db import KNN_MAX, AsyncSearcherDb
 
 logger = logging.getLogger(__name__.split(".")[-1])
-
-
-# ---------------------------------------------------------------------------
-# On-demand pip install (process-local config)
-# ---------------------------------------------------------------------------
-
-_PIP_SPECS: dict[str, str] = {
-    "numpy": "numpy",
-}
-
-
-def _ensure_package(import_name: str) -> bool:
-    return ensure_package(import_name, _PIP_SPECS, {})
 
 
 # ---------------------------------------------------------------------------

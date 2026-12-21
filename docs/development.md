@@ -85,6 +85,37 @@ make dev-run
    Enabling an optional feature (Smart Search) in **Settings** queues its optional packages, and the next start installs them into the venv before the server comes up, whether **Restart** in the app or Ctrl-C and `make dev-run` again — the same flow `kalinka.service` runs at boot in production.
 5. Open the Kalinka app: the server appears in its list under the name you configured. Pick it and tap **Connect**, or use **Enter Address Manually** with `<host>:8000`.
 
+## Python runtime dependencies
+
+Each package declares compatible versions in `pyproject.toml`. Plugins declare
+on-demand packages in `optional_packages.py`. Keep shared requirements consistent
+and cap each range below the first untested major version.
+
+The release pins direct and indirect dependencies in
+[constraints.txt](../constraints.txt). The server ships that file at
+`/opt/kalinka/constraints.txt`. Both bootstrap and later pip installs use it.
+For example, enabling Smart Search months
+after installing an image still gets the tokenizer tested with that release.
+On upgrade, bootstrap also checks installed versions against the pins. It
+corrects mismatches and leaves unused optional packages uninstalled.
+The plugin installer checks the wheel before it applies the Debian package.
+It rejects dependencies that conflict with the constraints or would replace
+another installed library.
+
+To update a dependency, change the pin and any affected indirect pins together.
+Change the module's range only if its compatibility changed. Run
+`make dev-setup` to refresh the development environment and its copy of the
+constraints, then run the checks from the repository root.
+
+```bash
+python -m pip check
+python -m pytest packages/kalinka-server/tests/test_optional_package_wheels.py
+make test
+```
+
+The wheel tests check all bundled modules on 64-bit ARM and x86-64.
+The tests that resolve against PyPI need network access.
+
 # Testing
 
 ```bash
