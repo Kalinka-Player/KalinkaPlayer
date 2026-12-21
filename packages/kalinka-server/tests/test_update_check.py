@@ -22,6 +22,7 @@ from kalinka_server.update_check import (
     upgrade_supported,
     validate_upgrade_request,
 )
+from tests.release_check_clock import ReleaseCheckClock
 
 
 def _feed(*tags):
@@ -917,3 +918,114 @@ class TestTheSwitch:
 
         assert checker.latest is None
         assert attempts == []
+
+
+class _GitHub:
+    """This repository's releases feed, unreachable while ``down``."""
+
+    def __init__(self):
+        self.down = True
+        self.asked = 0
+
+    async def fetch_feed(self, repo):
+        self.asked += 1
+        return None if self.down else _feed("kalinka-v3.3.0")
+
+
+class TestTheRetryLadder:
+    """A check that reads nothing, as on a box that starts before its network
+    is up, is tried again after 1, 2 and 5 minutes before the hour resumes."""
+
+    @pytest.fixture
+    def github(self, monkeypatch):
+        github = _GitHub()
+        monkeypatch.setattr(update_check, "_fetch_feed", github.fetch_feed)
+        monkeypatch.setattr(update_check, "installed_renderer_version", lambda: None)
+        monkeypatch.setattr(update_check, "installed_supervisor_version", lambda: None)
+        return github
+
+    @pytest.fixture
+    def clock(self, monkeypatch):
+        return ReleaseCheckClock(monkeypatch)
+
+    async def test_a_failed_first_check_is_tried_again_a_minute_later(
+        self, github, clock
+    ):
+        checker = UpdateChecker()
+        async with _ticking(checker):
+            await clock.waiting(1)
+            assert checker.latest is None
+            github.down = False
+            clock.lapse()
+            await clock.waiting(2)
+
+        assert github.asked == 2
+        assert clock.waits == [60, 3600]
+        assert checker.latest == "3.3.0"
+
+    async def test_it_climbs_to_the_hour_and_says_why_once(
+        self, github, clock, caplog
+    ):
+        caplog.set_level("INFO", logger=update_check.__name__)
+        checker = UpdateChecker()
+        async with _ticking(checker):
+            for count in range(1, 5):
+                await clock.waiting(count)
+                clock.lapse()
+            await clock.waiting(5)
+
+        assert github.asked == 5
+        assert clock.waits == [60, 120, 300, 3600, 3600]
+        reasons = [
+            r.getMessage()
+            for r in caplog.records
+            if r.getMessage().startswith("No release could be read")
+        ]
+        assert reasons == [
+            "No release could be read; checking again in 1, 2, 5 minutes, "
+            "then hourly"
+        ]
+
+    async def test_a_check_that_reads_a_release_starts_it_over(self, github, clock):
+        checker = UpdateChecker()
+        async with _ticking(checker):
+            await clock.waiting(1)
+            clock.lapse()
+            await clock.waiting(2)
+            github.down = False
+            clock.lapse()
+            await clock.waiting(3)
+            github.down = True
+            clock.lapse()
+            await clock.waiting(4)
+
+        assert clock.waits == [60, 120, 3600, 60]
+        assert checker.latest == "3.3.0"
+
+    async def test_a_wake_checks_at_once_and_starts_it_over(self, github, clock):
+        checker = UpdateChecker()
+        async with _ticking(checker):
+            await clock.waiting(1)
+            clock.lapse()
+            await clock.waiting(2)
+            checker.wake()
+            await clock.waiting(3)
+
+        assert github.asked == 3
+        assert clock.waits == [60, 120, 60]
+
+    async def test_switched_off_it_asks_github_nothing_and_waits_the_hour(
+        self, github, clock
+    ):
+        switch = [True]
+        checker = UpdateChecker()
+        async with _ticking(checker, enabled=lambda: switch[0]):
+            await clock.waiting(1)
+            switch[0] = False
+            clock.lapse()
+            await clock.waiting(2)
+            checker.wake()
+            await clock.waiting(3)
+
+        assert github.asked == 1
+        assert clock.waits == [60, 3600, 3600]

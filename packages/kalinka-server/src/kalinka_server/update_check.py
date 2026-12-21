@@ -1,12 +1,12 @@
 """Background check for a newer Kalinka release.
 
 A background task (started from the app lifecycle) reads the public
-``releases.atom`` feeds of this repo and the app's once an hour — no token,
-not subject to the GitHub API rate limit. ``GET /server/update`` serves the
-cached result only and never does network I/O. With ``server.auto_upgrade``
-on, the task also fires the upgrade itself during quiet hours while playback
-is stopped. With ``server.update_check`` off it reads no feed at all and
-offers nothing.
+``releases.atom`` feeds of this repo and the app's once an hour, and after a
+check that read nothing again within minutes — no token, not subject to the
+GitHub API rate limit. ``GET /server/update`` serves the cached result only
+and never does network I/O. With ``server.auto_upgrade`` on, the task also
+fires the upgrade itself during quiet hours while playback is stopped. With
+``server.update_check`` off it reads no feed at all and offers nothing.
 
 Five release trains are watched, because one installer run covers them all:
 the ``kalinka-v*`` app bundle, the ``kalinka-renderer-v*`` renderer,
@@ -57,6 +57,7 @@ _SUPERVISOR_PACKAGE = "kalinka-supervisor"
 _WEB_TAG_PREFIX = "v"
 _WEB_PACKAGE = "kalinka-web"
 _TICK_INTERVAL = 3600  # check hourly; also guarantees ticks inside quiet hours
+_RETRY_DELAYS = (60, 120, 300)  # after a check that read nothing, before the hour
 _QUIET_HOURS = range(3, 6)  # local time — auto-upgrade fires in [3:00, 6:00)
 
 #: The setting, as a configuration save names it.
@@ -506,27 +507,37 @@ class UpdateChecker:
         and forgets every release it knew, so no update is offered and none
         can be installed. :meth:`wake` brings the next tick forward.
 
+        A check that reads no release, as on a box that starts before its
+        network is up, is tried again after each of ``_RETRY_DELAYS`` before
+        the hour resumes. A check that reads one, a wake or the switch going
+        off starts that ladder over.
+
         ``feed_read`` is given each repository and the releases feed just
         read from it; it must not raise.
         """
         self._enabled = enabled
         self._feed_read = feed_read
         self._woken = woken = asyncio.Event()
+        failed = 0
         while True:
             woken.clear()
             if enabled():
-                await self.check_now()
+                failed = 0 if await self.check_now() else failed + 1
             # Asked again: the switch may have gone off while the feed was read.
             if not enabled():
+                failed = 0
                 self._forget_releases()
                 await asyncio.to_thread(self._read_installed)
             elif auto_upgrade_enabled():
                 await self.maybe_auto_upgrade(playback_stopped, renderers_ready)
-            try:
-                async with asyncio.timeout(_TICK_INTERVAL):
-                    await woken.wait()
-            except TimeoutError:
-                pass
+            if failed == 1:
+                logger.info(
+                    "No release could be read; checking again in %s minutes, "
+                    "then hourly",
+                    ", ".join(str(delay // 60) for delay in _RETRY_DELAYS),
+                )
+            if await _woken_within(woken, _next_check_after(failed)):
+                failed = 0
 
     async def maybe_auto_upgrade(
         self,
@@ -604,6 +615,23 @@ class UpdateChecker:
     async def _fetch_web(self) -> str | None:
         """The app repo's releases.atom document, or None when unreachable."""
         return await _fetch_feed(_web_repo())
+
+
+def _next_check_after(failed: int) -> int:
+    """Seconds to the next check after ``failed`` checks in a row read nothing."""
+    if 0 < failed <= len(_RETRY_DELAYS):
+        return _RETRY_DELAYS[failed - 1]
+    return _TICK_INTERVAL
+
+
+async def _woken_within(woken: asyncio.Event, seconds: float) -> bool:
+    """Wait up to ``seconds`` for ``woken``; whether it was set."""
+    try:
+        async with asyncio.timeout(seconds):
+            await woken.wait()
+    except TimeoutError:
+        return False
+    return True
 
 
 async def _fetch_feed(repo: str) -> str | None:
