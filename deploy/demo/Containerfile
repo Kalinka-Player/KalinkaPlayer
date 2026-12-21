@@ -9,17 +9,18 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY . /src
 WORKDIR /src
-RUN pip wheel --no-cache-dir --wheel-dir /wheels \
+RUN pip wheel --no-cache-dir --wheel-dir /wheels --constraint constraints.txt \
         packages/kalinka-plugin-sdk \
         packages/kalinka-server \
         packages/kalinka-plugin-jamendo
 
 FROM docker.io/library/python:3.13-slim
+COPY constraints.txt /opt/kalinka/
 RUN useradd --system --no-create-home --shell /usr/sbin/nologin kalinka \
     && install -d -o kalinka -g kalinka \
         /etc/kalinka /var/lib/kalinka /var/cache/kalinka /var/log/kalinka /run/kalinka
 RUN --mount=type=bind,from=build,source=/wheels,target=/wheels \
-    pip install --no-cache-dir --no-index /wheels/*.whl
+    pip install --no-cache-dir --no-index --constraint /opt/kalinka/constraints.txt /wheels/*.whl
 COPY deploy/demo/kalinka_conf.cfg /opt/kalinka-demo/kalinka_conf.cfg
 COPY deploy/demo/entrypoint.sh /usr/local/bin/kalinka-demo
 USER kalinka

@@ -22,7 +22,7 @@ PLUGIN_ID = "jamendo"
 # localfiles offers the same keys, and a shared key must keep one spec.
 OPTIONAL_PACKAGES: dict[str, OptionalPackageSpec] = {
     "onnxruntime": OptionalPackageSpec(
-        pip_spec="onnxruntime>=1.17",
+        pip_spec="onnxruntime>=1.17,<2",
         description=(
             "ONNX inference runtime for the text embedder that turns a mood "
             "search query into the vector the Jamendo index is matched on."
@@ -31,7 +31,7 @@ OPTIONAL_PACKAGES: dict[str, OptionalPackageSpec] = {
         architectures=("x86_64", "aarch64"),
     ),
     "tokenizers": OptionalPackageSpec(
-        pip_spec="tokenizers>=0.15",
+        pip_spec="tokenizers>=0.23.3,<1",
         description=(
             "HuggingFace tokenizers used by the text embedder behind mood "
             "search."

@@ -36,7 +36,7 @@ from ..embedding_utils import (
     normalise,
 )
 from ..ipc import reply
-from ..pip_utils import ensure_package
+from ..pip_utils import ensure_package as _ensure_package
 from ..scan_control import IndexerBusy
 from ..storage import build_resolver, library_roots, storage_failure
 from ..worker_utils import (
@@ -50,24 +50,6 @@ from .embedder_db import AsyncEmbedderDb
 logger = logging.getLogger(__name__.split(".")[-1])
 
 _INDEXER_CHECK_S = 1.0
-
-
-# ---------------------------------------------------------------------------
-# On-demand pip install (process-local config)
-# ---------------------------------------------------------------------------
-
-_PIP_SPECS: dict[str, str] = {
-    "onnxruntime": "onnxruntime",
-    "soundfile": "soundfile",
-    "soxr": "soxr",
-    "tokenizers": "tokenizers",
-    "numpy": "numpy",
-    "sqlite_vec": "sqlite-vec",
-}
-
-
-def _ensure_package(import_name: str) -> bool:
-    return ensure_package(import_name, _PIP_SPECS)
 
 
 # ---------------------------------------------------------------------------

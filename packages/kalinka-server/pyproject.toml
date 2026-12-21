@@ -26,27 +26,27 @@ classifiers = [
 # The whole tree states one floor; tests/test_python_floor.py holds it to that.
 requires-python = ">=3.11"
 dependencies = [
-    "asyncio>=4.0.0",
-    "pydantic>=2.0.0",
-    "fastapi>=0.100.0",
+    "asyncio>=4.0.0,<5",
+    "pydantic>=2.0.0,<3",
+    "fastapi>=0.100.0,<1",
     # >=0.39: FileResponse answers Range requests. The content endpoint needs
     # it — a renderer seeks by asking for byte ranges, and reads the stream
     # size out of Content-Range.
-    "starlette>=0.39",
-    "uvicorn[standard]>=0.20.0",
-    "zeroconf>=0.47.0",
-    "httpx[http2]>=0.24.0",
-    "pillow>=9.0.0",
-    "aiosqlite>=0.17.0",
-    "cryptography>=44.0.0",
-    "ifaddr>=0.2.0",
-    "packaging>=21.0",
-    "jsonschema>=4.18.0",
-    "rapidfuzz>=2.0.0",
+    "starlette>=0.39,<2",
+    "uvicorn[standard]>=0.20.0,<1",
+    "zeroconf>=0.47.0,<1",
+    "httpx[http2]>=0.24.0,<1",
+    "pillow>=9.0.0,<14",
+    "aiosqlite>=0.17.0,<1",
+    "cryptography>=44.0.0,<52",
+    "ifaddr>=0.2.0,<1",
+    "packaging>=21.0,<27",
+    "jsonschema>=4.18.0,<5",
+    "rapidfuzz>=2.0.0,<5",
     # Catalog art (catalog_art_render.py), imported at startup. The text
     # embedder's runtime (onnxruntime, tokenizers) is not a dependency: the
     # plugins that embed offer it as optional packages.
-    "numpy>=1.24",
+    "numpy>=1.24,<3",
     # Renderer protocol (renderer_ws_handler.py). The committed generated
     # bindings (renderer_proto/) pin the runtime floor; `make proto` regenerates.
     "protobuf>=7.35,<8",

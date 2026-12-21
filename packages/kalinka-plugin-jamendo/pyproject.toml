@@ -32,12 +32,12 @@ dependencies = [
     # >=3.23: report_state_changed, so a failed mood index is listed at once.
     # >=3.26: downloads.download_file, which gives up on a stalled index.
     "kalinka-plugin-sdk>=3.26,<4",
-    "httpx>=0.24",
+    "httpx>=0.24,<1",
     # ai_search (mood/semantic): sqlite-vec KNN over the shipped index.
     # Imported lazily; ai_search disables itself if these are unavailable.
-    "numpy>=1.24",
-    "sqlite-vec>=0.1",
-    "aiosqlite>=0.19",
+    "numpy>=1.24,<3",
+    "sqlite-vec>=0.1,<0.2",
+    "aiosqlite>=0.19,<1",
 ]
 
 [project.optional-dependencies]

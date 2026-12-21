@@ -1,6 +1,6 @@
 """Optional pip packages this plugin can install on demand.
 
-Static allow-list. Pinned versions live here, not in install requests.
+The manifest declares compatible ranges. The server pins each release.
 Importing this module must not pull heavy ML deps — it's loaded by the
 deb build script to emit /opt/kalinka/allowed_packages/localfiles.json
 and by the running server to register the catalog.
@@ -24,7 +24,7 @@ PLUGIN_ID = "localfiles"
 OPTIONAL_PACKAGES: dict[str, OptionalPackageSpec] = {
     # The server's own deps keep its specs, so an install never moves its copy.
     "numpy": OptionalPackageSpec(
-        pip_spec="numpy>=1.24",
+        pip_spec="numpy>=1.24,<3",
         description=(
             "Numerical core required by the searcher's mood ranking, "
             "CLAP audio embedding (embedder), and the enricher's generated "
@@ -32,7 +32,7 @@ OPTIONAL_PACKAGES: dict[str, OptionalPackageSpec] = {
         ),
     ),
     "onnxruntime": OptionalPackageSpec(
-        pip_spec="onnxruntime>=1.17",
+        pip_spec="onnxruntime>=1.17,<2",
         description=(
             "ONNX inference runtime for the CLAP audio/text encoder used "
             "by AI search."
@@ -41,7 +41,7 @@ OPTIONAL_PACKAGES: dict[str, OptionalPackageSpec] = {
         architectures=("x86_64", "aarch64"),
     ),
     "soundfile": OptionalPackageSpec(
-        pip_spec="soundfile==0.13.1",
+        pip_spec="soundfile>=0.13.1,<1",
         description=(
             "Header-aware audio decoder used by the CLAP embedder. "
             "Reads only the 10 s fragments we need instead of the whole "
@@ -57,7 +57,7 @@ OPTIONAL_PACKAGES: dict[str, OptionalPackageSpec] = {
         ),
     ),
     "tokenizers": OptionalPackageSpec(
-        pip_spec="tokenizers>=0.15",
+        pip_spec="tokenizers>=0.23.3,<1",
         description="HuggingFace tokenizers used by the CLAP text encoder.",
     ),
 }

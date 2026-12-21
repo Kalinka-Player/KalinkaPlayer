@@ -1,26 +1,27 @@
 # Production dependencies for Kalinka Player
 # These should match the dependencies in pyproject.toml
+-c constraints.txt
 
-asyncio>=4.0.0
-pydantic>=2.0.0
-fastapi>=0.100.0
-starlette>=0.39
-uvicorn[standard]>=0.20.0
-zeroconf>=0.47.0
-pyyaml>=6.0
-pybind11>=2.10.0
-httpx[http2]>=0.24.0
-jsonschema>=4.18.0
-schedule>=1.2.0
-mutagen>=1.46.0
-pillow>=9.0.0
-musicbrainzngs>=0.7.1
-requests>=2.28.0
-watchfiles>=0.18.0
-aiosqlite>=0.17.0
-ifaddr>=0.2.0
-rapidfuzz>=2.0.0
-ssdpy>=0.4.0
+asyncio>=4.0.0,<5
+pydantic>=2.0.0,<3
+fastapi>=0.100.0,<1
+starlette>=0.39,<2
+uvicorn[standard]>=0.20.0,<1
+zeroconf>=0.47.0,<1
+pyyaml>=6.0,<7
+pybind11>=2.10.0,<4
+httpx[http2]>=0.24.0,<1
+jsonschema>=4.18.0,<5
+schedule>=1.2.0,<2
+mutagen>=1.46.0,<2
+pillow>=9.0.0,<14
+musicbrainzngs>=0.7.1,<1
+requests>=2.28.0,<3
+watchfiles>=0.18.0,<2
+aiosqlite>=0.17.0,<1
+ifaddr>=0.2.0,<1
+rapidfuzz>=2.0.0,<5
+ssdpy>=0.4.0,<1
 
 # Build dependencies
 setuptools>=61.0

@@ -50,6 +50,7 @@ from starlette.concurrency import run_in_threadpool
 from kalinka_plugin_sdk import paths
 
 from ..logging_setup import make_handler
+from ..runtime_constraints import constraints_path
 from ..tasks import detach
 from ..update_check import (
     deb_is_newer,
@@ -1115,7 +1116,7 @@ def apply(
                 run,
                 package_version,
                 live=live,
-                tools=tools,
+                tools=tools or LiveTools.real(),
             )
         record.finish("ok")
     except Failure as exc:
@@ -1188,10 +1189,10 @@ def _install(
         record.step("checking")
         plan = _simulate_install(run, request.distribution, package)
         _check_install_plan(plan)
+        wheel = tools.extract_wheel(package, Path(scratch))
+        _check_python_dependencies(request, wheel, tools)
         in_place = live
-        wheel = None
         if live:
-            wheel = tools.extract_wheel(package, Path(scratch))
             blocker = _live_blocker(request, plan, wheel, tools)
             if blocker is not None:
                 logger.info("Restarting to %s %s: %s", request.action, request.distribution, blocker)
@@ -1226,27 +1227,39 @@ def _install(
         raise Failure("The package did not end up installed.")
 
 
-def _live_blocker(request, plan: str, wheel: Path, tools: LiveTools) -> Optional[str]:
-    """Why the release cannot be taken into the running server, or None.
+def _check_python_dependencies(request, wheel: Path, tools: LiveTools) -> None:
+    """Check before stopping Core or applying the deb, even on a restart.
 
-    What is already imported cannot be replaced in place: another package
-    the apt plan brings, a distribution pip would change that is installed
-    already, or compiled modules in either version of the plugin itself.
+    External plugins can share libraries that the bundle doesn't depend on.
+    A restart would still let one plugin replace another's working version.
     """
+    own = canonicalize_name(request.distribution)
+    installed = tools.installed_distributions()
+    report = tools.pip_report(wheel)
+    if not isinstance(report, dict) or not isinstance(report.get("install"), list):
+        raise Failure("pip returned an invalid installation plan.")
+    for item in report["install"]:
+        info = item.get("metadata") if isinstance(item, dict) else None
+        if not isinstance(info, dict) or not info.get("name") or not info.get("version"):
+            raise Failure("pip returned incomplete package metadata.")
+        name = canonicalize_name(info["name"])
+        if name == own:
+            continue
+        if name in installed and installed[name] != info["version"]:
+            raise Failure(
+                f"The plugin would replace {name} {installed[name]} with "
+                f"{info['version']}. Install a compatible plugin version."
+            )
+
+
+def _live_blocker(request, plan: str, wheel: Path, tools: LiveTools) -> Optional[str]:
+    """System packages and loaded native modules require a restart."""
     own = canonicalize_name(request.distribution)
     for line in plan.splitlines():
         step, _, rest = line.partition(" ")
         name = rest.split(" ", 1)[0]
         if step in {"Inst", "Conf"} and canonicalize_name(name) != own:
             return f"it brings {name}"
-    installed = tools.installed_distributions()
-    for item in tools.pip_report(wheel).get("install", []):
-        info = item.get("metadata", {}) if isinstance(item, dict) else {}
-        name = canonicalize_name(str(info.get("name", "")))
-        if not name or name == own:
-            continue
-        if name in installed:
-            return f"it changes {name} {installed[name]} to {info.get('version')}"
     if request.action == "update" and (
         tools.has_extension_modules(wheel) or tools.installed_has_extension_modules(own)
     ):
@@ -1409,8 +1422,12 @@ def _pip_env() -> dict[str, str]:
     }
 
 
-def _pip(arguments: list[str]) -> None:
-    command = [sys.executable, "-m", "pip", *arguments]
+def _pip_install_wheel(wheel: Path, *options: str) -> None:
+    command = [
+        sys.executable, "-m", "pip", "install", "--upgrade", "--no-input",
+        "--only-binary=:all:", "--constraint", constraints_path(),
+        *options, str(wheel),
+    ]
     logger.info("Running: %s", " ".join(command))
     subprocess.run(command, check=True, env=_pip_env())
 
@@ -1427,22 +1444,13 @@ def _extract_wheel(package: Path, scratch: Path) -> Path:
 def _pip_report(wheel: Path) -> dict:
     report = wheel.parent / "pip-report.json"
     try:
-        _pip(
-            [
-                "install",
-                "--dry-run",
-                "--report",
-                str(report),
-                "--quiet",
-                "--upgrade",
-                "--no-input",
-                "--only-binary=:all:",
-                str(wheel),
-            ]
-        )
+        _pip_install_wheel(wheel, "--dry-run", "--report", str(report), "--quiet")
         return json.loads(report.read_text())
     except (subprocess.CalledProcessError, OSError, ValueError) as exc:
-        raise Failure("The plugin's requirements could not be resolved.") from exc
+        raise Failure(
+            "The plugin's requirements could not be resolved with this Kalinka "
+            "release. Check the installer log for details."
+        ) from exc
 
 
 def _installed_distributions() -> dict[str, str]:
@@ -1469,7 +1477,7 @@ def _installed_has_extension_modules(distribution: str) -> bool:
 
 def _pip_install(wheel: Path) -> None:
     try:
-        _pip(["install", "--upgrade", "--no-input", "--only-binary=:all:", str(wheel)])
+        _pip_install_wheel(wheel)
     except subprocess.CalledProcessError as exc:
         raise Failure(
             "The plugin could not be installed into the server's environment."
@@ -1515,7 +1523,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         run=_run,
         package_version=installed_package_version,
         live=live,
-        tools=LiveTools.real() if live else None,
+        tools=LiveTools.real(),
     )
 
 

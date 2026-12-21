@@ -7,6 +7,8 @@ downloads a model it could never run.
 
 import importlib.util
 import os
+import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -138,6 +140,22 @@ async def test_a_runtime_found_but_not_loading_is_missing_before_any_download(
     assert await embedder.available() is False
     assert downloads == []
     assert embedder.missing_runtime() == [broken]
+
+
+def test_failed_tokenizer_setup_does_not_mark_minilm_ready(tmp_path, monkeypatch):
+    for name in ("model.onnx", "tokenizer.json"):
+        (tmp_path / name).touch()
+    tokenizer = Mock()
+    tokenizer.Tokenizer.from_file.return_value = object()
+    monkeypatch.setitem(sys.modules, "tokenizers", tokenizer)
+    runtime = Mock()
+    runtime.InferenceSession.return_value.get_inputs.return_value = []
+    monkeypatch.setitem(sys.modules, "onnxruntime", runtime)
+    model = text_embedder.MiniLmOnnx(str(tmp_path))
+    for _ in range(2):
+        with pytest.raises(AttributeError, match="enable_truncation"):
+            model.load()
+        assert not model.is_loaded
 
 
 def test_a_module_that_imports_loads():

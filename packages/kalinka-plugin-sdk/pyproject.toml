@@ -31,15 +31,15 @@ classifiers = [
     "Topic :: Multimedia :: Sound/Audio :: Players",
 ]
 dependencies = [
-    "pydantic>=2.0.0",
-    "pyyaml>=6.0",
+    "pydantic>=2.0.0,<3",
+    "pyyaml>=6.0,<7",
 ]
 
 [project.optional-dependencies]
 # kalinka_plugin_sdk.media: reading music files and their covers.
 media = [
-    "mutagen>=1.46.0",
-    "pillow>=9.0.0",
+    "mutagen>=1.46.0,<2",
+    "pillow>=9.0.0,<14",
 ]
 dev = [
     "pytest>=8.1.0",

@@ -42,6 +42,7 @@ from typing import NamedTuple
 
 from . import no_wheel_record
 from .logging_setup import make_handler
+from .runtime_constraints import constraints_path
 
 
 logger = logging.getLogger("install_pending")
@@ -106,11 +107,8 @@ def _load_manifests(manifests_dir: Path) -> dict[str, dict]:
 def _pip_install(pip_spec: str) -> PipRun:
     """Invoke pip install for a single package spec.
 
-    Transitive deps are accepted by design — pinning every transitive of
-    e.g. essentia-tensorflow is impractical, and the static allow-list of
-    top-level specs is the security boundary we care about. Wheels only: a
-    source build holds kalinka.service's start for as long as a compile
-    takes on a Pi, and needs a toolchain on the box.
+    The manifest allows the request. The release constraints also apply to
+    dependencies pip pulls in when this feature is enabled months later.
     """
     with tempfile.TemporaryDirectory(prefix="install_pending.") as scratch:
         log_path = Path(scratch) / "pip.log"
@@ -121,6 +119,8 @@ def _pip_install(pip_spec: str) -> PipRun:
             "install",
             "--no-input",
             "--only-binary=:all:",
+            "--constraint",
+            constraints_path(),
             "--log",
             str(log_path),
             pip_spec,

@@ -39,6 +39,7 @@ install -d %{buildroot}/opt/kalinka/wheels
 install -m 644 build-rpm-stage/wheels/*.whl %{buildroot}/opt/kalinka/wheels/
 install -d %{buildroot}/opt/kalinka/allowed_packages
 install -m 644 build-rpm-stage/allowed_packages/*.json %{buildroot}/opt/kalinka/allowed_packages/
+install -m 644 ../../constraints.txt %{buildroot}/opt/kalinka/
 install -m 755 scripts/bootstrap.sh %{buildroot}/opt/kalinka/bootstrap.sh
 install -m 644 ../../README.md %{buildroot}/opt/kalinka/README.md
 install -m 644 LICENSE %{buildroot}/opt/kalinka/LICENSE
@@ -108,6 +109,7 @@ systemctl restart kalinka.service >/dev/null 2>&1 || :
 %files
 /opt/kalinka/wheels/
 /opt/kalinka/allowed_packages/
+/opt/kalinka/constraints.txt
 /opt/kalinka/bootstrap.sh
 /opt/kalinka/README.md
 %license /opt/kalinka/LICENSE

@@ -5,9 +5,14 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import logging
+from pathlib import Path
 import subprocess
 import sys
 import time
+
+from kalinka_plugin_sdk import paths
+
+from .optional_packages import OPTIONAL_PACKAGES
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -15,32 +20,19 @@ logger = logging.getLogger(__name__.split(".")[-1])
 _install_failed: set[str] = set()
 
 
-def resolve_probe_name(import_name: str, aliases: dict[str, str]) -> str:
-    """Map an import name to its probe name via an alias table."""
-    return aliases.get(import_name, import_name)
-
-
-def is_import_available(import_name: str, aliases: dict[str, str]) -> bool:
-    """Check whether *import_name* (or its alias) is importable."""
-    return importlib.util.find_spec(resolve_probe_name(import_name, aliases)) is not None
-
-
-def ensure_package(
-    import_name: str,
-    pip_specs: dict[str, str],
-    aliases: dict[str, str] | None = None,
-) -> bool:
-    """Ensure *import_name* is importable, installing via pip if necessary.
-
-    Returns True if the package is available after the call.
-    """
-    if aliases is None:
-        aliases = {}
-    if is_import_available(import_name, aliases):
+def ensure_package(import_name: str) -> bool:
+    """Install a declared optional package if its module is missing."""
+    spec = OPTIONAL_PACKAGES.get(import_name)
+    if spec is None:
+        logger.error("No optional package declared for %s", import_name)
+        return False
+    probe = spec.import_name or import_name
+    if importlib.util.find_spec(probe) is not None:
         return True
     if import_name in _install_failed:
         return False
-    pip_spec = pip_specs.get(import_name, import_name)
+    pip_spec = spec.pip_spec
+    constraints = Path(paths.prefix()) / "opt/kalinka/constraints.txt"
     logger.info("Installing missing dependency '%s' via pip …", pip_spec)
     t0 = time.monotonic()
     try:
@@ -53,6 +45,8 @@ def ensure_package(
                 "install",
                 "--no-input",
                 "--only-binary=:all:",
+                "--constraint",
+                str(constraints),
                 pip_spec,
             ],
             check=True,
@@ -69,9 +63,8 @@ def ensure_package(
         _install_failed.add(import_name)
         return False
     importlib.invalidate_caches()
-    available = is_import_available(import_name, aliases)
+    available = importlib.util.find_spec(probe) is not None
     if not available:
-        probe = resolve_probe_name(import_name, aliases)
         logger.error("'%s' still not importable after pip install", probe)
         _install_failed.add(import_name)
     else:

@@ -473,7 +473,10 @@ UNINSTALL = INSTALL | {"action": "uninstall", "version": None, "artifact_sha256"
 
 
 @pytest.fixture
-def root(tmp_path):
+def root(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, "_extract_wheel", lambda package, scratch: scratch / "demo.whl")
+    monkeypatch.setattr(module, "_pip_report", lambda wheel: {"install": []})
+    monkeypatch.setattr(module, "_installed_distributions", lambda: {})
     return Root(tmp_path)
 
 
@@ -1087,7 +1090,7 @@ class LiveRoot(Root):
         self.calls.append(["wait-for-unload", str(state_dir), operation_id])
         return self.acks
 
-    def apply_live(self, request):
+    def apply_live(self, request, *, live=True):
         (self.state / REQUEST_FILE).write_text(json.dumps(request))
         code = apply(
             self.state,
@@ -1095,7 +1098,7 @@ class LiveRoot(Root):
             download=self.download,
             run=self.run,
             package_version=self.installed.get,
-            live=True,
+            live=live,
             tools=self.tools(),
             clock=self.clock,
         )
@@ -1191,11 +1194,6 @@ def test_core_is_started_again_even_when_the_fallback_install_fails(live):
             id="apt brings another package",
         ),
         pytest.param(
-            {"report": {"install": [{"metadata": {"name": "kalinka-plugin-demo", "version": "1.0.0"}}, {"metadata": {"name": "HTTPX", "version": "0.28.0"}}]}},
-            True,
-            id="pip changes an installed distribution",
-        ),
-        pytest.param(
             {"report": {"install": [{"metadata": {"name": "kalinka-plugin-demo", "version": "1.0.0"}}, {"metadata": {"name": "brand-new", "version": "1.0"}}]}},
             False,
             id="pip adds a distribution nothing imported",
@@ -1213,6 +1211,46 @@ def test_what_a_running_process_cannot_take_in_restarts(live, change, restarts):
 
     assert (["systemctl", "stop", "kalinka.service"] in live.calls) is restarts
     assert (["pip", "install", "demo.whl"] in live.calls) is not restarts
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_a_dependency_conflict_is_refused_before_any_changes(live, running):
+    live.plans["install"] += "Inst other-deb (1 stable [amd64])\n"
+    live.report["install"].append({"metadata": {"name": "HTTPX", "version": "0.28.0"}})
+    live.installed["kalinka-plugin-demo"] = "0.9.0"
+
+    code, result = live.apply_live(UPDATE, live=running)
+
+    assert code == 1 and result["status"] == "failed"
+    assert "httpx 0.27.0" in result["error"] and "0.28.0" in result["error"]
+    assert live.installed["kalinka-plugin-demo"] == "0.9.0"
+    assert len(live.calls) == 1 and "-s" in live.calls[0]  # apt simulation only
+
+
+@pytest.mark.parametrize("report", [{}, {"install": [{"metadata": {"name": "httpx"}}]}])
+def test_an_incomplete_pip_report_does_not_authorize_install(live, report):
+    live.report = report
+    code, result = live.apply_live(UPDATE)
+    assert code == 1 and "pip returned" in result["error"]
+    assert len(live.calls) == 1 and "-s" in live.calls[0]
+
+
+def test_plugin_preview_and_install_pass_the_same_constraints(tmp_path, monkeypatch):
+    calls = []
+
+    def record(command, **kwargs):
+        calls.append(command)
+        if "--report" in command:
+            Path(command[command.index("--report") + 1]).write_text('{"install":[]}')
+
+    monkeypatch.setattr(module.subprocess, "run", record)
+    wheel = tmp_path / "demo.whl"
+    module._pip_report(wheel)
+    module._pip_install(wheel)
+
+    assert len(calls) == 2
+    for cmd in calls:
+        assert cmd[cmd.index("--constraint") + 1] == module.constraints_path()
 
 
 def test_a_fresh_install_may_carry_compiled_modules(live):

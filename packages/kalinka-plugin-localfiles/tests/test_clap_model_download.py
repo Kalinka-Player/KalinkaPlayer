@@ -6,6 +6,7 @@ releases fetched leave the cache."""
 from __future__ import annotations
 
 import hashlib
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -102,6 +103,23 @@ def test_distilled_encoder_uses_a_separate_cache_file(tmp_path, downloads):
         "clap-onnx-v3-pi4/clap_audio_encoder_mn10_v3.onnx"
     ]
     assert legacy.read_bytes() == b"v2"
+
+
+def test_failed_tokenizer_setup_does_not_mark_text_ready(
+    tmp_path, downloads, monkeypatch
+):
+    # An incompatible tokenizer can open the file but not configure truncation.
+    tokenizer = SimpleNamespace(from_file=lambda path: object())
+    monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=tokenizer))
+    runtime = SimpleNamespace(
+        SessionOptions=SimpleNamespace, InferenceSession=lambda *args, **kwargs: object()
+    )
+    monkeypatch.setitem(sys.modules, "onnxruntime", runtime)
+    model = clap_onnx.ClapOnnxModel(str(tmp_path))
+    for _ in range(2):
+        with pytest.raises(AttributeError, match="enable_truncation"):
+            model.load_text()
+        assert not model.is_text_loaded
 
 
 def test_int8_text_encoder_uses_a_separate_cache_file(tmp_path, downloads):
