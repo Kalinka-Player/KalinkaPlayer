@@ -3,6 +3,7 @@ package wifi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"kalinka/supervisor/internal/addressing"
 	"kalinka/supervisor/internal/protocol"
 )
 
@@ -259,7 +261,7 @@ func (d *DryRun) Scan(ctx context.Context, country string) ([]protocol.Network, 
 	return []protocol.Network{{SSID: "Test network", Signal: -42, Security: "wpa2"}, {SSID: "Test mixed WPA2-WPA3", Signal: -61, Security: "wpa2"}, {SSID: "Test WPA3 only", Signal: -68, Security: "unsupported"}, {SSID: "Test open network", Signal: -74, Security: "open"}}, nil
 }
 func (d *DryRun) Join(ctx context.Context, c protocol.Command, progress func(byte)) (string, error) {
-	slog.Info("Simulated Wi-Fi join", "ssid", c.SSID, "country", c.Country)
+	slog.Info("Simulated Wi-Fi join", "ssid", c.SSID, "country", c.Country, "method", cmp.Or(c.IPv4.Method, addressing.Auto), "address", c.IPv4.Address)
 	d.countrySet(c.Country)
 	for _, s := range []byte{protocol.Authenticating, protocol.GettingAddress, protocol.Saving} {
 		progress(s)

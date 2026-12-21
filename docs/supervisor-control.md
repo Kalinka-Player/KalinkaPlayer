@@ -567,7 +567,9 @@ its address some other way, as the setup hotspot does. For Ethernet with
 nothing up, it is the profile the interface is bringing up, as it is while
 it waits for DHCP, else the saved one it would come up with: one bound to it
 by name, else one for any Ethernet device its hardware address allows, the
-last used first; `null` if it has none yet. `ipv4` is what the
+last used first; `null` if it has none yet. Ethernet with a cable in also has
+`cable` true, so an interface with `cable` and not `connected` is waiting for
+an address. `ipv4` is what the
 profile says, and `current` what the interface holds now:
 
 ```json
@@ -637,9 +639,9 @@ on the same host, at Core's port.
 
 **Ethernet with nothing up** has no connection to try a change on, and none
 to lose, so `set_ipv4` saves the settings to the profile it would come up
-with straight away, making one bound to the interface if there is none. A
-profile still coming up, as one waiting for a DHCP server that is not there
-is, is brought up again with them, so they take effect at once. The
+with straight away, making one bound to the interface if there is none. With
+a cable in, as while waiting for a DHCP server that is not there, the profile
+is brought up with them, so they take effect at once. The
 reply says so, with no token: `{"action": "set_ipv4", "interface": "end0",
 "method": "manual", "address": "192.168.1.50", "state": "kept", "token":
 null, "confirm_within": 0}`. A change on a connection that is up has `state`

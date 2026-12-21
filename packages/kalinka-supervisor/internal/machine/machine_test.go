@@ -53,6 +53,39 @@ func await(t *testing.T, check func() bool) {
 
 const joinCommand = `{"v":1,"op":"join","ssid":"home","password":"dummy-password","country":"GB"}`
 
+func TestAFixedAddressNeedsABackendThatTakesIt(t *testing.T) {
+	const fixed = `{"v":1,"op":"join","ssid":"home","password":"dummy-password","country":"GB","ipv4":{"method":"manual","address":"192.168.1.50","prefix":24}}`
+	for _, supported := range []bool{true, false} {
+		joined := make(chan protocol.Command, 1)
+		w := &fakeWifi{join: func(_ context.Context, c protocol.Command, _ func(byte)) (string, error) {
+			joined <- c
+			return c.IPv4.Address.Addr().String(), nil
+		}}
+		m := New(context.Background(), w, Config{AlwaysAdvertise: true, FixedAddress: supported})
+		defer m.Close()
+		if _, err := m.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := m.Status()[1]&32 != 0; got != supported {
+			t.Fatalf("capability = %v, want %v", got, supported)
+		}
+		err := send(m, "phone", fixed)
+		if !supported {
+			if err != protocol.Invalid || len(joined) != 0 {
+				t.Fatalf("a fixed address was dropped silently: %v", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		await(t, func() bool { return m.Status()[2] == protocol.Joined })
+		if c := <-joined; c.IPv4.Address.String() != "192.168.1.50/24" {
+			t.Fatalf("joined with %+v", c.IPv4)
+		}
+	}
+}
+
 type enablingWifi struct {
 	fakeWifi
 	started chan struct{}

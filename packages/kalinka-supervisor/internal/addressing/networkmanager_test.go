@@ -169,7 +169,7 @@ func TestInterfacesReadsNetworkManager(t *testing.T) {
 	}
 	gateway := netip.MustParseAddr("192.168.50.1")
 	want := []Interface{
-		{Name: "end0", Kind: Wired, Connected: true, Connection: &Connection{
+		{Name: "end0", Kind: Wired, Connected: true, Cable: true, Connection: &Connection{
 			Name:    "Wired connection 1",
 			Saved:   IPv4{Method: Manual, Config: Config{Address: netip.MustParsePrefix("192.168.50.20/24"), Gateway: gateway, DNS: []netip.Addr{gateway, netip.MustParseAddr("1.1.1.1")}}},
 			Current: Config{Address: netip.MustParsePrefix("192.168.50.20/24"), Gateway: gateway},
@@ -261,6 +261,24 @@ func TestEthernetWaitingForDHCPTakesSettingsOnTheProfileItIsBringingUp(t *testin
 	}
 	if len(f.called(nm+".Settings.AddConnection2")) != 0 {
 		t.Fatal("saving made another profile")
+	}
+}
+
+func TestEthernetDHCPGaveUpOnComesUpWithTheSettingsSaved(t *testing.T) {
+	f := unplugged()
+	f.objects["/d/end0"] = device("end0", 1, 30, true, "/", "/")
+	got, err := f.network().Interfaces(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if end0 := got[0]; end0.Connected || !end0.Cable || got[1].Cable {
+		t.Fatalf("end0 = %+v, end1 = %+v", end0, got[1])
+	}
+	if err := f.network().Save(context.Background(), "end0", fixed); err != nil {
+		t.Fatal(err)
+	}
+	if activated := f.called(nm + ".ActivateConnection"); len(activated) != 1 || activated[0].args[0] != dbus.ObjectPath("/s/2") {
+		t.Fatalf("ActivateConnection = %+v", activated)
 	}
 }
 

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"kalinka/supervisor/internal/addressing"
 )
 
 func TestPythonConformance(t *testing.T) {
@@ -39,9 +41,41 @@ func TestPythonConformance(t *testing.T) {
 		got.Password.Clear()
 	}
 	for _, s := range gold.Statuses {
-		if got := hex.EncodeToString(Status(s.State, s.Reason, "192.0.2.5", 8000, s.Test)); got != s.Hex {
+		if got := hex.EncodeToString(Status(s.State, s.Reason, "192.0.2.5", 8000, s.Test, false)); got != s.Hex {
 			t.Errorf("status %s != %s", got, s.Hex)
 		}
+	}
+}
+func TestJoinWithAFixedAddress(t *testing.T) {
+	join := func(ipv4 string) (Command, error) {
+		return Decode([]byte(`{"v":1,"op":"join","ssid":"home","password":"dummy-password","country":"GB","ipv4":` + ipv4 + `}`))
+	}
+	c, err := join(`{"method":"manual","address":"192.168.1.50","prefix":24,"gateway":"192.168.1.1","dns":["1.1.1.1"]}`)
+	if err != nil || c.IPv4.Method != addressing.Manual || c.IPv4.Address.String() != "192.168.1.50/24" || c.IPv4.Gateway.String() != "192.168.1.1" || len(c.IPv4.DNS) != 1 {
+		t.Fatalf("fixed join = %+v %v", c.IPv4, err)
+	}
+	if c, err = join(`{"method":"auto"}`); err != nil || c.IPv4.Method != addressing.Auto {
+		t.Fatalf("automatic join = %+v %v", c.IPv4, err)
+	}
+	for _, bad := range []string{
+		`null`, `{}`, `"192.168.1.50"`, `{"method":"manual"}`,
+		`{"method":"manual","address":"192.168.1.255","prefix":24}`,
+		`{"method":"manual","address":"192.168.1.50","prefix":24,"gateway":"10.0.0.1"}`,
+		`{"method":"auto","address":"192.168.1.50","prefix":24}`,
+	} {
+		if _, err := join(bad); err != Invalid {
+			t.Errorf("ipv4 %s: %v", bad, err)
+		}
+	}
+	if Status(Idle, 0, "", 8000, false, true)[1] != 29|32 {
+		t.Fatal("the fixed address capability is not reported")
+	}
+}
+func TestTheLongestFixedJoinFitsAMessage(t *testing.T) {
+	raw := `{"v":1,"op":"join","ssid":"` + strings.Repeat(`\"`, 32) + `","password":"` + strings.Repeat(`\\`, 63) + `","country":"GB",` +
+		`"ipv4":{"method":"manual","address":"192.168.100.100","prefix":24,"gateway":"192.168.100.101","dns":["192.168.100.101","192.168.100.102"]}}`
+	if _, err := Decode([]byte(raw)); err != nil {
+		t.Fatalf("%d bytes: %v", len(raw), err)
 	}
 }
 func TestSecretRedaction(t *testing.T) {

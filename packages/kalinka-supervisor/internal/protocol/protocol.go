@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"time"
 	"unicode/utf8"
+
+	"kalinka/supervisor/internal/addressing"
 )
 
 const (
@@ -75,6 +77,8 @@ type Command struct {
 	Op, SSID, Country string
 	Password          Secret
 	Page              int
+	// IPv4 is how a join gets its address; its zero value is DHCP.
+	IPv4 addressing.IPv4
 }
 
 var CountryPattern = regexp.MustCompile(`^[A-Z]{2}$`)
@@ -122,6 +126,16 @@ func Decode(raw []byte) (Command, error) {
 		}
 		if c.Op == "scan" {
 			return c, nil
+		}
+		if b, ok := obj["ipv4"]; ok {
+			var request addressing.Request
+			var err error
+			if json.Unmarshal(b, &request) != nil {
+				return c, Invalid
+			}
+			if c.IPv4, err = request.Settings(); err != nil {
+				return c, Invalid
+			}
 		}
 		var password string
 		if !str("ssid", &c.SSID) || !ValidSSID(c.SSID) || !str("password", &password) || len(password) < 8 || len(password) > 63 {
@@ -212,10 +226,14 @@ const (
 	Connected
 )
 
-func Status(state, reason byte, address string, port uint16, test bool) []byte {
+// Status is the encrypted status read; fixedAddress says a join may carry its own IPv4 settings.
+func Status(state, reason byte, address string, port uint16, test, fixedAddress bool) []byte {
 	out := []byte{1, 29, state, reason, 0, 0, 0, 0, 0, 0}
 	if test {
 		out[1] |= 2
+	}
+	if fixedAddress {
+		out[1] |= 32
 	}
 	copy(out[4:8], net.ParseIP(address).To4())
 	binary.BigEndian.PutUint16(out[8:], port)

@@ -32,41 +32,8 @@ const (
 
 type ipv4Body struct {
 	identity
-	Interface *string  `json:"interface"`
-	Method    *string  `json:"method"`
-	Address   *string  `json:"address"`
-	Prefix    *int     `json:"prefix"`
-	Gateway   *string  `json:"gateway"`
-	DNS       []string `json:"dns"`
-}
-
-// settings parses the body's IPv4 settings, with addressing's error for the part that is wrong.
-func (b ipv4Body) settings() (addressing.IPv4, error) {
-	s := addressing.IPv4{Method: *b.Method}
-	if b.Address != nil || b.Prefix != nil {
-		if b.Address == nil || b.Prefix == nil {
-			return s, addressing.ErrAddress
-		}
-		a, err := netip.ParseAddr(*b.Address)
-		if err != nil {
-			return s, addressing.ErrAddress
-		}
-		s.Address = netip.PrefixFrom(a, *b.Prefix)
-	}
-	if b.Gateway != nil {
-		var err error
-		if s.Gateway, err = netip.ParseAddr(*b.Gateway); err != nil {
-			return s, addressing.ErrGateway
-		}
-	}
-	for _, server := range b.DNS {
-		a, err := netip.ParseAddr(server)
-		if err != nil {
-			return s, addressing.ErrDNS
-		}
-		s.DNS = append(s.DNS, a)
-	}
-	return s, s.Validate()
+	addressing.Request
+	Interface *string `json:"interface"`
 }
 
 type confirmBody struct {
@@ -110,13 +77,13 @@ func (h *handler) setIPv4(w http.ResponseWriter, r *http.Request) string {
 		return fail(w, "unsupported_media_type")
 	}
 	var body ipv4Body
-	if !decode(w, r, &body) || body.Interface == nil || body.Method == nil {
+	if !decode(w, r, &body) || body.Interface == nil {
 		return fail(w, "invalid_request")
 	}
 	if !h.identified(body.identity) {
 		return fail(w, "wrong_server")
 	}
-	settings, err := body.settings()
+	settings, err := body.Settings()
 	if err != nil {
 		return fail(w, addressingCode(err))
 	}

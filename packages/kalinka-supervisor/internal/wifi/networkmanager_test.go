@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/godbus/dbus/v5"
+	"kalinka/supervisor/internal/addressing"
 	"kalinka/supervisor/internal/dbusx"
 	"kalinka/supervisor/internal/protocol"
 	"kalinka/supervisor/internal/rfkill"
 	"kalinka/supervisor/internal/rfkill/rfkilltest"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -223,6 +226,32 @@ func TestNMStagingAndRollback(t *testing.T) {
 				t.Fatal("journal remained")
 			}
 		})
+	}
+}
+func TestNMJoinsWithAFixedAddress(t *testing.T) {
+	n := NewNetworkManager("wlan0", t.TempDir())
+	n.Poll, n.Timeout, n.RegulatoryConf = time.Millisecond, time.Second, ""
+	b := &nmFake{t: t, state: 100, active: "/activePrevious", profiles: map[dbus.ObjectPath]settings{}, states: []uint32{70, 100}}
+	n.Bus = b
+	if err := n.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cmd := protocol.Command{SSID: "home", Country: "GB", Password: protocol.NewSecret("dummy-passphrase"), IPv4: addressing.IPv4{
+		Method: addressing.Manual,
+		Config: addressing.Config{Address: netip.MustParsePrefix("192.0.2.5/24"), Gateway: netip.MustParseAddr("192.0.2.1"), DNS: []netip.Addr{netip.MustParseAddr("192.0.2.1")}},
+	}}
+	defer cmd.Password.Clear()
+	if address, err := n.Join(context.Background(), cmd, func(byte) {}); err != nil || address != "192.0.2.5" || !b.committed {
+		t.Fatalf("join = %q %v, committed %v", address, err, b.committed)
+	}
+	want := map[string]dbus.Variant{
+		"method":       v("manual"),
+		"address-data": v([]map[string]dbus.Variant{{"address": v("192.0.2.5"), "prefix": v(uint32(24))}}),
+		"gateway":      v("192.0.2.1"),
+		"dns-data":     v([]string{"192.0.2.1"}),
+	}
+	if got := b.profiles["/candidate"]["ipv4"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ipv4 = %v", got)
 	}
 }
 func TestNMRollbackWaitsForThePreviousNetwork(t *testing.T) {
