@@ -11,8 +11,10 @@ import pytest
 from kalinka_plugin_localfiles.clustering.classify import is_various_artists_name
 from kalinka_plugin_localfiles.filename_model.assembler import (
     MIN_SCORE,
+    PathMetadata,
     assemble,
     build_view,
+    with_folder_disc,
 )
 
 MUSIC_ROOT = "/home/user/Music"
@@ -70,6 +72,36 @@ class TestPathWindow:
         )
         assert view == "Vangelis - The Best Of/CD 1/08 Closing.flac"
 
+    def test_leaves_a_named_disc_folder_out(self):
+        """kalinka-training#2: the subtitle was read as the album, and
+        "Achtung Baby" as the artist, because the window stopped one short."""
+        view = build_view(
+            f"{MUSIC_ROOT}/U2/Achtung Baby/Disc 2 Uber Remixes (Remastered 2021)/"
+            "03 - Evening Song.flac",
+            MUSIC_ROOT,
+        )
+        assert view == "U2/Achtung Baby/03 - Evening Song.flac"
+
+    def test_a_genre_folder_above_a_disc_set_is_still_dropped(self):
+        view = build_view(
+            f"{MUSIC_ROOT}/Rock/Halden Ferry/Lantern Year/CD2 - Bonus Tracks/"
+            "04 Harbour Lights.flac",
+            MUSIC_ROOT,
+        )
+        assert view == "Halden Ferry/Lantern Year/04 Harbour Lights.flac"
+
+    def test_an_album_whose_title_opens_like_a_disc_word_stays(self):
+        view = build_view(
+            f"{MUSIC_ROOT}/Halden Ferry/Disco 3 (Japan Edition)/01 - Morning Song.flac",
+            MUSIC_ROOT,
+        )
+        assert view == "Halden Ferry/Disco 3 (Japan Edition)/01 - Morning Song.flac"
+
+    @pytest.mark.parametrize("root", ["CD1", "Disc 2 Demos"])
+    def test_a_root_named_like_a_disc_is_not_stepped_over(self, root):
+        root = f"{MUSIC_ROOT}/{root}"
+        assert build_view(f"{root}/01 - Intro.flac", root) == "01 - Intro.flac"
+
     def test_never_climbs_above_the_music_root(self):
         assert (
             build_view(f"{MUSIC_ROOT}/Stagger Lee.mp3", MUSIC_ROOT) == "Stagger Lee.mp3"
@@ -80,6 +112,54 @@ class TestPathWindow:
 
     def test_no_root_means_no_view(self):
         assert build_view(f"{MUSIC_ROOT}/Stagger Lee.mp3", None) is None
+
+
+class TestFolderDisc:
+    """The number of the disc folder the view left out."""
+
+    DISC = f"{MUSIC_ROOT}/U2/Achtung Baby/Disc 2 Uber Remixes (Remastered 2021)"
+
+    def test_a_described_disc_folder_supplies_its_number(self):
+        result = with_folder_disc(
+            PathMetadata(title="Evening Song", track_number=3),
+            f"{self.DISC}/03 - Evening Song.flac",
+            MUSIC_ROOT,
+        )
+        assert (result.disc_number, result.track_number) == (2, 3)
+
+    def test_a_bare_disc_folder_is_left_to_the_model(self):
+        """It stays in the view, where the model reads its number."""
+        result = with_folder_disc(
+            PathMetadata(title="Closing"),
+            f"{MUSIC_ROOT}/Vangelis - The Best Of/CD 1/08 Closing.flac",
+            MUSIC_ROOT,
+        )
+        assert result.disc_number is None
+
+    def test_a_number_in_the_filename_wins(self):
+        """ "3-01 Title" inside "Disc 2 Remixes" is disc 3: the filename is
+        the more specific of the two."""
+        result = with_folder_disc(
+            PathMetadata(title="Morning Song", disc_number=3),
+            f"{MUSIC_ROOT}/Lantern Year/Disc 2 Remixes/3-01 Morning Song.mp3",
+            MUSIC_ROOT,
+        )
+        assert result.disc_number == 3
+
+    def test_an_album_folder_supplies_nothing(self):
+        result = with_folder_disc(
+            PathMetadata(title="Morning Song"),
+            f"{MUSIC_ROOT}/Halden Ferry/Disco 3 (Japan Edition)/01 - Morning Song.flac",
+            MUSIC_ROOT,
+        )
+        assert result.disc_number is None
+
+    def test_the_root_is_never_a_disc(self):
+        root = f"{MUSIC_ROOT}/Disc 2 Demos"
+        result = with_folder_disc(
+            PathMetadata(title="Intro"), f"{root}/01 - Intro.flac", root
+        )
+        assert result.disc_number is None
 
 
 class TestDirectoryArtistWins:

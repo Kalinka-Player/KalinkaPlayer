@@ -37,7 +37,28 @@ Bulk playlist downloads shaped `NNN-<id>-Artist-Title.mp3` are handled separatel
 
 Measured upstream on the 411 adjudicated tracks of a running instance, which hold both the benefit and the cost of the change: title 89.5 → 95.6, track number 92.5 → 99.7, disc number 74.5 → 99.1, all six fields together 91.2 → 92.9. The curated Latin test split holds no side-lettered row and so shows only the cost, 95.40 → 94.93 F1.
 
+## Disc folders
+
+`U2/Achtung Baby/Disc 2 Uber Remixes (Remastered 2021)/03 - Evening Song.flac` used to read as artist `Achtung Baby`, album `Disc 2 Uber Remixes`, no disc (madenvel/kalinka-training#2, after #766 and #770). The window shown to the model was the folder holding the file and one above it, so a disc folder with a subtitle took the album's place and pushed the artist out; and the model has never trained on such a folder, because every one in its source libraries failed alignment.
+
+`build_view` now leaves out a disc folder with more than a number in its name, as `disc_folder_number` reads one, and keeps the release folder and the folder above it. `with_folder_disc` supplies the number from the folder's name unless the filename states one (`3-01 Title` inside `Disc 2 Night Remixes` is disc 3). A bare `CD2` stays in the view: the model trained on that shape, and without it misreads some album folders, such as `The Wall (2CD)`, that it reads correctly beside it. The weights are unchanged. `ASSEMBLER_VERSION` went to 3, so a library indexed earlier has what its paths say re-derived on the next scan; values a tag supplied are not touched.
+
+Measured upstream through this parser, on releases no model trained on, as paths with all six fields right:
+
+| Named disc folders | Before | Now |
+| --- | --- | --- |
+| 5 real releases from a tester's library (62 paths) | 0 | **47** |
+| 34 generated releases (302 paths) | 7 | **196** |
+
+No path of the existing Latin and multilingual evaluation sets, the 411 adjudicated tracks or the 4,248 training paths changes in either direction. A retrained model was tried and not bundled: on the real releases it did worse than leaving the folder out, and it lost the album on releases these weights read correctly. `docs/FILENAME_MODEL_CARD.md` upstream has the comparison.
+
+This fills the path's reading only. A predicted album name never joins folders: four untagged disc folders become four albums with the right artist and title, each disc number unwritten, and it still takes tags that agree for `merge_disc_siblings` to make them one release with discs 1 to 4.
+
 ## Known limitations
+
+- **A disc marker inside a folder name is still the model's to read.** `Lantern Year (Disc 2)` reads correctly. `Lantern Year CD1` or `Lantern Year Disc 2 Gold Edition` usually does not: neither is a disc folder to `disc_folder_number`, and the model leaves the marker in the album name. No held-out path of that shape upstream had all six fields right.
+- **A genre folder directly above a release reads as the artist for named disc sets too.** `Rock/2003 - Lantern Year/Disc 2 - Rarities/01.flac` now reads like the same release without disc folders, which for this shape means artist `Rock`. With the disc folder in view it read no artist, and the subtitle as the album.
+- **A named disc folder directly below an artist folder at the music root loses both.** `Halden Ferry/CD 2 - Lantern Year/01.flac` used to read as artist `Halden Ferry`, album `Lantern Year`, and now reads neither, only disc 2. The same shape names a release and one of its discs in real libraries (`VA - Harbour Nights/Disc 2 - The Darker Side/`), which only the new reading gets right; nothing in a path tells the two apart.
 
 - **An artist named like a side marker is dropped rather than misread.** The tagger learned the shape of `B1`, not the letter set, so it calls the `U` of `U96 - Das Boot` a side; the runtime rejects a lettered disc outside `A`–`H` along with the digits paired to it, and the artist goes with them. `U96 - Das Boot.mp3` yields no artist where the previous weights yielded `U96`. Upstream accepted this for the numbers above.
 - **A spaced dash is always a separator.** `2.Красно - желтые дни.flac` is one title, and the model reads `Красно` as an artist. With directory context the assembler puts it back together, since the folder names the real artist; a file sitting directly in a music root has nothing to undo it with and keeps the split. Narrowing this would cost flat `Artist - Title.mp3` libraries, which are a convention this plugin measures against, so it is accepted.

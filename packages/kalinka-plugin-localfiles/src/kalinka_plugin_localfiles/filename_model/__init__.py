@@ -17,6 +17,7 @@ from .assembler import (
     assemble,
     build_view,
     names_a_vinyl_side,
+    with_folder_disc,
 )
 from .parser import FilenameModel, get_parser
 
@@ -45,4 +46,5 @@ def parse_music_path(
     result = get_parser().parse(view)
     if result is None:
         return None
-    return assemble(view, result, is_placeholder_artist=is_various_artists_name)
+    metadata = assemble(view, result, is_placeholder_artist=is_various_artists_name)
+    return with_folder_disc(metadata, file_path, music_root)

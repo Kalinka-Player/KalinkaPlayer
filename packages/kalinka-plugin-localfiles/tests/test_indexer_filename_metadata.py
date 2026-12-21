@@ -192,3 +192,150 @@ class TestNumbersAndYear:
                 "SELECT year FROM albums WHERE id != 'unknown_album'"
             )
             assert [r[0] for r in await cur.fetchall()] == [1979]
+
+
+BOX = (
+    "Halden Ferry/Halden Ferry - Lantern Year (30th Anniversary Edition, "
+    "Remastered) (2021) [24 Bit Hi-Res] FLAC"
+)
+BOX_DISCS = [
+    "Disc 1 Lantern Year (Remastered 2018)",
+    "Disc 2 Night Remixes (Remastered 2021)",
+    "Disc 3 Day Remixes (Remastered 2021)",
+    "Disc 4 B-Sides And Other Stuff (Remastered 2021)",
+]
+DELUXE = "Halden Ferry/Halden Ferry - Lantern Year  (Deluxe Version)"
+
+
+async def _rows(config):
+    async with aiosqlite.connect(config.db_path) as conn:
+        conn.row_factory = aiosqlite.Row
+        cur = await conn.execute(
+            "SELECT t.*, ar.name AS artist_name, al.title AS album_title "
+            "FROM tracks t "
+            "LEFT JOIN artists ar ON ar.id = t.artist_id "
+            "LEFT JOIN albums al ON al.id = t.album_id "
+            "ORDER BY t.file_path"
+        )
+        return [dict(row) for row in await cur.fetchall()]
+
+
+class TestNamedDiscFolders:
+    """kalinka-training#2. "Disc 2 Night Remixes (Remastered 2021)" names a
+    disc of the album above it; it was read as the album, and the album
+    folder as the artist."""
+
+    @pytest.mark.asyncio
+    async def test_an_untagged_file_is_filed_under_the_artist_and_album_above(
+        self, indexer
+    ):
+        fi, music_dir, config = indexer
+        row = await _track(config, await _scan(
+            fi, music_dir, f"{BOX}/{BOX_DISCS[1]}/03 - Evening Song.flac"
+        ))
+        assert row["artist_name"] == "Halden Ferry"
+        assert row["album_title"] == "Lantern Year"
+        assert (row["title"], row["track_number"]) == ("Evening Song", 3)
+
+    @pytest.mark.asyncio
+    async def test_a_path_alone_never_merges_the_discs(self, indexer):
+        """Untagged, every disc now reads as the same album by the same
+        artist. A name the model predicted is not evidence that sibling
+        folders are one release, so each keeps its own album, and with it an
+        unconfirmed disc number stays unwritten."""
+        fi, music_dir, config = indexer
+        for folder in BOX_DISCS:
+            _write(music_dir / BOX / folder / "01 - Morning Song.flac")
+        _write(music_dir / DELUXE / "05 - Noon Song.flac")
+        await fi.run_scan()
+
+        rows = await _rows(config)
+        assert {row["artist_name"] for row in rows} == {"Halden Ferry"}
+        assert {row["album_title"] for row in rows} == {"Lantern Year"}
+        assert len({row["album_id"] for row in rows}) == 5
+        assert {row["disc_number"] for row in rows} == {None}
+
+    @pytest.mark.asyncio
+    async def test_tagged_discs_are_still_one_release_apart_from_the_other_edition(
+        self, indexer
+    ):
+        fi, music_dir, config = indexer
+        tags = {"artist": "Halden Ferry", "album": "Lantern Year"}
+        for number, folder in enumerate(BOX_DISCS, 1):
+            _write(
+                music_dir / BOX / folder / "01 - Morning Song.flac",
+                {**tags, "title": f"Morning Song {number}", "tracknumber": "1"},
+            )
+        _write(
+            music_dir / DELUXE / "05 - Noon Song.flac",
+            {**tags, "title": "Noon Song", "tracknumber": "5"},
+        )
+        await fi.run_scan()
+
+        rows = {row["title"]: row for row in await _rows(config)}
+        box = {rows[f"Morning Song {n}"]["album_id"] for n in range(1, 5)}
+        assert len(box) == 1
+        assert rows["Noon Song"]["album_id"] not in box
+        assert [rows[f"Morning Song {n}"]["disc_number"] for n in range(1, 5)] == [
+            1, 2, 3, 4,
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_path_fills_only_what_the_tags_left_out(self, indexer):
+        fi, music_dir, config = indexer
+        row = await _track(config, await _scan(
+            fi, music_dir, f"{BOX}/{BOX_DISCS[1]}/03 - Evening Song.flac",
+            {"artist": "Halden Ferry Trio", "album": "Lantern Year (Live)"},
+        ))
+        assert row["artist_name"] == "Halden Ferry Trio"
+        assert row["album_title"] == "Lantern Year (Live)"
+        assert (row["title"], row["track_number"]) == ("Evening Song", 3)
+
+    @pytest.mark.asyncio
+    async def test_tags_that_disagree_with_the_path_stand(self, indexer):
+        fi, music_dir, config = indexer
+        row = await _track(config, await _scan(
+            fi, music_dir, f"{BOX}/{BOX_DISCS[1]}/03 - Evening Song.flac",
+            {"title": "Evening Song (Live)", "artist": "Halden Ferry Trio",
+             "album": "Calder Hall Sessions", "tracknumber": "9",
+             "discnumber": "7", "date": "1999"},
+        ))
+        assert row["title"] == "Evening Song (Live)"
+        assert row["artist_name"] == "Halden Ferry Trio"
+        assert row["album_title"] == "Calder Hall Sessions"
+        assert (row["track_number"], row["disc_number"]) == (9, 7)
+
+    @pytest.mark.asyncio
+    async def test_a_library_indexed_before_the_change_is_brought_up_to_date(
+        self, indexer, monkeypatch
+    ):
+        """A scan skips an unchanged file, so the corrected reading reaches an
+        indexed library through the assembler version, not through the file."""
+        import kalinka_plugin_localfiles.indexer.indexer as mod
+        from kalinka_plugin_localfiles.filename_model.assembler import PathMetadata
+
+        fi, music_dir, config = indexer
+        _write(music_dir / BOX / BOX_DISCS[1] / "03 - Evening Song.flac")
+        with monkeypatch.context() as before:
+            before.setattr(mod, "ASSEMBLER_VERSION", 2)
+            before.setattr(
+                mod,
+                "parse_music_path",
+                lambda path, root: PathMetadata(
+                    title="Evening Song", track_number=3,
+                    album="Disc 2 Night Remixes", artist="Lantern Year",
+                ),
+            )
+            await fi.run_scan()
+        (row,) = await _rows(config)
+        assert (row["artist_name"], row["album_title"]) == (
+            "Lantern Year", "Disc 2 Night Remixes",
+        )
+
+        await fi.run_scan()
+
+        (row,) = await _rows(config)
+        assert (row["artist_name"], row["album_title"]) == (
+            "Halden Ferry", "Lantern Year",
+        )
+        assert (row["title"], row["track_number"]) == ("Evening Song", 3)
