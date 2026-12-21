@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable, FrozenSet, List, Dict, Optional, Tuple
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 from .cue_audio import CueSegment
 from .config_model import DISPLAY_NAME, LocalFilesConfig
 from .catalog_art import ART_PREFIX, catalog_art_path, catalog_image
@@ -1727,6 +1728,35 @@ class LocalFilesInputModule(InputModule):
             raise HTTPException(status_code=503, detail="Database service unavailable")
 
         return await self._reads.run(self._get, entity_id.type, entity_id.id)
+
+    async def get_all(self, entity_ids: List[EntityId]) -> List[BrowseItem]:
+        """Resolve many entities in one read: a queue is filled through here,
+        and a read each would soon be refused as too many."""
+        if not self.db_manager.is_good():
+            raise SourceUnavailableError("The library is not available")
+        return await self._reads.run(
+            self._get_all, tuple((id.type, id.id) for id in entity_ids)
+        )
+
+    def _get_all(self, wanted: Tuple[Tuple[EntityType, str], ...]) -> List[BrowseItem]:
+        tracks = {
+            row["id"]: row
+            for row in self.db_manager.get_tracks_by_ids(
+                [id for type, id in wanted if type == EntityType.TRACK]
+            )
+        }
+        items = []
+        for type, id in wanted:
+            try:
+                if type != EntityType.TRACK:
+                    items.append(self._get(type, id))
+                elif id in tracks:
+                    items.append(self._create_track_browse_item(tracks[id]))
+            except HTTPException:
+                pass  # No such entity: left out, as the contract has it.
+            except ValidationError as e:
+                logger.warning("Left out %s %s: %s", type.value, id, e)
+        return items
 
     def _get(self, type: EntityType, id: str) -> BrowseItem:
         if type == EntityType.ALBUM:

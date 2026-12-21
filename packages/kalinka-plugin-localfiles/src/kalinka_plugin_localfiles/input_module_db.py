@@ -476,18 +476,31 @@ def _summary_of(row: sqlite3.Row) -> FolderSummary:
     )
 
 
+#: Well under the most variables SQLite takes in one statement.
+_IDS_PER_STATEMENT = 900
+
+
 def _rows_by_id(
+    cursor: sqlite3.Cursor, columns: str, source: str, id_expr: str, ids: Sequence[str]
+) -> Dict[str, Dict]:
+    """``columns`` of the rows of ``source`` with one of ``ids``, by id. An id
+    whose row has gone is left out."""
+    rows: Dict[str, Dict] = {}
+    for start in range(0, len(ids), _IDS_PER_STATEMENT):
+        some = ids[start : start + _IDS_PER_STATEMENT]
+        placeholders = ",".join("?" for _ in some)
+        cursor.execute(
+            f"SELECT {columns} FROM {source} WHERE {id_expr} IN ({placeholders})", some
+        )
+        rows.update((row["id"], dict(row)) for row in cursor.fetchall())
+    return rows
+
+
+def _rows_of_kind(
     cursor: sqlite3.Cursor, query: _KindQuery, ids: Sequence[str]
 ) -> Dict[str, Dict]:
-    """The full rows ``query`` selects for ``ids``. An id whose row has gone
-    is left out."""
-    placeholders = ",".join("?" for _ in ids)
-    cursor.execute(
-        f"SELECT {query.columns} FROM {query.source}"
-        f" WHERE {query.id_expr} IN ({placeholders})",
-        ids,
-    )
-    return {row["id"]: dict(row) for row in cursor.fetchall()}
+    """The full rows ``query`` selects for ``ids``, by id."""
+    return _rows_by_id(cursor, query.columns, query.source, query.id_expr, ids)
 
 
 def _materialised(
@@ -499,7 +512,7 @@ def _materialised(
     query per kind, as ``queries`` select them. An id whose row has gone since
     the page was cut is left out."""
     rows = {
-        kind: _rows_by_id(cursor, queries[kind], [id for k, id in page if k == kind])
+        kind: _rows_of_kind(cursor, queries[kind], [id for k, id in page if k == kind])
         for kind in dict.fromkeys(kind for kind, _ in page)
     }
     return [(kind, rows[kind][id]) for kind, id in page if id in rows[kind]]
@@ -1026,18 +1039,14 @@ class LocalFilesInputModuleDb:
         conn = self._get_connection()
         try:
             cursor = conn.cursor()
-            placeholders = ", ".join("?" for _ in track_ids)
-            cursor.execute(
-                f"""
-                SELECT {TRACK_COLUMNS}
-                FROM tracks t
-                LEFT JOIN albums a ON t.album_id = a.id
-                LEFT JOIN artists ar ON t.artist_id = ar.id
-                WHERE t.id IN ({placeholders})
-            """,
+            rows_by_id = _rows_by_id(
+                cursor,
+                TRACK_COLUMNS,
+                "tracks t LEFT JOIN albums a ON t.album_id = a.id"
+                " LEFT JOIN artists ar ON t.artist_id = ar.id",
+                "t.id",
                 track_ids,
             )
-            rows_by_id = {row["id"]: dict(row) for row in cursor.fetchall()}
             return [rows_by_id[tid] for tid in track_ids if tid in rows_by_id]
         finally:
             conn.close()
@@ -1511,7 +1520,7 @@ class LocalFilesInputModuleDb:
                 (*params, limit, offset),
             )
             ids = [row["id"] for row in cursor.fetchall()]
-            rows = _rows_by_id(cursor, query, ids)
+            rows = _rows_of_kind(cursor, query, ids)
             return [rows[id] for id in ids if id in rows], total
         finally:
             conn.close()

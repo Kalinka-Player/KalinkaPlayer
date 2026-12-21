@@ -5,7 +5,7 @@ real-time request and must finish within the server's per-call budget.
 This wrapper is the server-side enforcement: it doesn't matter what the
 plugin does — a call that overruns is cancelled and surfaces as a
 ``TimeoutError``, which the call sites already treat like any other
-plugin failure (a failed leg, a dropped shelf, a 500 on /browse).
+plugin failure (a failed leg, a dropped shelf, a 503 on /browse).
 
 Every ``InputModule`` protocol method is bound concretely in ``__init__``
 so that ``isinstance(proxy, InputModule)`` still holds. This is load-bearing:
@@ -35,14 +35,34 @@ PLUGIN_CALL_TIMEOUT_S = 3.0
 # The same contract's longer budget for get_track_source, which may wait on
 # storage or a backend just before the renderer needs the track.
 TRACK_SOURCE_TIMEOUT_S = 8.0
-# A large local catalogue may be cold, and a Smart Search can queue behind
-# a background suggestion probe. Leave room under the app's 10s deadline.
-LIBRARY_SEARCH_TIMEOUT_S = 8.0
+# A large local catalogue may be cold, a read of it can wait for others to
+# finish, and a Smart Search can queue behind a background suggestion probe.
+# Leave room under the app's 10s deadline.
+LIBRARY_READ_TIMEOUT_S = 8.0
+_LIBRARY_READS = frozenset(
+    {
+        "ai_search",
+        "browse",
+        "get",
+        "get_all",
+        "get_favorite_ids",
+        "get_track_info",
+        "list_favorite",
+        "list_filter_values",
+        "playlist_user_list",
+        "search",
+        "tracks_to_add",
+    }
+)
 
 # From the class body, since typing's __protocol_attrs__ is 3.12+ only.
 _PROTOCOL_METHODS = tuple(
     name for name in vars(InputModule) if not name.startswith("_")
 )
+
+
+class CallBudgetExceeded(TimeoutError):
+    """A module's call was given up on when its budget ran out."""
 
 
 class TimeLimitedInputModule:
@@ -80,8 +100,8 @@ class TimeLimitedInputModule:
             timeout_s = TRACK_SOURCE_TIMEOUT_S
         elif self._timeout_s is not None:
             timeout_s = self._timeout_s
-        elif self._label == "localfiles" and name in ("search", "ai_search"):
-            timeout_s = LIBRARY_SEARCH_TIMEOUT_S
+        elif self._label == "localfiles" and name in _LIBRARY_READS:
+            timeout_s = LIBRARY_READ_TIMEOUT_S
         else:
             timeout_s = PLUGIN_CALL_TIMEOUT_S
 
@@ -102,7 +122,7 @@ class TimeLimitedInputModule:
                     "%s.%s exceeded the %.0fs per-call budget",
                     self._label, name, timeout_s,
                 )
-                raise TimeoutError(
+                raise CallBudgetExceeded(
                     f"{self._label}.{name} exceeded the "
                     f"{timeout_s:.0f}s per-call budget"
                 ) from None
