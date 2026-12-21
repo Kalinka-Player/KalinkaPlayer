@@ -59,30 +59,40 @@ func (c *CoreAPI) url(path string) (string, bool) {
 // whether the whole of it came from this box's Core.
 func (c *CoreAPI) fetch(ctx context.Context, path string, answer any) bool {
 	id := c.identity()
-	url, ok := c.url(path)
-	if id == "" || !ok {
+	if id == "" {
 		return false
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return false
-	}
-	res, err := c.client.Do(req)
-	if err != nil {
-		return false
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return false
-	}
-	body, err := io.ReadAll(io.LimitReader(res.Body, coreAnswerLimit))
-	if err != nil {
+	body, ok := c.get(ctx, path, coreAnswerLimit)
+	if !ok {
 		return false
 	}
 	var own struct {
 		ServerID string `json:"server_id"`
 	}
 	return decodeWhole(body, answer) && json.Unmarshal(body, &own) == nil && own.ServerID == id
+}
+
+// get reads at most limit bytes of what the port answers at path. The caller
+// checks that the answer is this box's Core's.
+func (c *CoreAPI) get(ctx context.Context, path string, limit int64) ([]byte, bool) {
+	url, ok := c.url(path)
+	if !ok {
+		return nil, false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, false
+	}
+	res, err := c.client.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, false
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, limit))
+	return body, err == nil
 }
 
 // put sends body to Core as JSON and returns the status Core answered with.

@@ -80,11 +80,15 @@ func (f *fakeCoordinator) Status(context.Context) (Status, error) {
 type fakeSoundcards struct {
 	supported bool
 	offered   []string
+	usb       []soundcard.Active
 }
 
 func (f *fakeSoundcards) Supported() bool { return f.supported }
 func (f *fakeSoundcards) Offers(name string) bool {
 	return f.supported && slices.Contains(f.offered, name)
+}
+func (f *fakeSoundcards) Plugged(id string) bool {
+	return slices.ContainsFunc(f.usb, func(c soundcard.Active) bool { return c.ID == id })
 }
 func (f *fakeSoundcards) Report() soundcard.Report {
 	name := "HiFiBerry Digi2 Pro"
@@ -115,6 +119,7 @@ type testBox struct {
 	server, renderer bool
 	noCore           bool
 	cards            Soundcards
+	output           Outputs
 	zones            Timezones
 	addressing       Addressing
 	saved            SavedNetworks
@@ -154,6 +159,7 @@ func newBoxHandler(t *testing.T, coord Coordinator, box testBox) http.Handler {
 		Version: "1.2.3", ServerIDFile: write("server_id", server), RendererIDFile: write("renderer_id", renderer),
 		CoreInstalled: func() bool { return !box.noCore },
 		Soundcards:    box.cards,
+		Output:        box.output,
 		Timezones:     box.zones,
 		Addressing:    box.addressing,
 		SavedNetworks: box.saved,
@@ -425,7 +431,7 @@ func TestActionsFollowWhatTheBoxHas(t *testing.T) {
 
 func TestSoundcardReport(t *testing.T) {
 	w := serve(newTestHandler(t, &fakeCoordinator{}, true), http.MethodGet, "/v1/soundcard", "")
-	want := `{"supported":true,"name":"HiFiBerry Digi2 Pro","hat":null,"configured":null,"configured_by":null,"active":null,"usb":[],"suggested":["hifiberry-digi-pro"],"options":[{"name":"hifiberry-digi-pro","label":"HiFiBerry Digi+ Pro or Digi2 Pro","vendor":"HiFiBerry","kind":"digital"}]}`
+	want := `{"supported":true,"name":"HiFiBerry Digi2 Pro","hat":null,"configured":null,"configured_by":null,"active":null,"usb":[],"suggested":["hifiberry-digi-pro"],"options":[{"name":"hifiberry-digi-pro","label":"HiFiBerry Digi+ Pro or Digi2 Pro","vendor":"HiFiBerry","kind":"digital"}],"output":null}`
 	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != want || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("report = %d %s", w.Code, w.Body)
 	}

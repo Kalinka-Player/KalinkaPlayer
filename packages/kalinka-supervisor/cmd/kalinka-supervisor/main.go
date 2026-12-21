@@ -308,6 +308,7 @@ func run(ctx context.Context, o options, setupOn, apiOn bool) error {
 			// A simulated run shows every control, whatever the machine it runs on has installed.
 			CoreInstalled:   func() bool { return simulated || coreconf.Installed("/") },
 			Soundcards:      cards,
+			Output:          control.NewRendererOutput(coreAPI, func() string { return coreconf.ReadID(o.rendererID) }),
 			Timezones:       timezone.New("/"),
 			CorePort:        corePort,
 			Setup:           setup.Phase,

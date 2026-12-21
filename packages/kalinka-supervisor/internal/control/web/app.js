@@ -964,6 +964,15 @@ function option(card, detected) {
   return node;
 }
 
+// The USB DAC this streamer plays through: the renderer's own choice, else the
+// one plugged in. A card that is gone can only have been USB: a HAT stays.
+function usbDac(sc) {
+  const out = sc.output;
+  const plugged = out ? sc.usb.find((card) => card.id === out.card_id) : sc.usb.length === 1 && !sc.active ? sc.usb[0] : null;
+  if (plugged) return { name: out?.name || plugged.name, connected: true };
+  return out && !out.present ? { name: out.name || "USB DAC", connected: false } : null;
+}
+
 function renderSoundcard(sc) {
   const previous = soundcard ? soundcardChoice() : "";
   soundcard = sc;
@@ -975,14 +984,16 @@ function renderSoundcard(sc) {
     renderView();
   }
   if (!offered) return;
-  byId("hat-name").textContent = sc.name || (sc.configured ? cardLabel(sc.configured) : "No HAT detected");
+  const dac = usbDac(sc);
+  const dacState = dac && `${dac.name} · ${dac.connected ? "Connected" : "Disconnected"}`;
+  byId("hat-name").textContent = dacState || sc.name || (sc.configured ? cardLabel(sc.configured) : "No HAT detected");
   const facts = byId("soundcard-facts");
   facts.replaceChildren();
   // Without an ID chip the bus names a DAC chip at most, which several boards carry.
   fact(facts, "Sound card", sc.name || (sc.suggested.length ? "A DAC HAT, model unknown" : "No HAT found"));
   const setUp = sc.configured_by === "hat" ? ", by its ID chip" : "";
   fact(facts, "Set up for", sc.configured ? cardLabel(sc.configured) + setUp : "Nothing chosen");
-  fact(facts, "Playing through", sc.active ? `${sc.active.name} · ${sc.active.pcm}` : "");
+  fact(facts, "Playing through", dacState || (sc.active ? `${sc.active.name} · ${sc.active.pcm}` : ""));
   fact(facts, "USB", sc.usb.map((card) => `${card.name} · ${card.pcm}`).join(", "));
   const hint = byId("soundcard-hint");
   const warning = soundcardHint(sc);
@@ -1699,7 +1710,7 @@ function init() {
       byId("foot").textContent = `Kalinka Supervisor ${i.version}`;
       renderView();
       renderStatus();
-      poll(refreshSoundcard, 15000);
+      poll(refreshSoundcard, 5000);
       loadTimezones();
       if (i.actions.includes("set_ipv4")) poll(refreshAddresses, 15000);
       if (confirmation) confirmAddress(confirmation, thenPlayer);

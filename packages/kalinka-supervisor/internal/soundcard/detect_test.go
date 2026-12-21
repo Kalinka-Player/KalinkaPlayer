@@ -486,7 +486,11 @@ func TestUSBCardsAreNoHAT(t *testing.T) {
 	b.write("proc/asound/card0/pcm0p/info", "")
 	b.write("proc/asound/card1/usbid", "046d:082d\n")
 	b.write("proc/asound/card1/pcm0c/info", "")
-	r := New(b.root, noBus).Report()
+	d := New(b.root, noBus)
+	if !d.Plugged("D50s") || d.Plugged("AUDIO") {
+		t.Fatal("the plugged cards are not the ones ALSA lists")
+	}
+	r := d.Report()
 	if r.Active != nil {
 		t.Fatalf("a USB DAC was taken for a HAT: %+v", r.Active)
 	}
