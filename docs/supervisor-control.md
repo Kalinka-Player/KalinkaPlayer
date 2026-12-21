@@ -457,7 +457,7 @@ or on the page.
 | `usb` | The USB audio cards plugged in, in the same shape. They play with nothing set up, so no choice here concerns them; the output's own settings pick one |
 | `suggested` | The cards the hardware points to, most likely first |
 | `options` | Every card this streamer can be set up for: `name`, `label`, `vendor` and `kind` (`dac`, `digital`, `amp`, `onboard` or `none`) |
-| `output` | The card this streamer's own renderer is set to play through, as Core reports it, and whether ALSA has it now. A USB DAC that is unplugged, or drops off USB when switched off, has `present` false; some DACs stay on USB while off. `null` when Core or the renderer does not answer, the renderer names no card, either is too old to say, or the streamer runs only a renderer |
+| `output` | The card this streamer's own renderer is set to play through, as Core reports it, and whether ALSA has it now. `card_id` is its ALSA id even when the renderer's settings give the card's number, unless the card is gone. A USB DAC that is unplugged, or drops off USB when switched off, has `present` false; some DACs stay on USB while off. `null` when Core or the renderer does not answer, the renderer names no card, either is too old to say, or the streamer runs only a renderer |
 
 **Detection** reads, in order:
 

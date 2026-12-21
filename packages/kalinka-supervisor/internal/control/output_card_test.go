@@ -68,3 +68,13 @@ func TestSoundcardReportSaysWhetherTheOutputIsThere(t *testing.T) {
 		}
 	}
 }
+
+func TestAnOutputNamedByNumberIsReportedByItsID(t *testing.T) {
+	h := newBoxHandler(t, &fakeCoordinator{}, testBox{server: true,
+		cards:  &fakeSoundcards{supported: true, usb: []soundcard.Active{{ID: "AUDIO", Name: "SMSL USB AUDIO"}}},
+		output: fakeOutput{&OutputCard{ID: "0", Name: "SMSL USB AUDIO", Present: true}}})
+	body := serve(h, http.MethodGet, "/v1/soundcard", "").Body.String()
+	if want := `"output":{"card_id":"AUDIO","name":"SMSL USB AUDIO","present":true}`; !strings.Contains(body, want) {
+		t.Fatalf("report = %s", body)
+	}
+}

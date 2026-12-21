@@ -101,8 +101,8 @@ type Soundcards interface {
 	Supported() bool
 	Offers(name string) bool
 	Report() soundcard.Report
-	// Plugged reports whether ALSA has the card with this id now.
-	Plugged(id string) bool
+	// Card finds the card ALSA has now under ref, its id or its number.
+	Card(ref string) (soundcard.Active, bool)
 }
 
 // Outputs knows the sound card the box's renderer plays through; RendererOutput is the production one.
@@ -344,7 +344,11 @@ func (h *handler) soundcard(w http.ResponseWriter, r *http.Request) string {
 	}
 	if output != nil {
 		// Core hears of a change seconds later than ALSA shows it.
-		output.Present = h.cfg.Soundcards.Plugged(output.ID)
+		card, present := h.cfg.Soundcards.Card(output.ID)
+		output.Present = present
+		if present {
+			output.ID = card.ID
+		}
 	}
 	reply(w, http.StatusOK, struct {
 		soundcard.Report

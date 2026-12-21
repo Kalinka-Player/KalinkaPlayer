@@ -2,6 +2,7 @@ package soundcard
 
 import (
 	"slices"
+	"strconv"
 	"sync"
 
 	"kalinka/supervisor/internal/devicetree"
@@ -83,9 +84,18 @@ func (d *Detector) HATCard() string {
 	return ""
 }
 
-// Plugged reports whether ALSA has the card with this id now.
-func (d *Detector) Plugged(id string) bool {
-	return slices.ContainsFunc(readCards(d.root), func(c alsaCard) bool { return c.id == id })
+// Card finds the card ALSA has now under ref, its id or its number, as a
+// device name may give either.
+func (d *Detector) Card(ref string) (Active, bool) {
+	cards := readCards(d.root)
+	i := slices.IndexFunc(cards, func(c alsaCard) bool { return c.id == ref })
+	if i < 0 {
+		i = slices.IndexFunc(cards, func(c alsaCard) bool { return strconv.Itoa(c.index) == ref })
+	}
+	if i < 0 {
+		return Active{}, false
+	}
+	return *cards[i].active(), true
 }
 
 func (d *Detector) Report() Report {

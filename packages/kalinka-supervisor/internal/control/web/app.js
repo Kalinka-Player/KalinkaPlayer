@@ -965,12 +965,19 @@ function option(card, detected) {
 }
 
 // The USB DAC this streamer plays through: the renderer's own choice, else the
-// one plugged in. A card that is gone can only have been USB: a HAT stays.
-function usbDac(sc) {
+// one plugged in. A chosen card that is gone could have been any kind.
+function outputCard(sc) {
   const out = sc.output;
   const plugged = out ? sc.usb.find((card) => card.id === out.card_id) : sc.usb.length === 1 && !sc.active ? sc.usb[0] : null;
   if (plugged) return { name: out?.name || plugged.name, connected: true };
-  return out && !out.present ? { name: out.name || "USB DAC", connected: false } : null;
+  return out && !out.present ? { name: out.name || "Sound card", connected: false } : null;
+}
+
+function hatFitted(sc) {
+  if (sc.hat) return true;
+  if (!sc.configured) return sc.active != null;
+  const kind = sc.options.find((o) => o.name === sc.configured)?.kind;
+  return kind !== "onboard" && kind !== "none";
 }
 
 function renderSoundcard(sc) {
@@ -984,16 +991,18 @@ function renderSoundcard(sc) {
     renderView();
   }
   if (!offered) return;
-  const dac = usbDac(sc);
-  const dacState = dac && `${dac.name} · ${dac.connected ? "Connected" : "Disconnected"}`;
-  byId("hat-name").textContent = dacState || sc.name || (sc.configured ? cardLabel(sc.configured) : "No HAT detected");
+  const card = outputCard(sc);
+  const cardState = card && `${card.name} · ${card.connected ? "Connected" : "Disconnected"}`;
+  // The renderer can still name a HAT since swapped for the one fitted.
+  const headline = card && (card.connected || !hatFitted(sc)) ? cardState : "";
+  byId("hat-name").textContent = headline || sc.name || (sc.configured ? cardLabel(sc.configured) : "No HAT detected");
   const facts = byId("soundcard-facts");
   facts.replaceChildren();
   // Without an ID chip the bus names a DAC chip at most, which several boards carry.
   fact(facts, "Sound card", sc.name || (sc.suggested.length ? "A DAC HAT, model unknown" : "No HAT found"));
   const setUp = sc.configured_by === "hat" ? ", by its ID chip" : "";
   fact(facts, "Set up for", sc.configured ? cardLabel(sc.configured) + setUp : "Nothing chosen");
-  fact(facts, "Playing through", dacState || (sc.active ? `${sc.active.name} · ${sc.active.pcm}` : ""));
+  fact(facts, "Playing through", cardState || (sc.active ? `${sc.active.name} · ${sc.active.pcm}` : ""));
   fact(facts, "USB", sc.usb.map((card) => `${card.name} · ${card.pcm}`).join(", "));
   const hint = byId("soundcard-hint");
   const warning = soundcardHint(sc);

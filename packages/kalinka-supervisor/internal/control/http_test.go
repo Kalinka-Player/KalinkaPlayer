@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -87,8 +88,13 @@ func (f *fakeSoundcards) Supported() bool { return f.supported }
 func (f *fakeSoundcards) Offers(name string) bool {
 	return f.supported && slices.Contains(f.offered, name)
 }
-func (f *fakeSoundcards) Plugged(id string) bool {
-	return slices.ContainsFunc(f.usb, func(c soundcard.Active) bool { return c.ID == id })
+func (f *fakeSoundcards) Card(ref string) (soundcard.Active, bool) {
+	for i, c := range f.usb {
+		if c.ID == ref || strconv.Itoa(i) == ref {
+			return c, true
+		}
+	}
+	return soundcard.Active{}, false
 }
 func (f *fakeSoundcards) Report() soundcard.Report {
 	name := "HiFiBerry Digi2 Pro"

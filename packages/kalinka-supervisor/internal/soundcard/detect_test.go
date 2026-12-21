@@ -487,8 +487,10 @@ func TestUSBCardsAreNoHAT(t *testing.T) {
 	b.write("proc/asound/card1/usbid", "046d:082d\n")
 	b.write("proc/asound/card1/pcm0c/info", "")
 	d := New(b.root, noBus)
-	if !d.Plugged("D50s") || d.Plugged("AUDIO") {
-		t.Fatal("the plugged cards are not the ones ALSA lists")
+	for ref, want := range map[string]string{"D50s": "D50s", "0": "D50s", "AUDIO": "", "7": ""} {
+		if got, ok := d.Card(ref); got.ID != want || ok != (want != "") {
+			t.Fatalf("Card(%q) = %+v, %v", ref, got, ok)
+		}
 	}
 	r := d.Report()
 	if r.Active != nil {
