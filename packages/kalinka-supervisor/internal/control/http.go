@@ -101,6 +101,13 @@ type Soundcards interface {
 	Supported() bool
 	Offers(name string) bool
 	Report() soundcard.Report
+	// Plugged reports whether ALSA has the card with this id now.
+	Plugged(id string) bool
+}
+
+// Outputs knows the sound card the box's renderer plays through; RendererOutput is the production one.
+type Outputs interface {
+	Card(context.Context) *OutputCard
 }
 
 // Timezones is what the API knows about the box's time zone and which zones
@@ -121,12 +128,14 @@ type HandlerConfig struct {
 	// CoreInstalled is false on a box that runs only a renderer.
 	CoreInstalled func() bool
 	Soundcards    Soundcards
-	Timezones     Timezones
-	CorePort      func() int
-	Setup         func() string
-	Dashboard     func(context.Context) any
-	Reinstalls    Record
-	Removals      PluginRemovals
+	// Output is nil where nothing can say what the renderer plays through.
+	Output     Outputs
+	Timezones  Timezones
+	CorePort   func() int
+	Setup      func() string
+	Dashboard  func(context.Context) any
+	Reinstalls Record
+	Removals   PluginRemovals
 	// WiFiPowerSaving is nil where NetworkManager does not run the network.
 	WiFiPowerSaving WiFiPowerSaving
 	Simulated       bool
@@ -328,8 +337,19 @@ func nullable(s string) *string {
 	return &s
 }
 
-func (h *handler) soundcard(w http.ResponseWriter, _ *http.Request) string {
-	reply(w, http.StatusOK, h.cfg.Soundcards.Report(), false)
+func (h *handler) soundcard(w http.ResponseWriter, r *http.Request) string {
+	var output *OutputCard
+	if h.cfg.Output != nil {
+		output = h.cfg.Output.Card(r.Context())
+	}
+	if output != nil {
+		// Core hears of a change seconds later than ALSA shows it.
+		output.Present = h.cfg.Soundcards.Plugged(output.ID)
+	}
+	reply(w, http.StatusOK, struct {
+		soundcard.Report
+		Output *OutputCard `json:"output"`
+	}{h.cfg.Soundcards.Report(), output}, false)
 	return ""
 }
 

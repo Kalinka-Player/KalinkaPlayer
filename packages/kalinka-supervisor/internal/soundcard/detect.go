@@ -83,6 +83,11 @@ func (d *Detector) HATCard() string {
 	return ""
 }
 
+// Plugged reports whether ALSA has the card with this id now.
+func (d *Detector) Plugged(id string) bool {
+	return slices.ContainsFunc(readCards(d.root), func(c alsaCard) bool { return c.id == id })
+}
+
 func (d *Detector) Report() Report {
 	r := Report{USB: []Active{}, Suggested: []string{}, Options: []Card{}}
 	if r.Supported = d.Supported(); !r.Supported {
