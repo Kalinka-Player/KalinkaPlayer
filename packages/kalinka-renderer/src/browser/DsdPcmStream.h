@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <string>
 #include <vector>
 
 /**
@@ -15,8 +16,8 @@
  *
  * It does no I/O: the caller hands over the file's bytes from where seek()
  * says, and takes the PCM out as it is ready. The PCM is the converter's
- * float64 at twice the DSD family's base rate, with the filter `dsd.filter`
- * picks when automatic. Frame 0 is the file's first sample and the stream is
+ * float64 at the chosen rate. The browser defaults to twice the DSD family's
+ * base rate and the automatic filter. Frame 0 is the first sample. Output is
  * exactly frames() long: the converter's lag is dropped at the start and its
  * tail brought out after the last byte. A seek gives the same samples as
  * converting from the start.
@@ -30,7 +31,8 @@ public:
    * @throws std::runtime_error, its message for the listener, for a file it
    * cannot play.
    */
-  static std::unique_ptr<DsdPcmStream> open(std::span<const uint8_t> head);
+  static std::unique_ptr<DsdPcmStream> open(std::span<const uint8_t> head,
+       const std::string &rate = "auto", const std::string &filter = "auto");
 
   unsigned channels() const { return channels_; }
   unsigned dsdRate() const { return dsdRate_; }

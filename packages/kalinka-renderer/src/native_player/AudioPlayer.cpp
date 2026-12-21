@@ -207,8 +207,15 @@ struct StreamNodes {
   StreamNodes(StreamId id, const std::string &url, const Config &config,
               std::span<const StreamAudioFormat> deviceFormats,
               std::function<bool()> nativeDsdAllowed, const AudioFormat format,
-              size_t startOffsetMs = 0)
+              size_t startOffsetMs, std::optional<FrameRange> range)
       : url(url), id(id) {
+    if (range && ((format != AudioFormat::FormatFlac &&
+                   format != AudioFormat::FormatWav) ||
+                  url.starts_with("tone://"))) {
+      nodeChain.emplace_back(std::make_shared<UnsupportedStreamNode>(
+          id, "Unsupported format for a track frame range"));
+      return;
+    }
     if (url.substr(0, 7) == "tone://") {
       // Speaker-test tone, generated in-process — emits PCM frames directly,
       // so no decoder is attached and `format` is ignored.
@@ -260,11 +267,12 @@ struct StreamNodes {
                    AudioGraphHttpStream::DEFAULT_MAX_REDIRECTS)));
     }
 
-    nodeChain.emplace_back((*decoder)(nodeChain.back()));
+    auto output = (*decoder)();
+    output->connectTo(nodeChain.back(), range);
+    nodeChain.emplace_back(std::move(output));
   }
 
-  using DecoderFactory = std::function<std::shared_ptr<AudioGraphOutputNode>(
-      std::shared_ptr<AudioGraphOutputNode>)>;
+  using DecoderFactory = std::function<std::shared_ptr<SourceStreamDecoder>()>;
 
   /// Builds the decoder for `format` onto an input, or says why `config`
   /// cannot play it, decided before any input is opened.
@@ -277,9 +285,7 @@ struct StreamNodes {
     case AudioFormat::FormatLivePcm:
       if (startOffsetMs)
         return std::unexpected("Live PCM cannot start at an offset");
-      return [id = id](auto input) {
-        return connected(std::make_shared<LivePcmStreamDecoder>(id), input);
-      };
+      return [id = id] { return std::make_shared<LivePcmStreamDecoder>(id); };
     case AudioFormat::FormatDsd: {
       const auto mode =
           value_or(config, "output.dsd_mode", std::string("disabled"));
@@ -345,9 +351,8 @@ struct StreamNodes {
 
   template <typename Decoder>
   DecoderFactory decoding(size_t bufferSize, size_t startOffsetMs) const {
-    return [id = id, bufferSize, startOffsetMs](auto input) {
-      return connected(std::make_shared<Decoder>(id, bufferSize, startOffsetMs),
-                       input);
+    return [id = id, bufferSize, startOffsetMs] {
+      return std::make_shared<Decoder>(id, bufferSize, startOffsetMs);
     };
   }
 
@@ -355,20 +360,10 @@ struct StreamNodes {
   template <typename Format, typename... Args>
   DecoderFactory containing(size_t bufferSize, size_t startOffsetMs,
                             Args... args) const {
-    return [id = id, bufferSize, startOffsetMs, args...](auto input) {
-      return connected(
-          std::make_shared<ContainerStreamDecoder>(
-              id, std::make_unique<Format>(args...), bufferSize, startOffsetMs),
-          input);
+    return [id = id, bufferSize, startOffsetMs, args...] {
+      return std::make_shared<ContainerStreamDecoder>(
+          id, std::make_unique<Format>(args...), bufferSize, startOffsetMs);
     };
-  }
-
-  template <typename Decoder>
-  static std::shared_ptr<AudioGraphOutputNode>
-  connected(std::shared_ptr<Decoder> decoder,
-            std::shared_ptr<AudioGraphOutputNode> input) {
-    decoder->connectTo(std::move(input));
-    return decoder;
   }
 
   StreamNodes(StreamNodes &&other)
@@ -498,7 +493,8 @@ bool AudioPlayer::configureVolume(const std::string &mode,
 AudioPlayer::~AudioPlayer() { stop(); }
 
 void AudioPlayer::append(StreamId id, const std::string &url,
-                         const AudioFormat format, size_t startOffsetMs) {
+                         const AudioFormat format, size_t startOffsetMs,
+                         std::optional<FrameRange> range) {
   cleanUpFinishedStreams();
   if (std::any_of(streamNodesList.begin(), streamNodesList.end(),
                   [id](const StreamNodes &s) { return s.id == id; })) {
@@ -512,7 +508,7 @@ void AudioPlayer::append(StreamId id, const std::string &url,
         const auto alive = emitter.lock();
         return alive && alive->dsdIsAllowed();
       },
-      format, startOffsetMs);
+      format, startOffsetMs, range);
   streamSwitcher->connectTo(newStream.nodeChain.back());
   audioEmitter->connectTo(outputStage);
   streamNodesList.emplace_back(std::move(newStream));

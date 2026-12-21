@@ -9,6 +9,19 @@ from dataclasses import asdict, dataclass
 
 
 @dataclass(frozen=True)
+class WaveLayout:
+    """The served WAV can use fewer bytes per sample than the disc reader."""
+
+    header: bytes
+    width: int
+    data_size: int
+
+    @property
+    def size(self) -> int:
+        return len(self.header) + self.data_size + self.data_size % 2
+
+
+@dataclass(frozen=True)
 class CueSegment:
     start: int
     end: int
@@ -20,6 +33,10 @@ class CueSegment:
     @property
     def width(self) -> int:
         return _WIDTH[self.dtype]
+
+    @property
+    def pcm_codec(self) -> str:
+        return "pcm_float" if self.dtype.startswith("float") else "pcm"
 
     def track_id(self, file_id: str) -> str:
         if self.number is not None:
@@ -41,24 +58,21 @@ class CueSegment:
     def data_size(self) -> int:
         return (self.end - self.start) * self.alignment
 
-    def header(self, source_bits: int | None = None) -> bytes:
+    def wave_layout(self, source_bits: int | None = None) -> WaveLayout:
+        # Chromium misidentifies 24 valid bits in a 32-bit WAV as a float codec.
+        width = self.width
+        if self.dtype == "int32" and source_bits in (16, 24):
+            width = source_bits // 8
+        alignment = self.channels * width
+        data_size = (self.end - self.start) * alignment
         encoding = 3 if self.dtype.startswith("float") else 1
-        bits = self.width * 8
-        extensible = self.dtype == "int32" and source_bits in (16, 24)
-        fmt = struct.pack(
-            "<HHIIHH", 0xfffe if extensible else encoding, self.channels, self.rate,
-            self.rate * self.alignment, self.alignment, bits,
+        header = struct.pack(
+            "<4sI4s4sIHHIIHH4sI",
+            b"RIFF", 36 + data_size + data_size % 2, b"WAVE", b"fmt ", 16,
+            encoding, self.channels, self.rate, self.rate * alignment, alignment,
+            width * 8, b"data", data_size,
         )
-        if extensible:
-            # libsndfile left-aligns the source bits in its int32 output.
-            fmt += struct.pack("<HHI", 22, source_bits, 0) + _PCM_GUID
-        return (
-            struct.pack("<4sI4s4sI", b"RIFF", 20 + len(fmt) + self.data_size, b"WAVE", b"fmt ", len(fmt))
-            + fmt + struct.pack("<4sI", b"data", self.data_size)
-        )
-
-
-_PCM_GUID = bytes.fromhex("0100000000001000800000aa00389b71")
+        return WaveLayout(header, width, data_size)
 
 
 _WIDTH = {"int16": 2, "int32": 4, "float32": 4, "float64": 8}
@@ -145,11 +159,11 @@ def open_pcm(storage, path):
 class CueWave(io.RawIOBase):
     """One track-relative HTTP/analysis cursor borrowing a disc-wide PCM reader."""
 
-    def __init__(self, segment, pcm, *, header=None):
+    def __init__(self, segment, pcm, *, layout=None):
         self.pcm = pcm
         self.segment = segment
-        self.header = segment.header() if header is None else header
-        self.size = len(self.header) + segment.data_size
+        self.layout = layout or segment.wave_layout()
+        self.size = self.layout.size
         self.position = 0
 
     def close(self):
@@ -178,17 +192,39 @@ class CueWave(io.RawIOBase):
     def read(self, size=-1):
         remaining = max(0, self.size - self.position)
         size = remaining if size < 0 else min(size, remaining)
-        prefix = self.header[self.position:self.position + size]
+        header = self.layout.header
+        prefix = header[self.position:self.position + size]
         self.position += len(prefix)
         size -= len(prefix)
         if not size:
             return prefix
-        offset = self.segment.start * self.segment.alignment + self.position - len(self.header)
-        if self.pcm.tell() != offset:
-            self.pcm.seek(offset)
-        data = self.pcm.read(size)
+        offset = self.position - len(header)
+        length = min(size, self.layout.data_size - offset)
+        data = self._audio(offset, length) if length else b""
+        if length < size and len(data) == length:
+            data += b"\x00"  # RIFF pads an odd-sized mono PCM24 chunk.
         self.position += len(data)
         return prefix + data
+
+    def _audio(self, offset, size):
+        width = self.layout.width
+        start = self.segment.start * self.segment.alignment
+        if width == self.segment.width:
+            return self._read_at(start + offset, size)
+
+        sample, skip = divmod(offset, width)
+        count = (skip + size + width - 1) // width
+        raw = self._read_at(start + sample * 4, count * 4)
+        # libsndfile left-aligns the source bits in each little-endian int32.
+        packed = bytearray(len(raw) // 4 * width)
+        for i in range(width):
+            packed[i::width] = raw[4 - width + i::4]
+        return bytes(packed[skip:skip + size])
+
+    def _read_at(self, offset, size):
+        if self.pcm.tell() != offset:
+            self.pcm.seek(offset)
+        return self.pcm.read(size)
 
     def readinto(self, buffer):
         data = self.read(len(buffer))

@@ -46,7 +46,7 @@ protected:
   BufferedStreamDecoder(size_t bufferSize, size_t startOffsetMs);
 
   /// Resets the stream to PREPARING and launches the worker.
-  void start();
+  void start(std::optional<FrameRange> range = std::nullopt);
   /// Interrupts the worker and waits for it; a no-op when none runs.
   void stop();
   /// Throws Interrupted once a seek or shutdown is pending.
@@ -80,6 +80,8 @@ private:
   std::atomic<long> startFrame{0}, bytesRead{0}, bytesWritten{0};
   std::atomic<unsigned> frameBytes{0};
   StreamInfo info{};
+  std::optional<FrameRange> range;
+  uint64_t remainingFrames = 0;
   /// The seek being handled and not yet answered; worker-only.
   std::optional<size_t> seeking;
   std::stop_token workerToken;
@@ -89,8 +91,8 @@ private:
   virtual StreamInfo open() = 0;
   /// Appends the next block through write(); false once the source is done.
   virtual bool decodeNext() = 0;
-  /// Repositions the source so decodeNext() resumes at `frame`, which is at
-  /// most the stream's length. A failure fails the seek, unless answerSeek()
+  /// Repositions the source so decodeNext() resumes at the file's absolute
+  /// frame. A failure fails the seek, unless answerSeek()
   /// ran first.
   virtual void seekSource(uint64_t frame) = 0;
   /// Whether seekSource() works; asked once open() has returned.
@@ -100,6 +102,7 @@ private:
 
   void run(std::stop_token token);
   void prepare();
+  void positionAt(size_t frame);
   void seek(size_t frame);
   void finishIfDrained();
 };

@@ -2060,6 +2060,31 @@ async def _in_a_tracks_last_seconds(playqueue, renderer) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("edit", ["remove", "append"])
+async def test_late_queue_edit_prepares_the_new_successor(playqueue, renderer, edit):
+    await playqueue.add(make_tracks(3 if edit == "remove" else 1))
+    await playqueue.play(0)
+    await asyncio.sleep(0.15)
+    renderer.report_position(DURATION_MS - 2000)
+    await asyncio.sleep(0.15)
+    assert bool(renderer.queued) == (edit == "remove")
+    previous = list(renderer.queued)
+
+    if edit == "remove":
+        await playqueue.remove([1])
+    else:
+        await playqueue.add([create_track("new")])
+    await asyncio.sleep(0.15)
+
+    assert len(renderer.queued) == 1
+    assert list(renderer.queued) != previous
+    renderer.finish_current()
+    await asyncio.sleep(0.1)
+    assert playqueue.current_track_id == 1
+    assert not renderer.finished
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("single", [True, False], ids=["repeat-track", "repeat-queue"])
 async def test_enabling_repeat_at_the_last_track_prequeues_the_successor(playqueue, renderer, single):
     await playqueue.add(make_tracks(2))

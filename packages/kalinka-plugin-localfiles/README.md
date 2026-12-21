@@ -144,8 +144,17 @@ cue-sheet metadata fallback.
 A sibling CUE sheet can describe individual tracks in a raw CD audio BIN or
 a decodable disc image such as FLAC or WAV. Each track has its own album
 entry and CLAP audio embedding. Playback starts at its `INDEX 01` and includes
-the recorded pregap before the next audio track. Consecutive tracks can share
-one open image reader. Editing the sheet or rescanning updates the tracklist.
+the recorded pregap before the next audio track. Editing the sheet or rescanning
+updates the tracklist.
+
+For renderers that support exact frame ranges, My Library serves the original
+stereo FLAC or WAV and supplies each track's start and exclusive end frame.
+The renderer seeks before playing, so it can prepare the next track without
+interrupting the current one. An audio-only BIN already contains PCM. My Library
+adds a WAV header so the renderer can read it as a single seekable file.
+Mixed-mode BINs and renderers without range support use a per-track WAV. Its
+length enforces the end boundary even on a player that only accepts a start
+offset. This fallback also gives audio analysis the same sample boundaries.
 
 DSD indexing reads ID3 tags, embedded artwork, duration and stream information.
 DSDIFF's native artist and title fields fill gaps in ID3 metadata. Untagged DSD

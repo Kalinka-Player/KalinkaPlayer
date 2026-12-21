@@ -142,6 +142,7 @@ class MediaFormat:
     media_type: str
     #: The codecs it decodes inside; empty where the container names the codec.
     codecs: tuple[str, ...] = ()
+    frame_ranges: bool = False
 
 
 @dataclass(frozen=True)
@@ -162,12 +163,14 @@ class PlayableFormats:
         """Whether it reads the container at all, whatever is inside."""
         return any(entry.media_type == media_type for entry in self.formats)
 
-    def plays(self, media_type: str, codec: Optional[str] = None) -> bool:
+    def plays(
+        self, media_type: str, codec: Optional[str] = None, *, frame_ranges: bool = False
+    ) -> bool:
         """Whether it decodes ``codec`` in the container ``media_type``, both
         by their one name. A codec nobody named is taken to be one it decodes:
         the renderer finds out, as it did before it listed anything."""
         for entry in self.formats:
-            if entry.media_type != media_type:
+            if entry.media_type != media_type or (frame_ranges and not entry.frame_ranges):
                 continue
             return not entry.codecs or codec is None or codec in entry.codecs
         return False

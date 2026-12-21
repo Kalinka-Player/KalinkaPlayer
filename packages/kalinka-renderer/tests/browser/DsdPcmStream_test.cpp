@@ -161,6 +161,21 @@ TEST(DsdPcmStream, ReadsTheHeader) {
   EXPECT_EQ(stream->position(), 0u);
 }
 
+TEST(DsdPcmStream, ConvertsAtTheRequestedRateAndFilter) {
+  const auto file = dsf(audio(10 * kBlock));
+  for (unsigned multiple : {1u, 2u, 4u, 8u}) {
+    for (auto filter : {"auto", "30k", "50k", "wide"}) {
+      const auto stream = DsdPcmStream::open(
+          file, std::to_string(multiple) + "x", filter);
+      ASSERT_TRUE(stream);
+      EXPECT_EQ(stream->pcmRate(), multiple * 44100);
+      EXPECT_EQ(stream->frames(), uint64_t(10 * kBlock) * multiple / 8);
+    }
+  }
+  EXPECT_THROW(DsdPcmStream::open(file, "3x"), std::invalid_argument);
+  EXPECT_THROW(DsdPcmStream::open(file, "2x", "bad"), std::invalid_argument);
+}
+
 TEST(DsdPcmStream, WaitsForTheWholeHeader) {
   const auto file = dff(audio(kBlock));
   for (const size_t cut : {0, 3, 20, 60})

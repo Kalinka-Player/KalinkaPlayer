@@ -9,7 +9,8 @@ BufferedStreamDecoder::BufferedStreamDecoder(size_t bufferSize,
                                              size_t startOffsetMs)
     : buffer(bufferSize), startOffsetMs(startOffsetMs) {}
 
-void BufferedStreamDecoder::start() {
+void BufferedStreamDecoder::start(std::optional<FrameRange> frames) {
+  range = frames;
   info = {};
   startFrame = bytesRead = bytesWritten = 0;
   frameBytes = 0;
@@ -90,6 +91,12 @@ size_t BufferedStreamDecoder::seekTo(size_t frame) {
 }
 
 void BufferedStreamDecoder::write(std::span<const uint8_t> frames) {
+  if (range) {
+    const auto count =
+        std::min<uint64_t>(frames.size() / frameBytes, remainingFrames);
+    frames = frames.first(count * frameBytes);
+    remainingFrames -= count;
+  }
   auto combined = interruption();
   size_t written = 0;
   while (written < frames.size()) {
@@ -114,7 +121,14 @@ void BufferedStreamDecoder::prepare() {
   // Writers and readers only transfer whole frames. A reserve wait clamped
   // to an unaligned capacity would otherwise ask for bytes we can never fill.
   buffer.setCapacity(buffer.capacity() - buffer.capacity() % frameBytes);
-  if (!startOffsetMs)
+  if (range) {
+    if (range->start >= range->end || range->end > info.streamSize ||
+        range->sampleRate != info.format.sampleRate || !canSeek())
+      throw std::runtime_error(name() + " invalid track frame range");
+    info.streamSize = range->end - range->start;
+    remainingFrames = info.streamSize;
+  }
+  if (!startOffsetMs && (!range || !range->start))
     return;
   if (!canSeek())
     throw std::runtime_error(name() +
@@ -125,7 +139,18 @@ void BufferedStreamDecoder::prepare() {
   const auto frame = uint64_t(startOffsetMs) * info.format.sampleRate / 1000;
   if (frame >= info.streamSize)
     throw std::runtime_error(name() + " start offset is past the end");
-  seek(frame);
+  positionAt(frame);
+}
+
+void BufferedStreamDecoder::positionAt(size_t frame) {
+  startFrame = frame;
+  if (range) {
+    remainingFrames = info.streamSize - frame;
+    if (!remainingFrames)
+      return;
+    frame += range->start;
+  }
+  seekSource(frame);
 }
 
 void BufferedStreamDecoder::seek(size_t frame) {
@@ -133,10 +158,9 @@ void BufferedStreamDecoder::seek(size_t frame) {
   setState(StreamState{AudioGraphNodeState::PREPARING});
   buffer.discard();
   buffer.resetEof();
-  startFrame = frame;
   bytesRead = bytesWritten = 0;
   seeking = frame;
-  seekSource(frame);
+  positionAt(frame);
   setState({AudioGraphNodeState::STREAMING, long(frame), info});
   answerSeek();
 }
@@ -159,7 +183,10 @@ void BufferedStreamDecoder::run(std::stop_token token) {
           seek(*target);
         if (buffer.isEof())
           seekSignal.waitValue(token);
-        else if (!decodeNext()) {
+        else if ((range && !remainingFrames) || !decodeNext()) {
+          if (range && remainingFrames)
+            throw std::runtime_error(name() +
+                                     " ended before the track boundary");
           buffer.setEof();
           // A buffer already drained has no reader left to notice the end.
           finishIfDrained();

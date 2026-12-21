@@ -5,9 +5,12 @@ Avalon) whose .cue is UTF-16.
 """
 
 import errno
+import io
+import struct
 
 import pytest
 
+from kalinka_plugin_localfiles.cue_audio import CueSegment, CueWave
 from kalinka_plugin_localfiles.indexer.cue import CueSheetRefused, find_cue_for, parse_cue
 from kalinka_plugin_localfiles.storage.local import LocalStorage
 
@@ -235,3 +238,20 @@ def test_find_cue_none_when_absent(tmp_path):
     audio = tmp_path / "track.flac"
     audio.write_bytes(b"x")
     assert find_cue_for(LOCAL, str(audio)) is None
+
+
+@pytest.mark.parametrize(("bits", "sample"), [(16, b"\x34\xfe"), (24, b"\x56\x34\xfe")])
+def test_mono_cue_packs_valid_bits_and_pads_only_the_riff_chunk(bits, sample):
+    segment = CueSegment(1, 4, 44100, 1, "int32")
+    pcm = io.BytesIO(b"prev" + sample.rjust(4, b"\x00") * 3 + b"next")
+    layout = segment.wave_layout(bits)
+    with CueWave(segment, pcm, layout=layout) as wav:
+        data = sample * 3
+        padded = data + (b"\x00" if len(data) % 2 else b"")
+        header = wav.read(44)
+        assert struct.unpack_from("<I", header, 4)[0] == 36 + len(padded)
+        assert struct.unpack_from("<I", header, 40)[0] == len(data)
+        assert wav.read() == padded
+        wav.seek(-1, 2)
+        assert wav.read(2) == padded[-1:]
+        assert pcm.tell() == 16

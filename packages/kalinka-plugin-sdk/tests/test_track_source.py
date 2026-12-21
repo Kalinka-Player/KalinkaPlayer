@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from kalinka_plugin_sdk.inputmodule import DirectUrl, TrackSource
+from kalinka_plugin_sdk.inputmodule import DirectUrl, DiscImage, ModuleAsset, TrackSource
 from kalinka_plugin_sdk.datamodel import PlaybackState
 
 URL = DirectUrl(url="http://example.com/live")
@@ -31,3 +31,20 @@ def test_a_sequential_source_may_start_partway_through_its_track():
 def test_only_a_sequential_source_has_a_timeline_offset():
     with pytest.raises(ValidationError):
         TrackSource(source=URL, format="ogg", timeline_offset_ms=45000)
+
+
+def test_disc_image_requires_a_positive_interval_and_a_seekable_track():
+    disc = DiscImage(
+        asset=ModuleAsset(module="localfiles", asset_id="disc"),
+        format="audio/flac",
+        start_frame=588,
+        end_frame=1176,
+        sample_rate_hz=44100,
+    )
+    for invalid in [dict(start_frame=-1), dict(end_frame=588), dict(sample_rate_hz=0)]:
+        with pytest.raises(ValidationError):
+            DiscImage.model_validate(disc.model_dump() | invalid)
+    track = TrackSource(source=URL, format="audio/wav", disc_image=disc)
+    assert TrackSource.model_validate_json(track.model_dump_json()) == track
+    with pytest.raises(ValidationError):
+        TrackSource(source=URL, format="audio/wav", disc_image=disc, sequential=True)

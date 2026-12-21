@@ -679,6 +679,7 @@ class HolderSession:
         # Timestamped control points let plugins advance their own clocks,
         # just like the play queue. Quiet playback needs no renderer polling.
         self._reached = state
+        media = self._player.stream_image(self._stream_id) or self._source
         self._state = PlaybackState(
             state=to_state_name(state.state),
             current_track=self._track,
@@ -686,8 +687,8 @@ class HolderSession:
             position=state.position_at(time.monotonic_ns()) + self._timeline_offset_ms,
             message=state.error.message if state.error else None,
             audio_info=to_audio_info(state.stream_info),
-            mime_type=self._source.format if self._source else None,
-            audio_codec=self._source.audio_codec if self._source else None,
+            mime_type=media.format if media else None,
+            audio_codec=media.audio_codec if media else None,
             stream_url=self._player.stream_uri(self._stream_id),
             play_id=to_play_id(state.state, self._stream_id),
             timestamp_ns=time.monotonic_ns(),

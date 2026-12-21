@@ -23,6 +23,7 @@ from kalinka_plugin_sdk.inputmodule import (
     SearchType,
     SourceUnavailableError,
     TrackInfo,
+    DiscImage,
     TrackSource,
 )
 from kalinka_plugin_sdk.datamodel import (
@@ -1244,6 +1245,30 @@ class LocalFilesInputModule(InputModule):
             raise LookupError(f"Track not found: {track_id}")
         return await self._source_of(track)
 
+    def _disc_image(self, track: Dict, segment: CueSegment) -> Optional[DiscImage]:
+        file_id = track.get("cue_file_id")
+        if not file_id:
+            return None
+        path = track["file_path"].lower()
+        if path.endswith(".flac"):
+            if segment.channels != 2 or track.get("source_bits") not in (16, 24):
+                return None
+            mime_type = "audio/flac"
+        elif path.endswith((".wav", ".wave")):
+            mime_type = "audio/wav"
+        elif path.endswith(".bin") and self.db_manager.get_cue_image(file_id):
+            mime_type = "audio/wav"
+        else:
+            return None
+        return DiscImage(
+            asset=ModuleAsset(module=self.module_name(), asset_id=f"image_{file_id}"),
+            format=mime_type,
+            audio_codec="flac" if mime_type == "audio/flac" else segment.pcm_codec,
+            start_frame=segment.start,
+            end_frame=segment.end,
+            sample_rate_hz=segment.rate,
+        )
+
     async def _source_of(self, track: Dict) -> TrackSource:
         # Validating at play time guards the window between a folder-config
         # change and the next index scan: raising here surfaces the track as
@@ -1251,14 +1276,17 @@ class LocalFilesInputModule(InputModule):
         await self._await_readable(track["file_path"])
         codec = track.get("audio_codec")
         mime_type = track["format"]
+        image = None
         if track.get("cue_segment"):
             segment = CueSegment.decode(track["cue_segment"])
-            codec = "pcm_float" if segment.dtype.startswith("float") else "pcm"
+            image = self._disc_image(track, segment)
+            codec = segment.pcm_codec
             mime_type = "audio/wav"
         return TrackSource(
             source=ModuleAsset(module=self.module_name(), asset_id=track["id"]),
             format=mime_type,
             audio_codec=codec,
+            disc_image=image,
         )
 
     def _require_readable(self, track_path: str) -> None:
@@ -1392,7 +1420,11 @@ class LocalFilesInputModule(InputModule):
                 )
             self._vouched.forget(asset_id)
 
-        track = self.db_manager.get_track_by_id(asset_id)
+        track = (
+            self.db_manager.get_cue_image(asset_id.removeprefix("image_"))
+            if asset_id.startswith("image_")
+            else self.db_manager.get_track_by_id(asset_id)
+        )
         track_path = (track or {}).get("file_path")
         if not track_path:
             return None
@@ -1414,10 +1446,10 @@ class LocalFilesInputModule(InputModule):
                 except OSError:
                     return None
                 size = stat.size
-            header = segment.header(track.get("source_bits"))
+            layout = segment.wave_layout(track.get("source_bits"))
             return ContentInfo(
-                mime_type="audio/wav", size=len(header) + segment.data_size,
-                reader=lambda: pool.wave(track_path, size, segment, measured, header),
+                mime_type="audio/wav", size=layout.size,
+                reader=lambda: pool.wave(track_path, size, segment, measured, layout),
                 cacheable=True,
             )
 

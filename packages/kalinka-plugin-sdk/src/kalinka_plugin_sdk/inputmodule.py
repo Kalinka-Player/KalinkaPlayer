@@ -77,6 +77,23 @@ class DirectUrl(BaseModel):
     url: str
 
 
+class DiscImage(BaseModel):
+    """An original file and the track's half-open interval of decoded frames."""
+
+    asset: ModuleAsset
+    format: str
+    audio_codec: Optional[str] = None
+    start_frame: NonNegativeInt
+    end_frame: PositiveInt
+    sample_rate_hz: PositiveInt
+
+    @model_validator(mode="after")
+    def _check_frames(self) -> "DiscImage":
+        if self.end_frame <= self.start_frame:
+            raise ValueError("A track must contain at least one frame")
+        return self
+
+
 class TrackSource(BaseModel):
     """
     Where a track's audio comes from, and in what format.
@@ -95,6 +112,9 @@ class TrackSource(BaseModel):
         timeline_offset_ms (int): SDK 3.5. Where a sequential resource starts
             in its track, added to the position clients are shown. Only for a
             sequential source.
+        disc_image (DiscImage): SDK 3.29. An alternative for renderers that can
+            seek and stop at exact frame boundaries. The ordinary source
+            must still play just this track on older renderers.
     """
 
     source: ModuleAsset | DirectUrl | LiveAudioRef
@@ -103,9 +123,12 @@ class TrackSource(BaseModel):
     sequential: bool = False
     timeline_offset_ms: NonNegativeInt = 0
     live_policy: Optional[LivePolicy] = None
+    disc_image: Optional[DiscImage] = None
 
     @model_validator(mode="after")
     def _offset_only_when_sequential(self) -> "TrackSource":
+        if self.disc_image is not None and self.sequential:
+            raise ValueError("A disc image requires seekable playback")
         if isinstance(self.source, LiveAudioRef):
             if not self.sequential or self.timeline_offset_ms:
                 raise ValueError(

@@ -653,6 +653,8 @@ TEST_F(NativePlayerSettingsTest, EveryContainerWithADecoderIsListed) {
   std::vector<std::string> listed;
   for (const renderer_pb::MediaFormat &format : capabilities.formats()) {
     std::string entry = format.media_type();
+    EXPECT_EQ(format.frame_ranges(),
+              entry == "audio/flac" || entry == "audio/wav");
     for (const std::string &codec : format.codecs()) {
       entry += " " + codec;
     }
@@ -2170,6 +2172,32 @@ TEST_F(NativePlayerStreamTest, SpeakerTestToneNeedsNoStreamFormat) {
             0);
   EXPECT_EQ(std::ranges::count(states, renderer_pb::PLAYBACK_STATE_ERROR), 0);
   player_->setStateSink({});
+}
+
+TEST_F(NativePlayerStreamTest, CuePlaybackReportsTheTrackTimeline) {
+  LocalHttpServer disc(testFile("tone440.flac"));
+  renderer_pb::Source source;
+  source.set_uri(disc.url("/ranged"));
+  source.set_mime_type("audio/flac");
+  source.set_source_token("track2");
+  source.set_start_offset_ms(100);
+  auto *range = source.mutable_frame_range();
+  range->set_sample_rate_hz(44100);
+  range->set_start_frame(12345);
+  range->set_end_frame(12345 + 22050);
+  bool played = false;
+  for (const auto &state : playToTheEnd(source)) {
+    ASSERT_NE(state.state(), renderer_pb::PLAYBACK_STATE_ERROR)
+        << state.error().message();
+    if (state.state() == renderer_pb::PLAYBACK_STATE_PLAYING) {
+      played = true;
+      EXPECT_EQ(state.source_token(), "track2");
+      EXPECT_EQ(state.duration_ms(), 500u);
+      EXPECT_GE(state.position_ms(), 100u);
+      EXPECT_LE(state.position_ms(), 500u);
+    }
+  }
+  EXPECT_TRUE(played);
 }
 
 TEST_F(NativePlayerStreamTest, DashMimeAndSuffixPlayThroughTheNativeRenderer) {

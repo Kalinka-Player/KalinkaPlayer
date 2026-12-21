@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from kalinka_plugin_sdk.inputmodule import TrackSource
+from kalinka_plugin_sdk.inputmodule import DiscImage, TrackSource
 from kalinka_plugin_sdk.live_audio import LiveAudioRef
 
 from .media_formats import (
@@ -17,6 +17,18 @@ from .media_formats import (
 from .renderer_registry import RendererRecord
 
 
+def playable_image(source: TrackSource, renderer: RendererRecord) -> Optional[DiscImage]:
+    """Only offer a disc to a decoder that enforces both track boundaries."""
+    image = source.disc_image
+    if image is None or renderer.capabilities is None:
+        return None
+    if renderer.capabilities.formats.plays(
+        image.format, canonical_codec(image.audio_codec), frame_ranges=True
+    ):
+        return image
+    return None
+
+
 def unplayable_reason(source: TrackSource, renderer: RendererRecord) -> Optional[str]:
     """Why ``renderer`` cannot play ``source``, fit for the user.
 
@@ -25,6 +37,8 @@ def unplayable_reason(source: TrackSource, renderer: RendererRecord) -> Optional
         name. It is then sent the source, and reports what it makes of it.
     """
     if isinstance(source.source, LiveAudioRef) or renderer.capabilities is None:
+        return None
+    if playable_image(source, renderer):
         return None
     formats = renderer.capabilities.formats
     media_type = canonical_media_type(source.format)

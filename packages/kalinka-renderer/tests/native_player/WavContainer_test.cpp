@@ -89,6 +89,19 @@ TEST(WavDecoder, StartOffsetAndRepeatedAbsoluteSeeks) {
   }
 }
 
+TEST(WavDecoder, CueRangeLimitsBothResumeAndSeek) {
+  ContainerStreamDecoder decoder(1, wav(), 1024, 10);
+  decoder.connectTo(std::make_shared<BytesInput>(wav_test::file()),
+                    FrameRange{123, 7654, 96000});
+  const auto all = expected();
+  EXPECT_EQ(drain(decoder),
+            Bytes(all.begin() + (123 + 960) * 8, all.begin() + 7654 * 8));
+  ASSERT_EQ(decoder.seekTo(0), 0u);
+  EXPECT_EQ(drain(decoder),
+            Bytes(all.begin() + 123 * 8, all.begin() + 7654 * 8));
+  EXPECT_EQ(decoder.streamReadPosition(), 7654 - 123);
+}
+
 TEST(WavDecoder, RejectsMalformedAndUnsupportedFiles) {
   std::vector<Bytes> invalid;
   auto change = [&](size_t offset, uint8_t value, bool extensible = false) {

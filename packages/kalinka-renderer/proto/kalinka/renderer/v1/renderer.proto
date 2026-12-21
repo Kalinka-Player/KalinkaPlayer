@@ -218,14 +218,22 @@ message Clipping {
   uint64 clipped_samples = 1;
 }
 
+// A track in a seekable image. Both boundaries count decoded sample frames.
+message FrameRange {
+  uint64 start_frame = 1;
+  uint64 end_frame = 2;  // exclusive
+  uint32 sample_rate_hz = 3;
+}
+
 message Source {
   string uri = 1;           // http(s)://, file://
   string mime_type = 2;     // "audio/flac", "audio/mpeg"
   string source_token = 3;  // Core-assigned, opaque to the renderer, echoed back
-  // Where in the stream to begin, so a source can start anywhere without a
-  // seek behind it: resuming a track on another renderer, or one track of a
-  // cue-sheet rip. Positions the renderer reports stay absolute in the stream.
+  // Where playback resumes within the track.
   uint64 start_offset_ms = 4;
+  // Only for formats advertising frame_ranges. Seeks, positions and duration
+  // are relative to the track, including when resuming partway through it.
+  FrameRange frame_range = 5;
 }
 
 message VolumeState {
@@ -350,6 +358,8 @@ message MediaFormat {
   // "aac", "flac", "alac", "vorbis", "opus". Empty where the container names
   // the codec.
   repeated string codecs = 2;
+  // Seeks to the first frame before playback and ends at the exact boundary.
+  bool frame_ranges = 3;
 }
 
 message DspCapabilities {

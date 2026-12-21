@@ -10,6 +10,12 @@ SourceStreamDecoder::SourceStreamDecoder(size_t bufferSize,
 
 void SourceStreamDecoder::connectTo(
     std::shared_ptr<AudioGraphOutputNode> source) {
+  connectTo(std::move(source), std::nullopt);
+}
+
+void SourceStreamDecoder::connectTo(
+    std::shared_ptr<AudioGraphOutputNode> source,
+    std::optional<FrameRange> range) {
   if (!source || input)
     throw std::invalid_argument("Invalid " + name() + " input connection");
   // First, so a forget() that throws leaves the decoder free to connect again.
@@ -19,7 +25,7 @@ void SourceStreamDecoder::connectTo(
   length = 0;
   callbackFailure = nullptr;
   seekable = false;
-  start();
+  start(range);
 }
 
 void SourceStreamDecoder::disconnect(

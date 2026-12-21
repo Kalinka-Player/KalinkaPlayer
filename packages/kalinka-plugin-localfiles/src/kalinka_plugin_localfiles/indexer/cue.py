@@ -87,8 +87,7 @@ class CueFile:
                 raise ValueError("Track indexes outside playable audio")
             if track.mode == "AUDIO":
                 segment = CueSegment(start, end, rate, channels, dtype, track.number)
-                max_overhead = 60 if dtype == "int32" else 36
-                if segment.data_size > 0xffffffff - max_overhead:
+                if segment.data_size > 0xffffffff - 36:
                     raise ValueError("Track too large for a RIFF WAV stream")
                 windows.append((track, segment))
         return windows
