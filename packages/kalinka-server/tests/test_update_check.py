@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
+import httpx
 import pytest
 
 from kalinka_server import update_check
@@ -950,7 +952,9 @@ class _GitHub:
 
     async def fetch_feed(self, repo):
         self.asked.append(repo)
-        return None if repo in self.down else self.feed
+        if repo in self.down:
+            raise httpx.ConnectError(f"{repo} unreachable")
+        return self.feed
 
 
 def _ladder_reasons(caplog):
@@ -1073,6 +1077,34 @@ class TestTheRetryLadder:
 
         assert github.checks == 3
         assert clock.waits == [60, 120, 60]
+
+    async def test_a_feed_that_stays_unreachable_is_warned_of_once(
+        self, github, clock, caplog
+    ):
+        caplog.set_level("DEBUG", logger=update_check.__name__)
+        checker = UpdateChecker()
+        async with _ticking(checker):
+            await clock.waiting(1)
+            clock.lapse()
+            await clock.waiting(2)
+            clock.lapse()
+            await clock.waiting(3)
+            github.down = set()
+            clock.lapse()
+            await clock.waiting(4)
+            github.down = {github.bundle}
+            clock.lapse()
+            await clock.waiting(5)
+
+        failures = [
+            r for r in caplog.records if r.getMessage().startswith("Release feed")
+        ]
+        warned = [r.getMessage() for r in failures if r.levelno == logging.WARNING]
+        assert sorted(warned) == sorted(
+            f"Release feed lookup failed: {repo} unreachable"
+            for repo in (github.bundle, github.bundle, github.web)
+        )
+        assert sum(r.levelno == logging.DEBUG for r in failures) == 4
 
     async def test_switched_off_it_asks_github_nothing_and_waits_the_hour(
         self, github, clock

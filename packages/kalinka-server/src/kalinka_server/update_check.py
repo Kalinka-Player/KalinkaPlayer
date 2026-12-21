@@ -350,6 +350,7 @@ class UpdateChecker:
         self._last_auto_attempt: date | None = None
         self._enabled: Callable[[], bool] = lambda: True
         self._feed_read: Callable[[str, str], Awaitable[None]] | None = None
+        self._unreachable: set[str] = set()
         # Made by run(): an Event binds to the loop that first waits on it.
         self._woken: asyncio.Event | None = None
 
@@ -612,11 +613,23 @@ class UpdateChecker:
 
     async def _fetch(self) -> str | None:
         """This repo's releases.atom document, or None when unreachable."""
-        return await _fetch_feed(_repo())
+        return await self._read_feed(_repo())
 
     async def _fetch_web(self) -> str | None:
         """The app repo's releases.atom document, or None when unreachable."""
-        return await _fetch_feed(_web_repo())
+        return await self._read_feed(_web_repo())
+
+    async def _read_feed(self, repo: str) -> str | None:
+        try:
+            feed = await _fetch_feed(repo)
+        except httpx.HTTPError as e:
+            # Retried every few minutes while it fails: warned of once per outage.
+            level = logging.DEBUG if repo in self._unreachable else logging.WARNING
+            logger.log(level, "Release feed lookup failed: %s", e)
+            self._unreachable.add(repo)
+            return None
+        self._unreachable.discard(repo)
+        return feed
 
 
 def _next_check_after(failed: int) -> int:
@@ -637,15 +650,12 @@ async def _woken_within(woken: asyncio.Event, seconds: float) -> bool:
     return True
 
 
-async def _fetch_feed(repo: str) -> str | None:
+async def _fetch_feed(repo: str) -> str:
+    """A repository's releases.atom document. Raises httpx.HTTPError."""
     url = f"https://github.com/{repo}/releases.atom"
-    try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
-            response = await client.get(url)
-            response.raise_for_status()
-    except httpx.HTTPError as e:
-        logger.warning("Release feed lookup failed: %s", e)
-        return None
+    async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
+        response = await client.get(url)
+        response.raise_for_status()
     return response.text
 
 

@@ -2,6 +2,7 @@
 
 import asyncio
 
+import httpx
 import pytest
 
 from kalinka_server import release_notes, server, update_check
@@ -115,7 +116,9 @@ async def test_started_before_the_network_it_offers_the_release_a_minute_later(
     answer = update_check._fetch_feed
 
     async def offline_until_the_first_wait(repo):
-        return await answer(repo) if clock.waits else None
+        if not clock.waits:
+            raise httpx.ConnectError("offline")
+        return await answer(repo)
 
     monkeypatch.setattr(update_check, "_fetch_feed", offline_until_the_first_wait)
     async with running(await _app(tmp_path, check=True)) as client:
