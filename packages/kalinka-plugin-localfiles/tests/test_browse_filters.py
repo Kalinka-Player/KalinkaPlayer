@@ -221,9 +221,11 @@ def _catalog(endpoint: str) -> EntityId:
 
 @pytest.fixture
 def module(tmp_path, db):
+    from kalinka_plugin_localfiles.library_reads import LibraryReads
     from kalinka_plugin_localfiles.localfiles import LocalFilesInputModule
 
     module = LocalFilesInputModule.__new__(LocalFilesInputModule)
+    module._reads = LibraryReads()
     module.db_manager = db
     module._music_folders = []
     module._searcher = None

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import threading
 
 import pytest
 from kalinka_plugin_sdk.datamodel import EntityId, EntityType
@@ -272,3 +273,51 @@ def test_no_placeholder_or_empty_entities_in_recent_sections(module):
     values = asyncio.run(module.list_filter_values(_catalog("recent"), "type"))
     assert [v.id for v in values.items] == ["track"]
     assert _recent(module).total == 5
+
+
+@pytest.mark.parametrize(
+    "request_library",
+    [
+        *(
+            lambda module, endpoint=endpoint: module.browse(_catalog(endpoint))
+            for endpoint in (
+                "root",
+                "recent",
+                "recent-albums",
+                "library",
+                "albums",
+                "artists",
+                "tracks",
+                "favourites",
+            )
+        ),
+        lambda module: module.browse(
+            EntityId(id="al_a", type=EntityType.ALBUM, source="localfiles")
+        ),
+        lambda module: module.browse(
+            EntityId(id="ar", type=EntityType.ARTIST, source="localfiles")
+        ),
+        lambda module: module.get(
+            EntityId(id="al_a", type=EntityType.ALBUM, source="localfiles")
+        ),
+        lambda module: module.list_filter_values(_catalog("recent"), "type"),
+        lambda module: module.list_filter_values(_catalog("recent"), "genre"),
+        lambda module: module.list_filter_values(_catalog("recent"), "decade"),
+        lambda module: module.playlist_user_list(),
+        lambda module: module.get_track_info(["t_a1"]),
+    ],
+)
+def test_the_event_loop_never_reads_the_library(module, monkeypatch, request_library):
+    db = module.db_manager
+    assert db.is_good()
+    connect = db._get_connection
+    threads = []
+
+    def recording():
+        threads.append(threading.current_thread())
+        return connect()
+
+    monkeypatch.setattr(db, "_get_connection", recording)
+    asyncio.run(request_library(module))
+    assert threads
+    assert threading.current_thread() not in threads

@@ -56,10 +56,12 @@ def config():
 
 
 def _module(config, answer):
+    from kalinka_plugin_localfiles.library_reads import LibraryReads
     from kalinka_plugin_localfiles.localfiles import LocalFilesInputModule
 
     module = LocalFilesInputModule.__new__(LocalFilesInputModule)
     module.db_manager = LocalFilesInputModuleDb(config)
+    module._reads = LibraryReads()
     module._music_folders = []
     module._search_lock = asyncio.Lock()
     module._searcher = None if answer is None else Mock(ask=Mock(return_value=answer), timeout=5)

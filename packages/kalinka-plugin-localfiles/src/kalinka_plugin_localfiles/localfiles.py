@@ -87,6 +87,7 @@ from .ipc import RequestChannel
 from .vouched_tracks import VouchedTrack, VouchedTracks
 from .scan_control import ScanControl
 from .track_format import stored_format
+from .library_reads import LibraryReads
 from .input_module_db import (
     FolderSummary,
     ListingFilter,
@@ -457,6 +458,7 @@ class LocalFilesInputModule(InputModule):
         self._scan_control = scan_control
         self._librarian_alive = librarian_alive or (lambda: True)
         self.db_manager = db_manager
+        self._reads = LibraryReads()
         self.artwork_path = Path(config.artwork_path).expanduser().resolve()
         self._storage_source = storage_source or (lambda: build_resolver(config))
         # Access boundary: only files under a configured music folder or
@@ -494,6 +496,10 @@ class LocalFilesInputModule(InputModule):
         either answer alone.
         """
         return self._storage_source()
+
+    def close(self) -> None:
+        """Stop reading the library; for when the module is being taken down."""
+        self._reads.close()
 
     def module_name(self) -> str:
         """Return the name of the module"""
@@ -588,7 +594,7 @@ class LocalFilesInputModule(InputModule):
             return EmptyList(offset, limit)
 
         # The database preserves ranking and skips tracks removed meanwhile.
-        rows = await asyncio.to_thread(self.db_manager.get_tracks_by_ids, track_ids)
+        rows = await self._reads.run(self.db_manager.get_tracks_by_ids, tuple(track_ids))
         tracks = [self._create_track_browse_item(row) for row in rows]
         if not tracks:
             return EmptyList(offset, limit)
@@ -625,18 +631,12 @@ class LocalFilesInputModule(InputModule):
     async def search(
         self, type: SearchType, query: str, offset=0, limit=50
     ) -> BrowseItemList:
-        """Search the local database for *type* matching *query*.
-
-        Keep the synchronous SQLite scan off the event loop so other
-        sources can answer while it runs.
-        """
+        """Search the local database for *type* matching *query*."""
         handler = self._SEARCH_HANDLERS.get(type)
         if handler is None:
             logger.warning("Unsupported search type: %s", type)
             return EmptyList(offset, limit)
-        return await asyncio.get_running_loop().run_in_executor(
-            None, getattr(self, handler), query, offset, limit
-        )
+        return await self._reads.run(getattr(self, handler), query, offset, limit)
 
     def _search_tracks(self, query: str, offset: int, limit: int) -> BrowseItemList:
         """Search for tracks"""
@@ -699,11 +699,17 @@ class LocalFilesInputModule(InputModule):
         # These listings declare no filters, so a field sent to one is refused.
         filter.reject_undeclared(())
         if entity_id.type == EntityType.ALBUM:
-            return self._browse_album(entity_id.id, offset, limit)
+            return await self._reads.run(
+                self._browse_album, entity_id.id, offset, limit
+            )
         elif entity_id.type == EntityType.ARTIST:
-            return self._browse_artist(entity_id.id, offset, limit)
+            return await self._reads.run(
+                self._browse_artist, entity_id.id, offset, limit
+            )
         elif entity_id.type == EntityType.PLAYLIST:
-            return self._browse_playlist(entity_id.id, offset, limit)
+            return await self._reads.run(
+                self._browse_playlist, entity_id.id, offset, limit
+            )
         return EmptyList(offset, limit)
 
     async def browse_catalog(
@@ -719,38 +725,51 @@ class LocalFilesInputModule(InputModule):
         # refused rather than dropped.
         listing = _listing_filter(filter, _declared_filters(endpoint))
 
+        if endpoint == FOR_YOU_ENDPOINT:
+            return await self._browse_for_you(offset, limit)
+        return await self._reads.run(
+            self._list_catalog,
+            endpoint,
+            offset,
+            limit,
+            listing,
+            _filtered_kinds(filter, RECENT_KINDS)
+            if endpoint == RECENT_ENDPOINT
+            else _filtered_kinds(filter),
+        )
+
+    def _list_catalog(
+        self,
+        endpoint: str,
+        offset: int,
+        limit: int,
+        listing: ListingFilter,
+        kinds: Tuple[str, ...],
+    ) -> BrowseItemList:
+        """What a catalog endpoint holds. ``kinds`` narrows the endpoints that
+        list several."""
         if endpoint == "root":
             return self._browse_root(offset, limit)
         if endpoint == FILES_ENDPOINT:
             return self._browse_library_folders(offset, limit, listing)
         if endpoint == RECENT_ENDPOINT:
-            return self._browse_recent(
-                offset, limit, _filtered_kinds(filter, RECENT_KINDS), listing
-            )
+            return self._browse_recent(offset, limit, kinds, listing)
         if endpoint.startswith(FOLDER_ENDPOINT_PREFIX):
             return self._browse_folder(
                 endpoint[len(FOLDER_ENDPOINT_PREFIX) :], offset, limit, listing
             )
         if endpoint == LIBRARY_ENDPOINT:
-            return self._browse_library(
-                _filtered_kinds(filter), offset, limit, listing
-            )
+            return self._browse_library(kinds, offset, limit, listing)
         if endpoint == "albums":
             return self._browse_albums(offset, limit, listing)
-        if endpoint == FOR_YOU_ENDPOINT:
-            return await self._browse_for_you(offset, limit)
         if endpoint == FAVOURITES_ENDPOINT:
-            return await self._browse_favourites(
-                _filtered_kinds(filter), offset, limit, listing
-            )
+            return self._browse_favourites(kinds, offset, limit, listing)
         section = SECTION_BY_ENDPOINT.get(endpoint)
         if section is not None:
             if section.shelf is _Shelf.RECENT:
                 return self._browse_recent(offset, limit, (section.kind,), listing)
             if section.shelf is _Shelf.FAVOURITES:
-                return await self._browse_favourites(
-                    (section.kind,), offset, limit, listing
-                )
+                return self._browse_favourites((section.kind,), offset, limit, listing)
             return self._browse_kind(section.kind, offset, limit, listing)
 
         ep = endpoint.split("-")
@@ -759,18 +778,27 @@ class LocalFilesInputModule(InputModule):
         logger.warning(f"Unknown catalog endpoint: {endpoint}")
         return EmptyList(offset, limit)
 
-    def _section_total(self, section: _LibrarySection) -> int:
-        if section.shelf is _Shelf.RECENT:
-            return self.db_manager.list_recently_added(limit=0, kinds=(section.kind,))[1]
-        if section.shelf is _Shelf.FAVOURITES:
-            return self.db_manager.list_favorites((section.kind,), limit=0)[1]
-        return self.db_manager.get_kind_total(section.kind)
+    def _section_totals(self, sections: Tuple[_LibrarySection, ...]) -> Dict[str, int]:
+        """How much each section holds, by its endpoint."""
+        recent = (
+            self.db_manager.recently_added_totals()
+            if any(section.shelf is _Shelf.RECENT for section in sections)
+            else {}
+        )
+
+        def total(section: _LibrarySection) -> int:
+            if section.shelf is _Shelf.RECENT:
+                return recent[section.kind]
+            if section.shelf is _Shelf.FAVOURITES:
+                return self.db_manager.list_favorites((section.kind,), limit=0)[1]
+            return self.db_manager.get_kind_total(section.kind)
+
+        return {section.endpoint: total(section) for section in sections}
 
     def _section_card(
-        self, section: _LibrarySection, *, root: bool = False
+        self, section: _LibrarySection, total: int, *, root: bool = False
     ) -> Optional[BrowseItem]:
         """The section as a browsable shelf, or None when it holds nothing."""
-        total = self._section_total(section)
         if total == 0:
             return None
 
@@ -863,7 +891,10 @@ class LocalFilesInputModule(InputModule):
     ) -> BrowseItem:
         """A catalog opening on one shelf per section, those holding nothing
         left out."""
-        shelves = [self._section_card(section) for section in sections]
+        totals = self._section_totals(sections)
+        shelves = [
+            self._section_card(section, totals[section.endpoint]) for section in sections
+        ]
         id = catalog_id(endpoint)
         return BrowseItem(
             id=id,
@@ -921,7 +952,9 @@ class LocalFilesInputModule(InputModule):
         album_ids = answer.get("albums", []) if answer else []
         items = [
             self._create_album_browse_item(row)
-            for row in self.db_manager.get_albums_by_ids(album_ids)
+            for row in await self._reads.run(
+                self.db_manager.get_albums_by_ids, tuple(album_ids)
+            )
         ]
         return BrowseItemList(
             offset=offset, limit=limit, total=len(items), items=items[offset : offset + limit]
@@ -935,9 +968,15 @@ class LocalFilesInputModule(InputModule):
             logger.warning("Database is not initialized or corrupted")
             return EmptyList(0, 0)
         items = [self._library_card()]
-        if self.db_manager.get_kind_total("track") > 0:
+        shown = ("albums", "artists", "tracks", "playlists")
+        totals = self._section_totals(
+            tuple(SECTION_BY_ENDPOINT[endpoint] for endpoint in shown)
+        )
+        if totals["tracks"] > 0:
             for endpoint in ("albums", "artists", "tracks"):
-                card = self._section_card(SECTION_BY_ENDPOINT[endpoint], root=True)
+                card = self._section_card(
+                    SECTION_BY_ENDPOINT[endpoint], totals[endpoint], root=True
+                )
                 if card is not None:
                     items.append(card)
             items.append(self._recent_card())
@@ -946,7 +985,9 @@ class LocalFilesInputModule(InputModule):
         favourites = self._favourites_card()
         if favourites is not None:
             items.append(favourites)
-        playlists = self._section_card(SECTION_BY_ENDPOINT["playlists"], root=True)
+        playlists = self._section_card(
+            SECTION_BY_ENDPOINT["playlists"], totals["playlists"], root=True
+        )
         if playlists is not None:
             items.append(playlists)
         return BrowseItemList(
@@ -1175,7 +1216,7 @@ class LocalFilesInputModule(InputModule):
         items = [self._create_kind_browse_item(kind, row) for kind, row in rows]
         return BrowseItemList(offset=offset, limit=limit, total=total, items=items)
 
-    async def _browse_favourites(
+    def _browse_favourites(
         self,
         kinds: Tuple[str, ...],
         offset: int,
@@ -1183,9 +1224,7 @@ class LocalFilesInputModule(InputModule):
         filter: ListingFilter,
     ) -> BrowseItemList:
         """Favourites, the most recently marked first, each dated by when."""
-        rows, total = await asyncio.to_thread(
-            self.db_manager.list_favorites, kinds, offset, limit, filter
-        )
+        rows, total = self.db_manager.list_favorites(kinds, offset, limit, filter)
         items = []
         for kind, row in rows:
             item = self._create_kind_browse_item(kind, row)
@@ -1217,7 +1256,7 @@ class LocalFilesInputModule(InputModule):
             logger.warning("Database is not initialized or corrupted")
             return []
 
-        tracks = self.db_manager.get_tracks_by_ids(track_ids)
+        tracks = await asyncio.to_thread(self.db_manager.get_tracks_by_ids, track_ids)
 
         # Create a dictionary of tracks indexed by ID for quick lookup
         track_dict = {track["id"]: track for track in tracks}
@@ -1526,14 +1565,18 @@ class LocalFilesInputModule(InputModule):
     ) -> BrowseItemList:
         """One kind of favourite, the most recently marked first."""
         self._require_library()
-        return await self._browse_favourites(
-            (type.value,), offset, limit, ListingFilter(text=filter)
+        return await self._reads.run(
+            self._browse_favourites,
+            (type.value,),
+            offset,
+            limit,
+            ListingFilter(text=filter),
         )
 
     async def get_favorite_ids(self) -> FavoriteIds:
         """Every favourite the library holds, by kind."""
         self._require_library()
-        held = await asyncio.to_thread(self.db_manager.favorite_ids)
+        held = await self._reads.run(self.db_manager.favorite_ids)
         return FavoriteIds(
             tracks=[track_id(id) for id in held["track"]],
             albums=[album_id(id) for id in held["album"]],
@@ -1546,12 +1589,14 @@ class LocalFilesInputModule(InputModule):
         marked = await asyncio.to_thread(
             self.db_manager.add_favorite, kind, item, time.time_ns() // 1_000_000
         )
+        self._reads.forget()
         if not marked:
             raise LookupError(f"{self.display_name()} has no {kind} {item}")
 
     async def remove_from_favorite(self, id: str):
         kind, item = self._favourite_of(id)
         await asyncio.to_thread(self.db_manager.remove_favorite, kind, item)
+        self._reads.forget()
 
     def _favourite_of(self, id: str) -> Tuple[str, str]:
         """The kind and library id of the item ``id`` names, refusing what
@@ -1580,11 +1625,9 @@ class LocalFilesInputModule(InputModule):
             raise UnsupportedFilter(field, "not filterable here")
 
         if field == TYPE_FIELD:
-            sections = {
-                RECENT_ENDPOINT: RECENT_SECTIONS,
-                FAVOURITES_ENDPOINT: FAVOURITE_SECTIONS,
-            }.get(catalog_id.id, LIBRARY_SECTIONS)
-            return self._type_values(offset, limit, q, sections)
+            return await self._reads.run(
+                self._type_values, offset, limit, q, catalog_id.id
+            )
         if field == GENRE_FILTER.id:
             # A folder offers the genres found in it.
             folder = None
@@ -1596,9 +1639,9 @@ class LocalFilesInputModule(InputModule):
                     return FilterValueList(
                         offset=offset, limit=limit, total=0, items=[]
                     )
-            return self._genre_values(offset, limit, q, folder)
+            return await self._reads.run(self._genre_values, offset, limit, q, folder)
         if field == DECADE_FILTER.id:
-            return self._decade_values(offset, limit, q)
+            return await self._reads.run(self._decade_values, offset, limit, q)
         raise UnsupportedFilter(field, "has no vocabulary")
 
     def _decade_values(self, offset: int, limit: int, q: str) -> FilterValueList:
@@ -1631,19 +1674,23 @@ class LocalFilesInputModule(InputModule):
         offset: int,
         limit: int,
         q: str,
-        sections: Tuple[_LibrarySection, ...] = LIBRARY_SECTIONS,
+        endpoint: str,
     ) -> FilterValueList:
-        """The kinds the library holds, in the order its sections appear.
+        """The kinds a catalog of several lists, in the order its sections appear.
 
         A kind holding nothing is left out, so the vocabulary and the sections
         agree on what the library contains.
         """
         wanted = q.strip().casefold()
+        listed = {
+            RECENT_ENDPOINT: RECENT_SECTIONS,
+            FAVOURITES_ENDPOINT: FAVOURITE_SECTIONS,
+        }.get(endpoint, LIBRARY_SECTIONS)
+        sections = tuple(s for s in listed if wanted in s.title.casefold())
+        totals = self._section_totals(sections)
         values = []
         for section in sections:
-            if wanted not in section.title.casefold():
-                continue
-            total = self._section_total(section)
+            total = totals[section.endpoint]
             if total:
                 values.append(
                     FilterValue(id=section.kind, name=section.title, count=total)
@@ -1670,9 +1717,8 @@ class LocalFilesInputModule(InputModule):
         path = self._library_folder(entity_id.id[len(FOLDER_ENDPOINT_PREFIX) :])
         if path is None:
             return []
-        return [
-            track_id(id) for id in self.db_manager.list_track_ids_under(path, limit)
-        ]
+        ids = await self._reads.run(self.db_manager.list_track_ids_under, path, limit)
+        return [track_id(id) for id in ids]
 
     async def get(self, entity_id: EntityId) -> BrowseItem:
         """Get details for a specific entity by ID"""
@@ -1680,20 +1726,23 @@ class LocalFilesInputModule(InputModule):
             logger.warning("Database is not initialized or corrupted")
             raise HTTPException(status_code=503, detail="Database service unavailable")
 
-        if entity_id.type == EntityType.ALBUM:
-            return self._album_get(entity_id.id)
-        elif entity_id.type == EntityType.ARTIST:
-            return self._artist_get(entity_id.id)
-        elif entity_id.type == EntityType.TRACK:
-            return self._track_get(entity_id.id)
-        elif entity_id.type == EntityType.PLAYLIST:
-            return self._playlist_get(entity_id.id)
-        elif entity_id.type == EntityType.CATALOG and entity_id.id.startswith(
+        return await self._reads.run(self._get, entity_id.type, entity_id.id)
+
+    def _get(self, type: EntityType, id: str) -> BrowseItem:
+        if type == EntityType.ALBUM:
+            return self._album_get(id)
+        elif type == EntityType.ARTIST:
+            return self._artist_get(id)
+        elif type == EntityType.TRACK:
+            return self._track_get(id)
+        elif type == EntityType.PLAYLIST:
+            return self._playlist_get(id)
+        elif type == EntityType.CATALOG and id.startswith(
             FOLDER_ENDPOINT_PREFIX
         ):
-            return self._folder_get(entity_id.id[len(FOLDER_ENDPOINT_PREFIX) :])
+            return self._folder_get(id[len(FOLDER_ENDPOINT_PREFIX) :])
         else:
-            logger.warning(f"Unsupported entity type: {entity_id.type}")
+            logger.warning(f"Unsupported entity type: {type}")
             raise HTTPException(status_code=404, detail="Entity not found")
 
     def _folder_get(self, local_id: str) -> BrowseItem:
@@ -1770,6 +1819,9 @@ class LocalFilesInputModule(InputModule):
             logger.warning("Database is not initialized or corrupted")
             return EmptyList(0, 0)
 
+        return await self._reads.run(self._list_playlists, offset, limit)
+
+    def _list_playlists(self, offset: int, limit: int) -> BrowseItemList:
         playlists, total = self.db_manager.list_kind("playlist", offset, limit)
 
         items = []
@@ -1789,6 +1841,7 @@ class LocalFilesInputModule(InputModule):
         self.db_manager.create_playlist(
             playlist_id_str, name, description, "localfiles_system"
         )
+        self._reads.forget()
 
         # Get the created playlist
         playlist = self.db_manager.get_playlist_by_id(playlist_id_str)
@@ -1819,6 +1872,7 @@ class LocalFilesInputModule(InputModule):
         _check_playlist_writable(id)
 
         self.db_manager.update_playlist(id, name, description)
+        self._reads.forget()
         playlist = self.db_manager.get_playlist_by_id(id)
 
         if not playlist:
@@ -1853,6 +1907,7 @@ class LocalFilesInputModule(InputModule):
         _check_playlist_writable(id)
 
         self.db_manager.delete_playlist(id)
+        self._reads.forget()
 
     async def playlist_add_tracks(
         self, id: str, track_ids: List[str], allow_duplicates: bool = False
@@ -1878,6 +1933,7 @@ class LocalFilesInputModule(InputModule):
             image_url = self._generate_playlist_cover(id)
             if image_url:
                 self.db_manager.update_playlist_image(id, image_url)
+        self._reads.forget()
 
         # Get updated playlist
         playlist = self.db_manager.get_playlist_by_id(id)
@@ -1938,6 +1994,7 @@ class LocalFilesInputModule(InputModule):
 
         _check_playlist_writable(id)
         self.db_manager.remove_tracks_from_playlist(id, playlist_track_ids)
+        self._reads.forget()
         playlist = self.db_manager.get_playlist_by_id(id)
 
         if not playlist:

@@ -417,7 +417,7 @@ def test_a_percent_or_underscore_in_a_name_is_literal(db):
 def test_the_folder_queries_are_served_by_the_path_index(config):
     with sqlite3.connect(config.db_path) as conn:
         names = [row[1] for row in conn.execute("PRAGMA index_list(tracks)")]
-    assert "idx_tracks_file_path" in names
+    assert "idx_tracks_folder" in names
 
 
 def _adds(module, entity_id, limit=50):

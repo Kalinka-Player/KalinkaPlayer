@@ -1242,6 +1242,9 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         if self._play_history is not None:
             self._play_history.cancel()
 
+        if self._inputmodule is not None:
+            self._inputmodule.close()
+
         await asyncio.to_thread(self._discovery.stop)
         for resolvers in (self._live_resolvers, self._staged_resolvers):
             resolvers.close()

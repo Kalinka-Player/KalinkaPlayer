@@ -1,7 +1,7 @@
 """Browsing an entity, and filling in the controls that narrow it.
 
 The filter document's field ids belong to the module that declared them, so
-neither route interprets one: they check its shape and hand it over. A module
+no route interprets one: they check its shape and hand it over. A module
 that was not offered a field refuses it, and that refusal surfaces as 422 —
 never as a listing that looks filtered but is not.
 """
@@ -19,6 +19,13 @@ from kalinka_plugin_sdk.inputmodule import SourceUnavailableError
 from .browse_source import BrowseSource
 
 logger = logging.getLogger(__name__)
+
+
+def source_unavailable(error: SourceUnavailableError) -> HTTPException:
+    """The answer for a source that cannot serve a request right now."""
+    return HTTPException(
+        status_code=503, detail=str(error), headers={"Retry-After": "2"}
+    )
 
 
 def _parse_filter(raw: Optional[str]) -> FilterQuery:
@@ -90,12 +97,28 @@ def register_browse_routes(
             )
         except SourceUnavailableError as e:
             # An unplugged drive or an unreachable share, as content answers it.
-            raise HTTPException(status_code=503, detail=str(e))
+            raise source_unavailable(e)
         except Exception as e:
             # repr, not str: httpx timeout exceptions stringify to "".
             logger.error(f"Error browsing entity {id}: {e!r}")
             raise HTTPException(
                 status_code=500, detail=f"Internal server error: {str(e)}"
+            )
+
+    @app.get("/get/{entity_id}")
+    async def entity_get(entity_id: str):
+        """One entity by its ID, as a listing would show it."""
+        try:
+            parsed = EntityId.from_string(entity_id)
+            return (await resolve_module(parsed).get(parsed)).model_dump(
+                exclude_unset=True
+            )
+        except SourceUnavailableError as e:
+            raise source_unavailable(e)
+        except Exception as e:
+            logger.error(f"Failed to parse entity ID '{entity_id}': {str(e)}")
+            raise HTTPException(
+                status_code=400, detail=f"Invalid entity ID format: {str(e)}"
             )
 
     @app.get("/browse/{id}/filter/{field}/values")
@@ -128,6 +151,8 @@ def register_browse_routes(
             raise HTTPException(
                 status_code=422, detail={"field": e.field, "reason": e.reason}
             )
+        except SourceUnavailableError as e:
+            raise source_unavailable(e)
         except Exception as e:
             logger.error(f"Error listing {field} values for {id}: {e!r}")
             raise HTTPException(

@@ -194,14 +194,29 @@ class _UnpluggedModule(_FakeModule):
     async def browse(self, *args, **kwargs):
         raise SourceUnavailableError("The drive this is on is not connected")
 
+    async def list_filter_values(self, *args, **kwargs):
+        raise SourceUnavailableError("The drive this is on is not connected")
 
-def test_a_source_that_is_away_is_503_with_its_reason_and_no_error(caplog):
+    async def get(self, *args, **kwargs):
+        raise SourceUnavailableError("The drive this is on is not connected")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        f"/browse/{CATALOG}",
+        f"/browse/{CATALOG}/filter/genre/values",
+        f"/get/{CATALOG}",
+    ],
+)
+def test_a_source_that_is_away_is_503_with_its_reason_and_no_error(caplog, path):
     app = FastAPI()
     register_browse_routes(
         app, lambda _: _UnpluggedModule(), EntityId.from_string, lambda o, l: None
     )
-    r = TestClient(app, raise_server_exceptions=False).get(f"/browse/{CATALOG}")
+    r = TestClient(app, raise_server_exceptions=False).get(path)
     assert r.status_code == 503
+    assert r.headers["Retry-After"] == "2"
     assert r.json()["detail"] == "The drive this is on is not connected"
     assert not [rec for rec in caplog.records if rec.levelname == "ERROR"]
 
