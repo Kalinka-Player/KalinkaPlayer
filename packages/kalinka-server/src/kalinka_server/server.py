@@ -88,6 +88,7 @@ from .playback_events import PlaybackEventRelay
 from .queue_add import NO_TRACKS, tracks_for
 from .queue_limit import QUEUE
 from .search_route import register_search_routes
+from .source_errors import register_source_errors
 from .upgrade_route import register_upgrade_routes
 from .suggestions import SuggestionEngine, SuggestionList
 from .favorite_route import register_favorite_routes
@@ -546,6 +547,7 @@ async def create_app(
     bind_host: str | None = None,
 ):
     app = FastAPI(lifespan=lifespan)
+    register_source_errors(app)
     # The gate is added last so it runs first: a refused change costs no token.
     app.add_middleware(
         DemoWriteThrottle, enabled=lambda: app.state.config.server.demo_mode

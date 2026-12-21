@@ -150,7 +150,7 @@ async def test_drain_waits_for_the_calls_under_way():
     assert isinstance(await call, BrowseItemList)
 
 
-async def test_only_library_search_gets_more_time(monkeypatch):
+async def test_only_library_reads_get_more_time(monkeypatch):
     class Searching(SlowModule):
         async def search(self, *args):
             await asyncio.sleep(0.05)
@@ -160,22 +160,29 @@ async def test_only_library_search_gets_more_time(monkeypatch):
             await asyncio.sleep(0.05)
             return "suggestions"
 
+        async def browse(self, *args):
+            await asyncio.sleep(0.05)
+            return "listing"
+
     monkeypatch.setattr(module_timeout, "PLUGIN_CALL_TIMEOUT_S", 0.01)
-    monkeypatch.setattr(module_timeout, "LIBRARY_SEARCH_TIMEOUT_S", 1)
+    monkeypatch.setattr(module_timeout, "LIBRARY_READ_TIMEOUT_S", 1)
     library = TimeLimitedInputModule(Searching(), "localfiles")
     assert await library.search(None, "Björk") == "names"
     assert await library.ai_search("smooth jazz for deep focus") == "suggestions"
+    assert await library.browse(None) == "listing"
     with pytest.raises(TimeoutError):
         await library.get_indexer_status()
     other = TimeLimitedInputModule(Searching(), "jamendo")
     with pytest.raises(TimeoutError):
         await other.search(None, "Björk")
     with pytest.raises(TimeoutError):
+        await other.browse(None)
+    with pytest.raises(TimeoutError):
         await other.ai_search("smooth jazz for deep focus")
 
 
 async def test_a_library_search_still_has_a_deadline(monkeypatch):
-    monkeypatch.setattr(module_timeout, "LIBRARY_SEARCH_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(module_timeout, "LIBRARY_READ_TIMEOUT_S", 0.01)
     library = TimeLimitedInputModule(SlowModule(), "localfiles")
     with pytest.raises(TimeoutError, match="localfiles.search exceeded"):
         await library.search(None, "Björk")

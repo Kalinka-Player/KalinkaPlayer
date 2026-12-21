@@ -13,6 +13,7 @@ from kalinka_plugin_sdk.filters import FilterQuery, UnsupportedFilter
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_schema import init_db
 from kalinka_plugin_localfiles.input_module_db import LocalFilesInputModuleDb
+from kalinka_plugin_localfiles.library_reads import LibraryReads
 from kalinka_plugin_localfiles.localfiles import LocalFilesInputModule
 
 TRACKS = [
@@ -321,3 +322,44 @@ def test_the_event_loop_never_reads_the_library(module, monkeypatch, request_lib
     asyncio.run(request_library(module))
     assert threads
     assert threading.current_thread() not in threads
+
+
+def test_many_tracks_resolve_in_one_read_in_the_order_asked(module):
+    module._reads = LibraryReads(threads=1, max_outstanding=1)
+    with sqlite3.connect(module.db_manager.db_path) as conn:
+        conn.executemany(
+            "INSERT INTO tracks (id, title, file_path, format, album_id, artist_id, duration)"
+            " VALUES (?, ?, ?, 'flac', 'al_a', 'ar', 60)",
+            [(f"many{n}", f"Track {n}", f"/many/{n}.flac") for n in range(2000)],
+        )
+        conn.execute("UPDATE tracks SET duration = NULL WHERE id = 't_a1'")
+    asked = [
+        EntityId(id=f"many{n}", type=EntityType.TRACK, source="localfiles")
+        for n in reversed(range(2000))
+    ]
+    album = EntityId(id="al_a", type=EntityType.ALBUM, source="localfiles")
+    left_out = [
+        EntityId(id=id, type=type, source="localfiles")
+        for id, type in (
+            ("gone", EntityType.TRACK),
+            ("gone", EntityType.ALBUM),
+            ("t_a1", EntityType.TRACK),  # Its row makes no track.
+        )
+    ]
+
+    items = asyncio.run(module.get_all([*asked, *left_out, album, asked[0]]))
+
+    assert [item.id for item in items] == [*asked, album, asked[0]]
+    assert items[0] == asyncio.run(module.get(asked[0]))
+
+
+def test_a_page_may_hold_more_rows_than_sqlite_takes_variables(module):
+    with sqlite3.connect(module.db_manager.db_path) as conn:
+        conn.executemany(
+            "INSERT INTO tracks (id, title, file_path, format, album_id, artist_id)"
+            " VALUES (?, ?, ?, 'flac', 'al_a', 'ar')",
+            [(f"many{n:05}", f"{n:05}", f"/many/{n}.flac") for n in range(33000)],
+        )
+    rows, total = module.db_manager.list_kind("track", 0, 50000, alphabetical=True)
+    assert len(rows) == total > 33000
+    assert [row["title"] for row in rows[:3]] == ["00000", "00001", "00002"]

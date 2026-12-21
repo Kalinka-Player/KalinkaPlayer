@@ -14,18 +14,11 @@ from pydantic import ValidationError
 
 from kalinka_plugin_sdk.datamodel import BrowseItemList, EntityId, EntityType
 from kalinka_plugin_sdk.filters import FilterQuery, FilterValueList, UnsupportedFilter
-from kalinka_plugin_sdk.inputmodule import SourceUnavailableError
 
 from .browse_source import BrowseSource
+from .source_errors import SOURCE_UNAVAILABLE, source_unavailable
 
 logger = logging.getLogger(__name__)
-
-
-def source_unavailable(error: SourceUnavailableError) -> HTTPException:
-    """The answer for a source that cannot serve a request right now."""
-    return HTTPException(
-        status_code=503, detail=str(error), headers={"Retry-After": "2"}
-    )
 
 
 def _parse_filter(raw: Optional[str]) -> FilterQuery:
@@ -95,7 +88,7 @@ def register_browse_routes(
             raise HTTPException(
                 status_code=422, detail={"field": e.field, "reason": e.reason}
             )
-        except SourceUnavailableError as e:
+        except SOURCE_UNAVAILABLE as e:
             # An unplugged drive or an unreachable share, as content answers it.
             raise source_unavailable(e)
         except Exception as e:
@@ -113,7 +106,7 @@ def register_browse_routes(
             return (await resolve_module(parsed).get(parsed)).model_dump(
                 exclude_unset=True
             )
-        except SourceUnavailableError as e:
+        except SOURCE_UNAVAILABLE as e:
             raise source_unavailable(e)
         except Exception as e:
             logger.error(f"Failed to parse entity ID '{entity_id}': {str(e)}")
@@ -151,7 +144,7 @@ def register_browse_routes(
             raise HTTPException(
                 status_code=422, detail={"field": e.field, "reason": e.reason}
             )
-        except SourceUnavailableError as e:
+        except SOURCE_UNAVAILABLE as e:
             raise source_unavailable(e)
         except Exception as e:
             logger.error(f"Error listing {field} values for {id}: {e!r}")
