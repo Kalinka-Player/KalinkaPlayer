@@ -198,12 +198,14 @@ type Snapshot struct {
 	ScanState  string             `json:"scan_state"`
 	Networks   []protocol.Network `json:"networks"`
 	TargetSSID string             `json:"target_ssid,omitempty"`
+	// FixedAddress says a join may carry its own IPv4 settings.
+	FixedAddress bool `json:"fixed_address"`
 }
 
 func (m *Machine) Snapshot() Snapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return Snapshot{m.active, m.state, m.reason, m.stage, m.address, m.cfg.Port(), m.scanState, append([]protocol.Network{}, m.networks...), m.targetSSID}
+	return Snapshot{m.active, m.state, m.reason, m.stage, m.address, m.cfg.Port(), m.scanState, append([]protocol.Network{}, m.networks...), m.targetSSID, m.cfg.FixedAddress}
 }
 
 // Open permits setup from the trusted LAN even when a wired or Wi-Fi link is already up.

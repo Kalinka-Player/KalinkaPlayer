@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,6 +52,8 @@ type NetworkManager struct {
 	Settle     time.Duration
 	AddressFor func(context.Context, string) (string, error)
 	Run        Runner
+	// GatewayAnswers reports whether a fixed address's gateway is on the network joined.
+	GatewayAnswers func(ctx context.Context, root, iface string, gateway netip.Addr) bool
 	// RegulatoryConf keeps the joined network's country across restarts; empty leaves the host's country alone.
 	RegulatoryConf string
 	// Root prefixes /sys, so tests can stage the kernel's radio switches.
@@ -59,7 +62,7 @@ type NetworkManager struct {
 }
 
 func NewNetworkManager(iface, state string) *NetworkManager {
-	return &NetworkManager{Interface: iface, Runtime: "/run/kalinka-supervisor", Journal: filepath.Join(state, "networkmanager-rollback.json"), RegulatoryConf: "/etc/modprobe.d/kalinka-regdom.conf", Root: "/", Run: Run, Timeout: 75 * time.Second, Poll: 500 * time.Millisecond, Settle: 15 * time.Second, AddressFor: LANAddress}
+	return &NetworkManager{Interface: iface, Runtime: "/run/kalinka-supervisor", Journal: filepath.Join(state, "networkmanager-rollback.json"), RegulatoryConf: "/etc/modprobe.d/kalinka-regdom.conf", Root: "/", Run: Run, Timeout: 75 * time.Second, Poll: 500 * time.Millisecond, Settle: 15 * time.Second, AddressFor: LANAddress, GatewayAnswers: GatewayAnswers}
 }
 
 // EnableRadio switches Wi-Fi on in NetworkManager, then clears a kernel soft
@@ -437,6 +440,14 @@ func (n *NetworkManager) Join(ctx context.Context, c protocol.Command, progress 
 			return "", protocol.WrongPassword
 		}
 		return "", protocol.Timeout
+	}
+	// The phone that chose a wrong address could not reach the box to correct it.
+	if gateway := c.IPv4.Gateway; gateway.IsValid() && !n.GatewayAnswers(ctx, n.Root, n.Interface, gateway) {
+		if err = ctx.Err(); err != nil {
+			return "", err
+		}
+		slog.Warn("The fixed address's gateway does not answer on this network", "address", c.IPv4.Address, "gateway", gateway)
+		return "", protocol.NoAddress
 	}
 	progress(protocol.Saving)
 	s["connection"]["autoconnect"] = v(true)

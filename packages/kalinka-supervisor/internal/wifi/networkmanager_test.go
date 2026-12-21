@@ -228,18 +228,46 @@ func TestNMStagingAndRollback(t *testing.T) {
 		})
 	}
 }
+func fixedJoin() protocol.Command {
+	return protocol.Command{SSID: "home", Country: "GB", Password: protocol.NewSecret("dummy-passphrase"), IPv4: addressing.IPv4{
+		Method: addressing.Manual,
+		Config: addressing.Config{Address: netip.MustParsePrefix("192.0.2.5/24"), Gateway: netip.MustParseAddr("192.0.2.1"), DNS: []netip.Addr{netip.MustParseAddr("192.0.2.1")}},
+	}}
+}
+func TestNMRollsBackAFixedAddressWhoseGatewayIsSilent(t *testing.T) {
+	n := NewNetworkManager("wlan0", t.TempDir())
+	n.Poll, n.Timeout, n.RegulatoryConf = time.Millisecond, time.Second, ""
+	var asked netip.Addr
+	n.GatewayAnswers = func(_ context.Context, _, iface string, gateway netip.Addr) bool {
+		if iface == "wlan0" {
+			asked = gateway
+		}
+		return false
+	}
+	b := &nmFake{t: t, state: 100, active: "/activePrevious", profiles: map[dbus.ObjectPath]settings{"/previous": {"connection": {"uuid": v("previous")}}}, states: []uint32{70, 100}}
+	n.Bus = b
+	if err := n.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cmd := fixedJoin()
+	defer cmd.Password.Clear()
+	if _, err := n.Join(context.Background(), cmd, func(byte) {}); err != protocol.NoAddress || b.committed || !b.deleted || !b.restored {
+		t.Fatalf("join = %v, committed %v, deleted %v, restored %v", err, b.committed, b.deleted, b.restored)
+	}
+	if asked != cmd.IPv4.Gateway {
+		t.Fatalf("asked for %v", asked)
+	}
+}
 func TestNMJoinsWithAFixedAddress(t *testing.T) {
 	n := NewNetworkManager("wlan0", t.TempDir())
 	n.Poll, n.Timeout, n.RegulatoryConf = time.Millisecond, time.Second, ""
+	n.GatewayAnswers = func(context.Context, string, string, netip.Addr) bool { return true }
 	b := &nmFake{t: t, state: 100, active: "/activePrevious", profiles: map[dbus.ObjectPath]settings{}, states: []uint32{70, 100}}
 	n.Bus = b
 	if err := n.Recover(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	cmd := protocol.Command{SSID: "home", Country: "GB", Password: protocol.NewSecret("dummy-passphrase"), IPv4: addressing.IPv4{
-		Method: addressing.Manual,
-		Config: addressing.Config{Address: netip.MustParsePrefix("192.0.2.5/24"), Gateway: netip.MustParseAddr("192.0.2.1"), DNS: []netip.Addr{netip.MustParseAddr("192.0.2.1")}},
-	}}
+	cmd := fixedJoin()
 	defer cmd.Password.Clear()
 	if address, err := n.Join(context.Background(), cmd, func(byte) {}); err != nil || address != "192.0.2.5" || !b.committed {
 		t.Fatalf("join = %q %v, committed %v", address, err, b.committed)

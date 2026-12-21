@@ -69,6 +69,9 @@ func TestAFixedAddressNeedsABackendThatTakesIt(t *testing.T) {
 		if got := m.Status()[1]&32 != 0; got != supported {
 			t.Fatalf("capability = %v, want %v", got, supported)
 		}
+		if got := m.Snapshot().FixedAddress; got != supported {
+			t.Fatalf("snapshot says %v, want %v", got, supported)
+		}
 		err := send(m, "phone", fixed)
 		if !supported {
 			if err != protocol.Invalid || len(joined) != 0 {
