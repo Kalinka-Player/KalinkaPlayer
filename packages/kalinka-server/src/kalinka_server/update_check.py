@@ -35,6 +35,7 @@ import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import date, datetime
+from itertools import accumulate
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -532,9 +533,9 @@ class UpdateChecker:
                 await self.maybe_auto_upgrade(playback_stopped, renderers_ready)
             if failed == 1:
                 logger.info(
-                    "No release could be read; checking again in %s minutes, "
-                    "then hourly",
-                    ", ".join(str(delay // 60) for delay in _RETRY_DELAYS),
+                    "No release could be read; checking again %s minutes "
+                    "from now, then hourly",
+                    ", ".join(str(at // 60) for at in accumulate(_RETRY_DELAYS)),
                 )
             if await _woken_within(woken, _next_check_after(failed)):
                 failed = 0

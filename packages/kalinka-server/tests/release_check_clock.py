@@ -22,6 +22,8 @@ class ReleaseCheckClock:
                 await woken.wait()
         except TimeoutError:
             return False
+        finally:
+            self._timer = None
         return True
 
     async def waiting(self, count: int) -> None:

@@ -934,7 +934,7 @@ class _GitHub:
 
 class TestTheRetryLadder:
     """A check that reads nothing, as on a box that starts before its network
-    is up, is tried again after 1, 2 and 5 minutes before the hour resumes."""
+    is up, is tried again 1, 3 and 8 minutes later before the hour resumes."""
 
     @pytest.fixture
     def github(self, monkeypatch):
@@ -982,8 +982,8 @@ class TestTheRetryLadder:
             if r.getMessage().startswith("No release could be read")
         ]
         assert reasons == [
-            "No release could be read; checking again in 1, 2, 5 minutes, "
-            "then hourly"
+            "No release could be read; checking again 1, 3, 8 minutes "
+            "from now, then hourly"
         ]
 
     async def test_a_check_that_reads_a_release_starts_it_over(self, github, clock):
