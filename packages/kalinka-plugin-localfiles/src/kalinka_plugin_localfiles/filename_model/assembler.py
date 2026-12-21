@@ -9,10 +9,14 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from ..utils.name_utils import album_folder_for_path, normalize_for_id
+from ..utils.name_utils import (
+    album_folder_for_path,
+    disc_folder_number,
+    normalize_for_id,
+)
 from ..utils.tracklist_names import name_carries_title
 from ._vendor.filename_parser.common import SIDE_LETTERS, numeric_value
 
@@ -36,7 +40,8 @@ MIN_SCORE = {
 }
 
 # Reparse path-only rows when assembly rules change, as with new weights.
-ASSEMBLER_VERSION = 2
+# 3: a named disc folder is left out of the view and supplies its own number.
+ASSEMBLER_VERSION = 3
 
 # "058-166421-Artist-Title.mp3": a playlist position and a download id, not a
 # track number. The model was never trained on these — they fail label
@@ -105,8 +110,13 @@ def build_view(file_path: str, music_root: Optional[str]) -> Optional[str]:
     Keeps the album folder, whatever names it, and one level above it, which
     is where an artist folder sits. ``context_window`` upstream trims blindly
     by component count and reads the topmost directory of anything deeper as
-    the artist. ``album_folder_for_path`` already steps over a ``CD1`` /
-    ``Disc 2`` subdir, so a disc folder never eats the artist's slot.
+    the artist. ``album_folder_for_path`` steps over a bare ``CD1`` /
+    ``Disc 2`` subdir, which stays in the view as the model learned it.
+
+    A disc folder named beyond its number ("Disc 2 Uber Remixes (Remastered
+    2021)") is left out. The model never trained on one: it read the folder
+    as the album and the album folder as the artist, with the real artist
+    pushed out of the window. :func:`with_folder_disc` supplies its number.
     """
     if not file_path or not music_root:
         return None
@@ -114,15 +124,47 @@ def build_view(file_path: str, music_root: Optional[str]) -> Optional[str]:
     if BULK_DOWNLOAD_PREFIX.match(os.path.splitext(basename)[0]):
         stem, extension = os.path.splitext(basename)
         return BULK_DOWNLOAD_PREFIX.sub("", stem) + extension
-    album_parent = os.path.dirname(album_folder_for_path(file_path))
-    window_root = os.path.dirname(album_parent)
+    named_disc = _named_disc_folder(file_path, music_root)
+    if named_disc:
+        album_folder = os.path.dirname(named_disc)
+        shown = os.path.join(album_folder, basename)
+    else:
+        album_folder = album_folder_for_path(file_path)
+        shown = file_path
+    window_root = os.path.dirname(os.path.dirname(album_folder))
     if len(window_root) < len(music_root):
         window_root = music_root
     try:
-        view = os.path.relpath(file_path, window_root)
+        view = os.path.relpath(shown, window_root)
     except ValueError:
         return None
     return None if view.startswith(os.pardir) else view
+
+
+def with_folder_disc(
+    metadata: PathMetadata, file_path: str, music_root: Optional[str]
+) -> PathMetadata:
+    """``metadata`` with the number of the disc folder ``build_view`` left out.
+
+    Only where the filename stated none: "3-01 Title.flac" inside "Disc 2
+    Remixes" is disc 3, since the filename is the more specific of the two.
+    """
+    if metadata.disc_number is not None:
+        return metadata
+    named_disc = _named_disc_folder(file_path, music_root)
+    number = disc_folder_number(named_disc) if named_disc else None
+    return replace(metadata, disc_number=number) if number else metadata
+
+
+def _named_disc_folder(file_path: str, music_root: Optional[str]) -> Optional[str]:
+    """The folder holding ``file_path`` when it is a disc folder with more
+    than a number in its name, below ``music_root``; otherwise None."""
+    parent = os.path.dirname(file_path)
+    if not music_root or len(parent) <= len(music_root.rstrip("/\\")):
+        return None
+    if album_folder_for_path(file_path) != parent:
+        return None
+    return parent if disc_folder_number(parent) is not None else None
 
 
 def assemble(
