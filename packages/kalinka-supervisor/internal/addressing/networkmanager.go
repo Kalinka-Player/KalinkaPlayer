@@ -28,7 +28,9 @@ const (
 	// toDisk is NM_SETTINGS_UPDATE2_FLAG_TO_DISK.
 	toDisk    = uint32(1)
 	activated = uint32(100)
-	ethernet  = "802-3-ethernet"
+	// ready is NM_DEVICE_STATE_DISCONNECTED; Ethernet without a cable stays below it.
+	ready    = uint32(30)
+	ethernet = "802-3-ethernet"
 )
 
 var kinds = map[uint32]string{1: Wired, 2: WiFi}
@@ -124,6 +126,7 @@ func (n *NetworkManager) Interfaces(ctx context.Context) ([]Interface, error) {
 			continue
 		}
 		iface := Interface{Name: name, Kind: kind, Connected: value[uint32](p, "State") == activated}
+		iface.Cable = kind == Wired && value[uint32](p, "State") >= ready
 		if iface.Connected {
 			iface.Connection, err = s.connection(ctx, p)
 		} else if kind == Wired {
@@ -248,7 +251,7 @@ func (n *NetworkManager) Try(ctx context.Context, iface string, ipv4 IPv4, was n
 	if _, err := savedIPv4(applied["ipv4"]); err != nil {
 		return "", err
 	}
-	withIPv4(applied, ipv4)
+	SetIPv4(applied, ipv4)
 	if was.IsValid() && was.Addr() != ipv4.Address.Addr() {
 		section := applied["ipv4"]
 		addresses := value[[]map[string]dbus.Variant](section, "address-data")
@@ -279,7 +282,7 @@ func (n *NetworkManager) Keep(ctx context.Context, profile string, ipv4 IPv4) er
 	if err != nil {
 		return err
 	}
-	withIPv4(saved, ipv4)
+	SetIPv4(saved, ipv4)
 	// Sent without secrets, which NetworkManager then keeps as they are.
 	_, err = s.Call(ctx, path, nmConnection+".Update2", saved, toDisk, map[string]dbus.Variant{})
 	return err
@@ -330,15 +333,15 @@ func (n *NetworkManager) Save(ctx context.Context, iface string, ipv4 IPv4) erro
 			"802-3-ethernet": {},
 			"ipv6":           {"method": v("auto")},
 		}
-		withIPv4(profile, ipv4)
+		SetIPv4(profile, ipv4)
 		_, err = s.Call(ctx, nmSettings, nm+".Settings.AddConnection2", profile, toDisk, map[string]dbus.Variant{})
 		return err
 	}
-	withIPv4(profile, ipv4)
-	if _, err = s.Call(ctx, path, nmConnection+".Update2", profile, toDisk, map[string]dbus.Variant{}); err != nil || !coming {
+	SetIPv4(profile, ipv4)
+	if _, err = s.Call(ctx, path, nmConnection+".Update2", profile, toDisk, map[string]dbus.Variant{}); err != nil || !coming && value[uint32](p, "State") < ready {
 		return err
 	}
-	// Coming up still, as without a DHCP server, it would wait out its old settings first.
+	// With a cable in and no DHCP server, it would wait out its old settings first, or has given up on them.
 	_, err = s.Call(ctx, nmRoot, nm+".ActivateConnection", path, device, dbus.ObjectPath("/"))
 	return err
 }
@@ -489,9 +492,9 @@ func (n *NetworkManager) Leased(ctx context.Context, iface string) (netip.Addr, 
 	return address, nil
 }
 
-// withIPv4 puts ipv4 into profile's IPv4 section, and takes the legacy keys
+// SetIPv4 puts ipv4 into profile's IPv4 section, and takes the legacy keys
 // out of both IP sections so the ones that replaced them count.
-func withIPv4(profile settings, ipv4 IPv4) {
+func SetIPv4(profile map[string]map[string]dbus.Variant, ipv4 IPv4) {
 	for _, family := range []string{"ipv4", "ipv6"} {
 		if section, ok := profile[family]; ok {
 			for _, key := range legacy {

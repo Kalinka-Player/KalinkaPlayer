@@ -133,14 +133,58 @@ func (s IPv4) MarshalJSON() ([]byte, error) {
 	}{s.Method, s.Config.wire()})
 }
 
+// Request is IPv4 settings as a client sends them, not yet checked.
+type Request struct {
+	Method  *string  `json:"method"`
+	Address *string  `json:"address"`
+	Prefix  *int     `json:"prefix"`
+	Gateway *string  `json:"gateway"`
+	DNS     []string `json:"dns"`
+}
+
+// Settings parses and validates r, with the error for the part that is wrong.
+func (r Request) Settings() (IPv4, error) {
+	var s IPv4
+	if r.Method == nil {
+		return s, ErrMethod
+	}
+	s.Method = *r.Method
+	if r.Address != nil || r.Prefix != nil {
+		if r.Address == nil || r.Prefix == nil {
+			return s, ErrAddress
+		}
+		a, err := netip.ParseAddr(*r.Address)
+		if err != nil {
+			return s, ErrAddress
+		}
+		s.Address = netip.PrefixFrom(a, *r.Prefix)
+	}
+	if r.Gateway != nil {
+		var err error
+		if s.Gateway, err = netip.ParseAddr(*r.Gateway); err != nil {
+			return s, ErrGateway
+		}
+	}
+	for _, server := range r.DNS {
+		a, err := netip.ParseAddr(server)
+		if err != nil {
+			return s, ErrDNS
+		}
+		s.DNS = append(s.DNS, a)
+	}
+	return s, s.Validate()
+}
+
 // Interface is one of the box's Ethernet or Wi-Fi interfaces, and the
 // connection a change may act on: the one it has up, or for Ethernet with
 // nothing up, the profile it would come up with. Connection is nil when there
 // is none, or when what is up gets its address some other way.
 type Interface struct {
-	Name       string      `json:"interface"`
-	Kind       string      `json:"kind"`
-	Connected  bool        `json:"connected"`
+	Name      string `json:"interface"`
+	Kind      string `json:"kind"`
+	Connected bool   `json:"connected"`
+	// Cable is set for Ethernet with a cable in, even while it has no address.
+	Cable      bool        `json:"cable,omitempty"`
 	Connection *Connection `json:"connection"`
 }
 

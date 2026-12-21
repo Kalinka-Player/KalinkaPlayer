@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"kalinka/supervisor/internal/addressing"
 	"kalinka/supervisor/internal/coreconf"
 	"kalinka/supervisor/internal/protocol"
 )
@@ -27,8 +28,10 @@ type Wifi interface {
 type Config struct {
 	IdentityFile, Marker string
 	// Port is asked on every status read, so a Core that moved is reported where it now listens.
-	Port                                 func() uint16
-	Test, AlwaysAdvertise                bool
+	Port                  func() uint16
+	Test, AlwaysAdvertise bool
+	// FixedAddress says the backend can join with an address the client chose.
+	FixedAddress                         bool
 	Now                                  func() time.Time
 	BootGrace, LossGrace, HandoffTimeout time.Duration
 	// Elsewhere reports a network change made outside nearby setup, such as
@@ -98,7 +101,7 @@ func (m *Machine) update(state, reason byte, address string) {
 func (m *Machine) Status() []byte {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return protocol.Status(m.state, m.reason, m.address, m.cfg.Port(), m.cfg.Test)
+	return protocol.Status(m.state, m.reason, m.address, m.cfg.Port(), m.cfg.Test, m.cfg.FixedAddress)
 }
 func (m *Machine) Progress() []byte { m.mu.Lock(); defer m.mu.Unlock(); return []byte{1, m.stage} }
 
@@ -356,6 +359,10 @@ func (m *Machine) command(device string, cmd protocol.Command) error {
 	if m.state == protocol.Joined {
 		cmd.Password.Clear()
 		return protocol.Busy
+	}
+	if cmd.IPv4.Method == addressing.Manual && !m.cfg.FixedAddress {
+		cmd.Password.Clear()
+		return protocol.Invalid
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.operation = cancel

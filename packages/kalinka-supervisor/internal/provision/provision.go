@@ -188,7 +188,7 @@ func (s *Service) Run(ctx context.Context) error {
 			}
 		}
 	}
-	m := machine.New(ctx, backend, machine.Config{IdentityFile: o.IdentityFile, Marker: marker, Port: s.port, Test: o.Test, AlwaysAdvertise: o.AlwaysAdvertise, Elsewhere: o.Elsewhere})
+	m := machine.New(ctx, backend, machine.Config{IdentityFile: o.IdentityFile, Marker: marker, Port: s.port, Test: o.Test, AlwaysAdvertise: o.AlwaysAdvertise, FixedAddress: o.Test || o.Backend == "nm", Elsewhere: o.Elsewhere})
 	s.machine.Store(m)
 	defer s.machine.Store(nil)
 	// Closing waits out a rollback, which must stay visible to ChangingNetwork until then.

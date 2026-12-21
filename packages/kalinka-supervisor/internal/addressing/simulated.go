@@ -20,7 +20,7 @@ func NewSimulated(state string) *Changes {
 		"wlan0": lease("192.168.1.24/24", "192.168.1.1"),
 	}}
 	network.interfaces = []Interface{
-		{Name: "eth0", Kind: Wired, Connected: true, Connection: &Connection{Name: "Wired connection 1", Saved: IPv4{Method: Auto}, Current: network.leases["eth0"]}},
+		{Name: "eth0", Kind: Wired, Connected: true, Cable: true, Connection: &Connection{Name: "Wired connection 1", Saved: IPv4{Method: Auto}, Current: network.leases["eth0"]}},
 		{Name: "wlan0", Kind: WiFi, Connected: true, Connection: &Connection{Name: "Kalinka setup 1a2b3c4d", SSID: "Home", Saved: IPv4{Method: Auto}, Current: network.leases["wlan0"]}},
 	}
 	changes := New(network, state, nil)

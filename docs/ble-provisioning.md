@@ -35,6 +35,9 @@ The country defaults from the phone locale and can be edited under
 access points by SSID/security, and marks unsupported security types. It
 shows up to the 30 strongest networks. Manual network-name entry remains
 available for hidden networks, scan failures and older streamers without scanning.
+The password form offers **Automatic** or **Fixed address** for a network
+without DHCP. On a streamer that cannot take a fixed address, the app says so
+and sends nothing until **Automatic** is chosen again.
 The first version accepts UTF-8 SSIDs (1–32 bytes, without control characters)
 and WPA2-Personal passphrases (8–63 printable ASCII characters). WPA2/WPA3
 transition networks work through WPA2; open, WPA3-only and enterprise networks
@@ -300,12 +303,24 @@ messages. Another client receives `InProgress` while a message or join is held.
 Join/result ownership survives a transient BLE disconnect. A write response
 acknowledges reception, not a successful Wi-Fi join.
 
+A `join` may carry `ipv4`, the settings [`set_ipv4`](supervisor-control.md#fixed-addresses)
+takes, so a streamer can join a network without a DHCP server:
+
+```json
+{"v":1,"op":"join","ssid":"Home","password":"dummy password","country":"GB","ipv4":{"method":"manual","address":"192.168.1.50","prefix":24,"gateway":"192.168.1.1","dns":["192.168.1.1"]}}
+```
+
+Without it, or with `{"method":"auto"}`, the address comes from DHCP. Settings
+that would not work are refused as an invalid request. Send a fixed address only
+when capability bit 5 is set: a streamer without it that predates the field
+ignores it and joins by DHCP, and one on DietPi's networking refuses the join.
+
 Status is ten bytes, all multibyte values in network byte order:
 
 | Offset | Size | Meaning |
 |---|---|---|
 | 0 | 1 | Version, 1 |
-| 1 | 1 | Capabilities: bit 0 WPA2 provisioning, bit 1 dry-run, bit 2 Wi-Fi scanning, bit 3 join progress, bit 4 change network |
+| 1 | 1 | Capabilities: bit 0 WPA2 provisioning, bit 1 dry-run, bit 2 Wi-Fi scanning, bit 3 join progress, bit 4 change network, bit 5 join with a fixed address |
 | 2 | 1 | State: idle=0, joining=1, joined=2, failed=3, online=4 |
 | 3 | 1 | Reason: none=0, invalid_request=1, wrong_password=2, no_address=3, timeout=4, unavailable=5, storage_error=6, busy=7 |
 | 4 | 4 | IPv4 address, all zeros if unavailable |

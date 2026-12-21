@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+	"kalinka/supervisor/internal/addressing"
 	"kalinka/supervisor/internal/dbusx"
 	"kalinka/supervisor/internal/protocol"
 	"kalinka/supervisor/internal/rfkill"
@@ -355,6 +356,10 @@ func (n *NetworkManager) Join(ctx context.Context, c protocol.Command, progress 
 		"802-11-wireless":          {"ssid": v([]byte(c.SSID)), "mode": v("infrastructure"), "hidden": v(true)},
 		"802-11-wireless-security": {"key-mgmt": v("wpa-psk"), "proto": v([]string{"rsn"}), "psk": v(c.Password.Reveal()), "psk-flags": v(uint32(0))},
 		"ipv4":                     {"method": v("auto"), "dhcp-timeout": v(int32(30))}, "ipv6": {"method": v("auto"), "may-fail": v(true)}}
+	if c.IPv4.Method == addressing.Manual {
+		delete(s["ipv4"], "dhcp-timeout")
+		addressing.SetIPv4(s, c.IPv4)
+	}
 	defer clear(s["802-11-wireless-security"])
 	if err = writeJSON(n.Journal, nmRecord{id, previous}); err != nil {
 		return "", err
