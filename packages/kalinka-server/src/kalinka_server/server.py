@@ -1230,21 +1230,6 @@ async def create_app(
         player_context.playqueue_eventbus.dispatch,
     )
 
-    @app.get("/get/{entity_id}")
-    async def entity_get(entity_id: str):
-        try:
-            entity_id_obj = EntityId.from_string(entity_id)
-
-            return (
-                await browse_source_from_id(entity_id_obj).get(entity_id_obj)
-            ).model_dump(exclude_unset=True)
-
-        except (ValueError, Exception) as e:
-            logger.error(f"Failed to parse entity ID '{entity_id}': {str(e)}")
-            raise HTTPException(
-                status_code=400, detail=f"Invalid entity ID format: {str(e)}"
-            )
-
     @app.post("/playlist/create")
     async def playlist_create(name: str, description: str, source: str = "localfiles"):
         return (

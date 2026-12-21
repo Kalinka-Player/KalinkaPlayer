@@ -88,6 +88,16 @@ def _sql_has_genre(value: Optional[str], wanted: str) -> int:
 
 
 @dataclass(frozen=True)
+class _TextField:
+    """SQL a text query's words are matched against. ``within`` places the
+    test of ``expression`` where the listing's rows can use it: an album's
+    title tested once per album, say, rather than once per track on it."""
+
+    expression: str
+    within: str = "{}"
+
+
+@dataclass(frozen=True)
 class _KindQuery:
     """How one entity kind is listed.
 
@@ -105,7 +115,7 @@ class _KindQuery:
     source: str
     id_expr: str
     ts_expr: str
-    text_fields: Tuple[str, ...]
+    text_fields: Tuple["_TextField", ...]
     genre_predicate: str
     decade_predicate: str
 
@@ -160,6 +170,19 @@ TRACK_COLUMNS = (
     f" {_stream_info('bits_per_sample')} AS source_bits"
 )
 
+_TRACK_TEXT_FIELDS = (
+    _TextField("t.title"),
+    _TextField(ALBUM_TITLE, "t.album_id IN (SELECT a.id FROM albums a WHERE {})"),
+    _TextField("name", "t.artist_id IN (SELECT id FROM artists WHERE {})"),
+)
+
+#: Tests each album's genre once, rather than once for every track on it. The
+#: plus keeps SQLite from finding the tracks album by album, a row read each.
+_TRACK_GENRE = (
+    "(t.album_id IS NOT NULL AND +t.album_id IN"
+    " (SELECT ag.id FROM albums ag WHERE has_genre(ag.genre, ?)))"
+)
+
 KINDS: Dict[str, _KindQuery] = {
     "track": _KindQuery(
         columns=TRACK_COLUMNS,
@@ -169,8 +192,8 @@ KINDS: Dict[str, _KindQuery] = {
         ),
         id_expr="t.id",
         ts_expr="t.last_updated",
-        text_fields=("fold(t.title)", f"fold({ALBUM_TITLE})", "fold(ar.name)"),
-        genre_predicate="has_genre(a.genre, ?)",
+        text_fields=_TRACK_TEXT_FIELDS,
+        genre_predicate=_TRACK_GENRE,
         decade_predicate=f"{_decade_of('a')} = ?",
     ),
     "album": _KindQuery(
@@ -179,10 +202,10 @@ KINDS: Dict[str, _KindQuery] = {
         id_expr="a.id",
         ts_expr="a.last_updated",
         text_fields=(
-            f"fold({ALBUM_TITLE})",
+            _TextField(ALBUM_TITLE),
             # The loose-track group shows no artist, so its placeholder's
             # name finds nothing.
-            "fold(CASE WHEN a.id = 'unknown_album' THEN NULL ELSE ar.name END)",
+            _TextField("CASE WHEN a.id = 'unknown_album' THEN NULL ELSE ar.name END"),
         ),
         genre_predicate="has_genre(a.genre, ?)",
         decade_predicate=f"{_decade_of('a')} = ?",
@@ -192,11 +215,11 @@ KINDS: Dict[str, _KindQuery] = {
         source="artists ar",
         id_expr="ar.id",
         ts_expr="ar.last_updated",
-        text_fields=("fold(ar.name)",),
+        text_fields=(_TextField("ar.name"),),
         # An artist carries no genre of its own: theirs is their albums'.
         genre_predicate=(
-            "EXISTS (SELECT 1 FROM albums alg"
-            " WHERE alg.artist_id = ar.id AND has_genre(alg.genre, ?))"
+            "ar.id IN (SELECT alg.artist_id FROM albums alg"
+            " WHERE alg.artist_id IS NOT NULL AND has_genre(alg.genre, ?))"
         ),
         decade_predicate=(
             "EXISTS (SELECT 1 FROM albums ald"
@@ -208,11 +231,26 @@ KINDS: Dict[str, _KindQuery] = {
         source="playlists p",
         id_expr="p.id",
         ts_expr="p.last_updated",
-        text_fields=("fold(p.name)", "fold(p.description)"),
+        text_fields=(_TextField("p.name"), _TextField("p.description")),
         genre_predicate="has_genre(NULL, ?)",
         decade_predicate="NULL = ?",
     ),
 }
+
+#: The kinds as a listing of the whole library reads them. The cross join has
+#: SQLite scan the tracks in an index holding all it needs: left to choose, it
+#: starts from the artists and reads every track's row.
+_LISTED_KINDS: Dict[str, _KindQuery] = {
+    **KINDS,
+    "track": replace(
+        KINDS["track"],
+        source=(
+            "tracks t CROSS JOIN albums a ON t.album_id = a.id"
+            " JOIN artists ar ON t.artist_id = ar.id"
+        ),
+    ),
+}
+
 
 def _id_now(kind: str, id_sql: str) -> str:
     """SQL for the id the item of ``kind`` that ``id_sql`` names has now: the
@@ -389,10 +427,8 @@ _NESTED = """
 #: What a folder's search reads of each track: its tags, and its path within
 #: its music source, so a folder found by name keeps everything in it.
 _FOLDER_TEXT_FIELDS = (
-    "fold(t.title)",
-    f"fold({ALBUM_TITLE})",
-    "fold(ar.name)",
-    "fold(substr(t.file_path, :root_start))",
+    *_TRACK_TEXT_FIELDS,
+    _TextField("substr(t.file_path, :root_start)"),
 )
 
 
@@ -440,6 +476,20 @@ def _summary_of(row: sqlite3.Row) -> FolderSummary:
     )
 
 
+def _rows_by_id(
+    cursor: sqlite3.Cursor, query: _KindQuery, ids: Sequence[str]
+) -> Dict[str, Dict]:
+    """The full rows ``query`` selects for ``ids``. An id whose row has gone
+    is left out."""
+    placeholders = ",".join("?" for _ in ids)
+    cursor.execute(
+        f"SELECT {query.columns} FROM {query.source}"
+        f" WHERE {query.id_expr} IN ({placeholders})",
+        ids,
+    )
+    return {row["id"]: dict(row) for row in cursor.fetchall()}
+
+
 def _materialised(
     cursor: sqlite3.Cursor,
     page: List[Tuple[str, str]],
@@ -448,19 +498,62 @@ def _materialised(
     """The full rows behind a page of ``(kind, id)``, in the page's order, one
     query per kind, as ``queries`` select them. An id whose row has gone since
     the page was cut is left out."""
-    rows: Dict[Tuple[str, str], Dict] = {}
-    for kind in dict.fromkeys(kind for kind, _ in page):
-        ids = [id for k, id in page if k == kind]
-        query = queries[kind]
-        placeholders = ",".join("?" for _ in ids)
-        cursor.execute(
-            f"SELECT {query.columns} FROM {query.source}"
-            f" WHERE {query.id_expr} IN ({placeholders})",
-            ids,
-        )
-        for row in cursor.fetchall():
-            rows[(kind, row["id"])] = dict(row)
-    return [(kind, rows[(kind, id)]) for kind, id in page if (kind, id) in rows]
+    rows = {
+        kind: _rows_by_id(cursor, queries[kind], [id for k, id in page if k == kind])
+        for kind in dict.fromkeys(kind for kind, _ in page)
+    }
+    return [(kind, rows[kind][id]) for kind, id in page if id in rows[kind]]
+
+
+#: Every track with the date its file arrived. Shared by the kinds, since the
+#: dates of all of them come from the same pass over the library.
+_ARRIVALS = """
+    arrivals AS MATERIALIZED (
+        SELECT t.id, t.title, t.album_id, t.artist_id, lf.first_indexed AS added
+        FROM tracks t
+        JOIN library_file lf ON lf.file_id = COALESCE(t.cue_file_id, t.id)
+    )"""
+
+#: Each kind as Recently Added selects it. An artist is narrowed by the albums
+#: its listed tracks are on: a compilation's performers need not be its album artist.
+_RECENT_QUERIES: Dict[str, _KindQuery] = {
+    "album": replace(
+        KINDS["album"],
+        source=(
+            "(SELECT album_id, MAX(added) AS added FROM arrivals"
+            " WHERE album_id != 'unknown_album' GROUP BY album_id) newest"
+            " JOIN albums a ON a.id = newest.album_id"
+            " JOIN artists ar ON a.artist_id = ar.id"
+        ),
+        ts_expr="newest.added",
+    ),
+    "track": replace(
+        KINDS["track"],
+        source=(
+            "arrivals t JOIN albums a ON t.album_id = a.id"
+            " JOIN artists ar ON t.artist_id = ar.id"
+        ),
+        ts_expr="t.added",
+    ),
+    "artist": replace(
+        KINDS["artist"],
+        source=(
+            "(SELECT artist_id, MAX(added) AS added FROM arrivals"
+            " WHERE artist_id != 'unknown_artist' GROUP BY artist_id) newest"
+            " JOIN artists ar ON ar.id = newest.artist_id"
+        ),
+        ts_expr="newest.added",
+        genre_predicate=(
+            "ar.id IN (SELECT tg.artist_id FROM arrivals tg"
+            f" WHERE tg.artist_id IS NOT NULL AND {_TRACK_GENRE.replace('t.', 'tg.')})"
+        ),
+        decade_predicate=(
+            "ar.id IN (SELECT td.artist_id FROM arrivals td"
+            " JOIN albums ad ON ad.id = td.album_id"
+            f" WHERE td.artist_id IS NOT NULL AND {_decade_of('ad')} = ?)"
+        ),
+    ),
+}
 
 
 def _image_id(image_url: str) -> str:
@@ -925,7 +1018,7 @@ class LocalFilesInputModuleDb:
         finally:
             conn.close()
 
-    def get_tracks_by_ids(self, track_ids: List[str]) -> List[Dict]:
+    def get_tracks_by_ids(self, track_ids: Sequence[str]) -> List[Dict]:
         """Get track information by IDs, preserving the order of track_ids."""
         if not track_ids:
             return []
@@ -949,7 +1042,7 @@ class LocalFilesInputModuleDb:
         finally:
             conn.close()
 
-    def get_albums_by_ids(self, album_ids: List[str]) -> List[Dict]:
+    def get_albums_by_ids(self, album_ids: Sequence[str]) -> List[Dict]:
         """Get album information by IDs, preserving the order of album_ids."""
         if not album_ids:
             return []
@@ -1071,19 +1164,41 @@ class LocalFilesInputModuleDb:
             conn.close()
 
     @staticmethod
-    def _token_where(query: str, fields: Tuple[str, ...]) -> Tuple[str, List[str]]:
+    def _matchable(expression: str, folded_query: str) -> str:
+        """``expression`` as SQL that a word of ``folded_query`` can be LIKEd
+        against, calling ``fold()`` only for values that need it.
+
+        In UTF-8 a byte per character means ASCII. SQLite LIKE already ignores
+        ASCII case, and a word cannot span punctuation. The "_" wildcard can
+        span folded whitespace, so a query holding one folds every value.
+        """
+        if "_" in folded_query:
+            return f"fold({expression})"
+        return (
+            f"(CASE WHEN length({expression}) = length(CAST({expression} AS BLOB))"
+            f" THEN {expression} ELSE fold({expression}) END)"
+        )
+
+    @classmethod
+    def _token_where(cls, query: str, fields: Tuple[_TextField, ...]) -> Tuple[str, List[str]]:
         """WHERE clause requiring every folded query token to match at least
-        one of ``fields`` (fold()-wrapped SQL expressions).
+        one of ``fields``.
 
         Per-token matching lets a query span fields — "come together beatles"
         is title + artist, which a single whole-query LIKE can never match.
         A single-token query behaves exactly like the old whole-string scan."""
-        tokens = fold_for_match(query).split()
+        folded = fold_for_match(query)
+        # Longer words first, so a common short one rarely drives the scan.
+        tokens = sorted(dict.fromkeys(folded.split()), key=len, reverse=True)
         if not tokens:
             # Preserve the old empty-query behavior: match everything.
             return "1=1", []
+        tests = [
+            field.within.format(f"{cls._matchable(field.expression, folded)} LIKE ?")
+            for field in fields
+        ]
         clause = " AND ".join(
-            "(" + " OR ".join(f"{f} LIKE ?" for f in fields) + ")"
+            "(" + " OR ".join(tests) + ")"
             for _ in tokens
         )
         params = [f"%{t}%" for t in tokens for _ in fields]
@@ -1119,7 +1234,7 @@ class LocalFilesInputModuleDb:
     def _listing_where(
         cls,
         filter: ListingFilter,
-        text_fields: Tuple[str, ...],
+        text_fields: Tuple[_TextField, ...],
         genre_predicate: str,
         decade_predicate: str,
     ) -> Tuple[str, List[Any]]:
@@ -1181,8 +1296,8 @@ class LocalFilesInputModuleDb:
                 cursor.execute(
                     "SELECT a.genre AS genre FROM albums a"
                     " WHERE a.genre IS NOT NULL AND a.genre != ''"
-                    " AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = a.id"
-                    " AND t.file_path > :lo AND t.file_path < :hi)",
+                    " AND a.id IN (SELECT t.album_id FROM tracks t"
+                    " WHERE t.file_path > :lo AND t.file_path < :hi)",
                     _FolderRange.of(folder).params(),
                 )
             counts: Dict[str, int] = {}
@@ -1224,44 +1339,11 @@ class LocalFilesInputModuleDb:
             conn.close()
         return [(row["decade"], row["albums"]) for row in rows]
 
-    @staticmethod
-    def _track_search_where(query: str) -> Tuple[str, List[str]]:
-        """Match each word in any field, including words split across fields.
-
-        Build the matching album and artist sets once per word. Joining their
-        names to every track used to fold the same strings hundreds of times.
-        Test longer words first so a common short word rarely drives the scan.
-        """
-        folded = fold_for_match(query)
-        tokens = sorted(dict.fromkeys(folded.split()), key=len, reverse=True)
-        if not tokens:
-            return "1=1", []
-
-        def field(name: str) -> str:
-            # In UTF-8 a byte per character means ASCII. SQLite LIKE already
-            # ignores ASCII case, and a word cannot span punctuation. Keep
-            # fold() for the "_" wildcard, which can span folded whitespace.
-            if "_" in folded:
-                return f"fold({name})"
-            return (
-                f"(CASE WHEN length({name}) = length(CAST({name} AS BLOB))"
-                f" THEN {name} ELSE fold({name}) END)"
-            )
-
-        term = f"""(
-            {field("t.title")} LIKE ?
-            OR t.album_id IN (SELECT a.id FROM albums a WHERE {field(ALBUM_TITLE)} LIKE ?)
-            OR t.artist_id IN (SELECT id FROM artists WHERE {field("name")} LIKE ?)
-        )"""
-        return " AND ".join([term] * len(tokens)), [
-            f"%{token}%" for token in tokens for _ in range(3)
-        ]
-
     def search_tracks(
         self, query: str, offset: int = 0, limit: int = 50
     ) -> Tuple[List[Dict], int]:
         """Count and page the matching keys before loading any track cards."""
-        where, params = self._track_search_where(query)
+        where, params = self._token_where(query, KINDS["track"].text_fields)
         conn = self._get_connection()
         try:
             # Share one scan between the count and the page. The left join
@@ -1270,7 +1352,7 @@ class LocalFilesInputModuleDb:
                 f"""
                 WITH hits AS MATERIALIZED (
                     SELECT t.rowid AS rid, t.title, t.id
-                    FROM {KINDS["track"].source}
+                    FROM {_LISTED_KINDS["track"].source}
                     WHERE {where}
                 ), page AS (
                     SELECT rid FROM hits ORDER BY title, id LIMIT ? OFFSET ?
@@ -1334,7 +1416,7 @@ class LocalFilesInputModuleDb:
         self, query: str, offset: int = 0, limit: int = 50
     ) -> Tuple[List[Dict], int]:
         """Search artists by query"""
-        where, params = self._token_where(query, ("fold(name)",))
+        where, params = self._token_where(query, (_TextField("name"),))
         conn = self._get_connection()
         try:
             cursor = conn.cursor()
@@ -1371,8 +1453,8 @@ class LocalFilesInputModuleDb:
         alphabetical: bool = False,
     ) -> Tuple[List[Dict], int]:
         """A filtered kind, newest updated first unless alphabetical is requested."""
-        query = KINDS[kind]
-        order = query.text_fields[0] if alphabetical else f"{query.ts_expr} DESC"
+        query = _LISTED_KINDS[kind]
+        order = f"fold({query.text_fields[0].expression})" if alphabetical else f"{query.ts_expr} DESC"
         return self._list_kind(query, offset, limit, filter, order)
 
     def list_albums(
@@ -1416,17 +1498,21 @@ class LocalFilesInputModuleDb:
                 params,
             )
             total = cursor.fetchone()["count"]
+            if limit == 0:
+                return [], total
 
             cursor.execute(
                 f"""
-                SELECT {query.columns} FROM {query.source}
+                SELECT {query.id_expr} AS id FROM {query.source}
                 WHERE {where}
                 ORDER BY {order}, {query.id_expr}
                 LIMIT ? OFFSET ?
                 """,
                 (*params, limit, offset),
             )
-            return [dict(row) for row in cursor.fetchall()], total
+            ids = [row["id"] for row in cursor.fetchall()]
+            rows = _rows_by_id(cursor, query, ids)
+            return [rows[id] for id in ids if id in rows], total
         finally:
             conn.close()
 
@@ -1444,7 +1530,7 @@ class LocalFilesInputModuleDb:
         """The library as one listing: every kind in ``kinds`` interleaved by
         recency, newest first, as ``(kind, row)`` pairs. Empty ``kinds`` means
         all of them."""
-        return self._interleaved(KINDS, kinds, offset, limit, filter)
+        return self._interleaved(_LISTED_KINDS, kinds, offset, limit, filter)
 
     def list_favorites(
         self,
@@ -1498,6 +1584,8 @@ class LocalFilesInputModuleDb:
             cursor = conn.cursor()
             cursor.execute(f"SELECT COUNT(*) as count FROM ({union})", params)
             total = cursor.fetchone()["count"]
+            if limit == 0:
+                return [], total
 
             cursor.execute(
                 f"{union} ORDER BY ts DESC, kind, id LIMIT ? OFFSET ?",
@@ -1507,6 +1595,30 @@ class LocalFilesInputModuleDb:
             return _materialised(cursor, page, queries), total
         finally:
             conn.close()
+
+    @classmethod
+    def _recent_arrivals(
+        cls, kinds: Tuple[str, ...], filter: ListingFilter
+    ) -> Tuple[str, List[Any]]:
+        """The common table expressions ending in ``arrived``: ``kind``, ``id`` and
+        ``added`` of everything of ``kinds`` that ``filter`` keeps; and their
+        parameters."""
+        branches: List[str] = []
+        params: List[Any] = []
+        for kind in kinds:
+            query = _RECENT_QUERIES[kind]
+            where, where_params = cls._listing_where(
+                filter, query.text_fields, query.genre_predicate, query.decade_predicate
+            )
+            branches.append(
+                f"SELECT '{kind}' AS kind, {query.id_expr} AS id, {query.ts_expr} AS added"
+                f" FROM {query.source} WHERE {where}"
+            )
+            params.extend(where_params)
+        return (
+            f"{_ARRIVALS}, arrived AS MATERIALIZED ({' UNION ALL '.join(branches)})",
+            params,
+        )
 
     def list_recently_added(
         self,
@@ -1521,48 +1633,44 @@ class LocalFilesInputModuleDb:
         narrow each kind before counting and paging; metadata edits and moves
         never change arrival dates. Empty ``kinds`` means all three kinds.
         """
-        entity_ids = {"album": "t.album_id", "track": "t.id", "artist": "t.artist_id"}
-        branches: List[str] = []
-        params: List[Any] = []
-        for kind in dict.fromkeys(kinds or RECENT_KINDS):
-            entity_id = entity_ids[kind]
-            query = KINDS[kind]
-            genre_predicate = query.genre_predicate
-            decade_predicate = query.decade_predicate
-            if kind == "artist":
-                # A compilation's performers need not be its album artist.
-                genre_predicate = (
-                    "EXISTS (SELECT 1 FROM tracks tg JOIN albums ag ON ag.id=tg.album_id "
-                    "WHERE tg.artist_id=ar.id AND has_genre(ag.genre, ?))"
-                )
-                decade_predicate = (
-                    "EXISTS (SELECT 1 FROM tracks td JOIN albums ad ON ad.id=td.album_id "
-                    f"WHERE td.artist_id=ar.id AND {_decade_of('ad')} = ?)"
-                )
-            where, where_params = self._listing_where(
-                filter or ListingFilter(), query.text_fields, genre_predicate, decade_predicate
-            )
-            branches.append(
-                f"SELECT ? AS kind, {query.id_expr} AS id, arrivals.added "
-                f"FROM {query.source} JOIN ("
-                f"SELECT {entity_id} AS id, MAX(lf.first_indexed) AS added "
-                "FROM tracks t JOIN library_file lf ON lf.file_id=COALESCE(t.cue_file_id, t.id) "
-                f"WHERE {entity_id} != ? GROUP BY {entity_id}"
-                f") arrivals ON arrivals.id={query.id_expr} WHERE {where}"
-            )
-            params.extend((kind, f"unknown_{kind}", *where_params))
-        arrivals = " UNION ALL ".join(branches)
+        arrived, params = self._recent_arrivals(
+            tuple(dict.fromkeys(kinds or RECENT_KINDS)), filter or ListingFilter()
+        )
         conn = self._get_connection()
         try:
             cursor = conn.cursor()
-            cursor.execute(f"SELECT COUNT(*) AS count FROM ({arrivals})", params)
-            total = cursor.fetchone()["count"]
-            cursor.execute(
-                f"{arrivals} ORDER BY added DESC, kind, id LIMIT ? OFFSET ?",
+            # The left join keeps the total when the offset is past the end.
+            rows = cursor.execute(
+                f"""
+                WITH {arrived},
+                page AS (
+                    SELECT * FROM arrived ORDER BY added DESC, kind, id LIMIT ? OFFSET ?
+                )
+                SELECT found.total, page.kind, page.id
+                FROM (SELECT COUNT(*) AS total FROM arrived) found
+                LEFT JOIN page ON true
+                ORDER BY page.added DESC, page.kind, page.id
+                """,
                 (*params, limit, offset),
+            ).fetchall()
+            page = [(row["kind"], row["id"]) for row in rows if row["id"] is not None]
+            return _materialised(cursor, page), rows[0]["total"]
+        finally:
+            conn.close()
+
+    def recently_added_totals(self) -> Dict[str, int]:
+        """How many of each kind :meth:`list_recently_added` lists unfiltered."""
+        arrived, params = self._recent_arrivals(RECENT_KINDS, ListingFilter())
+        conn = self._get_connection()
+        try:
+            totals = ", ".join(
+                f"COUNT(*) FILTER (WHERE kind = '{kind}') AS {kind}"
+                for kind in RECENT_KINDS
             )
-            page = [(row["kind"], row["id"]) for row in cursor.fetchall()]
-            return _materialised(cursor, page), total
+            row = conn.execute(
+                f"WITH {arrived} SELECT {totals} FROM arrived", params
+            ).fetchone()
+            return dict(row)
         finally:
             conn.close()
 
@@ -1620,23 +1728,26 @@ class LocalFilesInputModuleDb:
         }
         conn = self._get_connection()
         try:
-            total = conn.execute(
-                f"WITH {_below(match)}, {_NESTED}"
-                " SELECT COUNT(DISTINCT name) FROM nested WHERE matched",
-                params,
-            ).fetchone()[0]
             rows = conn.execute(
                 f"""
-                WITH {_below(match)}, {_NESTED}
-                SELECT name, {_summary_columns('deeper')}
-                FROM nested
-                GROUP BY name
-                HAVING MAX(matched)
-                ORDER BY fold(name), name
-                LIMIT :limit OFFSET :offset
+                WITH {_below(match)}, {_NESTED},
+                folders AS MATERIALIZED (
+                    SELECT name, {_summary_columns('deeper')}
+                    FROM nested GROUP BY name HAVING MAX(matched)
+                ),
+                page AS (
+                    SELECT * FROM folders ORDER BY fold(name), name
+                    LIMIT :limit OFFSET :offset
+                )
+                SELECT found.total, page.*
+                FROM (SELECT COUNT(*) AS total FROM folders) found
+                LEFT JOIN page ON true
+                ORDER BY fold(page.name), page.name
                 """,
                 params,
             ).fetchall()
+            total = rows[0]["total"]
+            rows = [row for row in rows if row["name"] is not None]
             return [(row["name"], _summary_of(row)) for row in rows], total
         finally:
             conn.close()

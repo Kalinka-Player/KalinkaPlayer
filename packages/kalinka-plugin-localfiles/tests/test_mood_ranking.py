@@ -97,6 +97,7 @@ class TestSchemaMigration:
             await conn.execute(
                 "CREATE TABLE tracks (id TEXT PRIMARY KEY, title TEXT, "
                 "file_path TEXT, format TEXT, album_id TEXT, artist_id TEXT, "
+                "duration INTEGER, last_updated INTEGER, "
                 "embedding_clap_audio BLOB, embedding_clap_text BLOB)"
             )
             await conn.commit()

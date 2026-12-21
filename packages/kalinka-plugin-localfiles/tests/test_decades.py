@@ -102,9 +102,11 @@ def test_the_vocabulary_lists_dated_decades_oldest_first_with_album_counts(db):
 
 @pytest.fixture
 def module(db):
+    from kalinka_plugin_localfiles.library_reads import LibraryReads
     from kalinka_plugin_localfiles.localfiles import LocalFilesInputModule
 
     module = LocalFilesInputModule.__new__(LocalFilesInputModule)
+    module._reads = LibraryReads()
     module.db_manager = db
     module._music_folders = []
     module._searcher = None

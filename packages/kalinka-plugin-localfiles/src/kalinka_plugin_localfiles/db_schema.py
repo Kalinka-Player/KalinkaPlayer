@@ -93,6 +93,36 @@ FAVORITE_ALBUM_MEMBERS_DDL = """
 """
 
 
+#: Indexes that answer a listing without its table's rows, which embeddings
+#: make too large to read a whole library of.
+_LISTING_INDEXES = {
+    # Recently Added: every track's file, album and artist.
+    "idx_tracks_arrival": "tracks (id, cue_file_id, album_id, artist_id, title)",
+    # The library newest first.
+    "idx_tracks_updated": "tracks (last_updated, id, album_id, artist_id, title)",
+    # Folders: a folder's contents are a range of file_path.
+    "idx_tracks_folder": (
+        "tracks (file_path, title, album_id, artist_id, duration, image_url)"
+    ),
+}
+
+
+async def _build_listing_indexes(cursor: aiosqlite.Cursor) -> None:
+    """Create whichever of :data:`_LISTING_INDEXES` the library lacks. Only the
+    first start after an upgrade has any to build."""
+    await cursor.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
+    existing = {row[0] for row in await cursor.fetchall()}
+    missing = [name for name in _LISTING_INDEXES if name not in existing]
+    if missing:
+        logger.info("Building %d library index(es)", len(missing))
+        started = time.monotonic()
+        for name in missing:
+            await cursor.execute(f"CREATE INDEX {name} ON {_LISTING_INDEXES[name]}")
+        logger.info("Library indexes built in %.1fs", time.monotonic() - started)
+    # idx_tracks_folder starts with the same column.
+    await cursor.execute("DROP INDEX IF EXISTS idx_tracks_file_path")
+
+
 async def init_db(db_path: str) -> None:
     """Create the complete database schema. Safe to call on every startup."""
     db_path = os.path.expanduser(db_path)
@@ -471,14 +501,6 @@ async def init_db(db_path: str) -> None:
             """
         )
 
-        # Tracks by location — a folder's contents are a range of it.
-        await cursor.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_tracks_file_path
-            ON tracks (file_path)
-            """
-        )
-
         # An album's or an artist's tracks are read per album and per artist.
         await cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_tracks_album_id ON tracks (album_id)"
@@ -706,6 +728,10 @@ async def init_db(db_path: str) -> None:
         for col in ("cue_segment", "cue_signature", "cue_file_id"):
             if col not in track_cols:
                 await cursor.execute(f"ALTER TABLE tracks ADD COLUMN {col} TEXT")
+        # Lets the repair below find cue tracks without reading every row.
+        await cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tracks_cue ON tracks (id) WHERE cue_segment IS NOT NULL"
+        )
         if {"cue_segment", "track_number", "mbid", "match_score", "match_similarity", "enriched"} <= track_cols:
             # Earlier enrichment could replace a cue position and attach that slot's recording.
             await cursor.execute(
@@ -845,10 +871,13 @@ async def init_db(db_path: str) -> None:
             "WHERE tag_gaps IS NOT NULL AND path_parse IS NULL"
         )
 
+        await _build_listing_indexes(cursor)
+
         # Backfill file identity from existing tracks (path-hash id becomes
         # file_id; last_updated is the best first_indexed for legacy rows).
         # Columns selected conditionally so a pre-size/mtime tracks table still
-        # migrates. Idempotent via OR IGNORE.
+        # migrates. Idempotent via OR IGNORE. The missing ids are found from the
+        # indexes alone: this runs on every start, and the rows are large.
         size_expr = "file_size" if "file_size" in track_cols else "NULL"
         mtime_expr = "modified_time" if "modified_time" in track_cols else "NULL"
         first_expr = (
@@ -859,7 +888,11 @@ async def init_db(db_path: str) -> None:
             INSERT OR IGNORE INTO library_file
                 (file_id, current_path, size_bytes, modified_at, first_indexed)
             SELECT id, file_path, {size_expr}, {mtime_expr}, {first_expr}
-            FROM tracks WHERE cue_segment IS NULL
+            FROM tracks WHERE cue_segment IS NULL AND id IN (
+                SELECT t.id FROM tracks t WHERE NOT EXISTS (
+                    SELECT 1 FROM library_file lf WHERE lf.file_id = t.id
+                )
+            )
             """,
             (current_time,),
         )
