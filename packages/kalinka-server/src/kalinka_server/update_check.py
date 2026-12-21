@@ -528,11 +528,12 @@ class UpdateChecker:
             # Asked again: the switch may have gone off while the feed was read.
             if not enabled():
                 failed = 0
+                self._unreachable.clear()
                 self._forget_releases()
                 await asyncio.to_thread(self._read_installed)
             elif auto_upgrade_enabled():
                 await self.maybe_auto_upgrade(playback_stopped, renderers_ready)
-            if failed == 1:
+            if failed == 1 and not woken.is_set():
                 logger.info(
                     "A releases feed could not be fetched; checking again %s "
                     "minutes from now, then every %d minutes until it answers",
@@ -622,7 +623,9 @@ class UpdateChecker:
     async def _read_feed(self, repo: str) -> str | None:
         try:
             feed = await _fetch_feed(repo)
-        except httpx.HTTPError as e:
+            # A captive portal answers 200 with its own page: that is no feed.
+            ET.fromstring(feed)
+        except (httpx.HTTPError, ET.ParseError) as e:
             # Retried every few minutes while it fails: warned of once per outage.
             level = logging.DEBUG if repo in self._unreachable else logging.WARNING
             logger.log(level, "Release feed lookup failed: %s", e)

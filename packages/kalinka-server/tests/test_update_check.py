@@ -440,9 +440,14 @@ class TestUpdateChecker:
             monkeypatch,
         )
 
+        async def fetch_web():
+            return _feed("v0.21.2")
+
+        checker._fetch_web = fetch_web
+
         async def run():
-            await checker.check_now()
-            await checker.check_now()
+            assert await checker.check_now()
+            assert not await checker.check_now()
 
         asyncio.run(run())
         assert checker.latest == "3.3.0"
@@ -1105,6 +1110,42 @@ class TestTheRetryLadder:
             for repo in (github.bundle, github.bundle, github.web)
         )
         assert sum(r.levelno == logging.DEBUG for r in failures) == 4
+
+    async def test_a_page_that_is_no_feed_is_tried_again(self, github, clock):
+        github.down = set()
+        github.feed = "<html>Sign in to the Wi-Fi"
+        checker = UpdateChecker()
+        async with _ticking(checker):
+            await clock.waiting(1)
+            github.feed = _feed("kalinka-v3.3.0", "v0.21.2")
+            clock.lapse()
+            await clock.waiting(2)
+
+        assert clock.waits == [60, 3600]
+        assert checker.latest == "3.3.0"
+
+    async def test_turned_back_on_it_warns_of_a_feed_still_down(
+        self, github, clock, caplog
+    ):
+        caplog.set_level("DEBUG", logger=update_check.__name__)
+        switch = [True]
+        checker = UpdateChecker()
+        async with _ticking(checker, enabled=lambda: switch[0]):
+            await clock.waiting(1)
+            switch[0] = False
+            clock.lapse()
+            await clock.waiting(2)
+            switch[0] = True
+            checker.wake()
+            await clock.waiting(3)
+
+        warned = [
+            r.getMessage()
+            for r in caplog.records
+            if r.getMessage().startswith("Release feed")
+            and r.levelno == logging.WARNING
+        ]
+        assert len(warned) == 4
 
     async def test_switched_off_it_asks_github_nothing_and_waits_the_hour(
         self, github, clock
