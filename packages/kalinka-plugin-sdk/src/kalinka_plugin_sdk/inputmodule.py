@@ -1,6 +1,6 @@
 import asyncio
 
-from pydantic import BaseModel, PositiveInt, NonNegativeInt, ConfigDict, model_validator
+from pydantic import BaseModel, PositiveInt, NonNegativeInt, ConfigDict, Field, model_validator
 from enum import Enum
 from typing import (
     Awaitable,
@@ -84,8 +84,9 @@ class DiscImage(BaseModel):
     format: str
     audio_codec: Optional[str] = None
     start_frame: NonNegativeInt
-    end_frame: PositiveInt
-    sample_rate_hz: PositiveInt
+    # The renderer protocol encodes frames as uint64 and the rate as uint32.
+    end_frame: PositiveInt = Field(lt=1 << 64)
+    sample_rate_hz: PositiveInt = Field(lt=1 << 32)
 
     @model_validator(mode="after")
     def _check_frames(self) -> "DiscImage":

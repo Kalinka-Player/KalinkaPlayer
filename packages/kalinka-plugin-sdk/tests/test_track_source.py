@@ -41,7 +41,10 @@ def test_disc_image_requires_a_positive_interval_and_a_seekable_track():
         end_frame=1176,
         sample_rate_hz=44100,
     )
-    for invalid in [dict(start_frame=-1), dict(end_frame=588), dict(sample_rate_hz=0)]:
+    for invalid in [
+        dict(start_frame=-1), dict(end_frame=588), dict(sample_rate_hz=0),
+        dict(end_frame=1 << 64), dict(sample_rate_hz=1 << 32),
+    ]:
         with pytest.raises(ValidationError):
             DiscImage.model_validate(disc.model_dump() | invalid)
     track = TrackSource(source=URL, format="audio/wav", disc_image=disc)

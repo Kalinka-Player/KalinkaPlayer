@@ -91,3 +91,14 @@ def test_a_container_is_listed_whatever_codecs_it_names():
     formats = PlayableFormats((MediaFormat(MP4, ("aac",)),))
     assert formats.lists(MP4)
     assert not formats.lists(FLAC)
+
+
+def test_range_and_codec_support_must_come_from_the_same_entry():
+    formats = PlayableFormats((
+        MediaFormat(MP4, ("aac",), frame_ranges=True),
+        MediaFormat(MP4, ("alac",)),
+        MediaFormat(MP4, ("flac",), frame_ranges=True),
+    ))
+    assert formats.plays(MP4, "alac")
+    assert not formats.plays(MP4, "alac", frame_ranges=True)
+    assert formats.plays(MP4, "flac", frame_ranges=True)

@@ -169,8 +169,9 @@ class PlayableFormats:
         """Whether it decodes ``codec`` in the container ``media_type``, both
         by their one name. A codec nobody named is taken to be one it decodes:
         the renderer finds out, as it did before it listed anything."""
-        for entry in self.formats:
-            if entry.media_type != media_type or (frame_ranges and not entry.frame_ranges):
-                continue
-            return not entry.codecs or codec is None or codec in entry.codecs
-        return False
+        return any(
+            entry.media_type == media_type
+            and (not frame_ranges or entry.frame_ranges)
+            and (not entry.codecs or codec is None or codec in entry.codecs)
+            for entry in self.formats
+        )

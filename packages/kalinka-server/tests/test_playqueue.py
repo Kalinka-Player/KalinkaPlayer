@@ -2078,9 +2078,13 @@ async def test_late_queue_edit_prepares_the_new_successor(playqueue, renderer, e
 
     assert len(renderer.queued) == 1
     assert list(renderer.queued) != previous
+    old_id = playqueue.current_stream_id
+    assert playqueue._track_player.stream_uri(old_id)
     renderer.finish_current()
     await asyncio.sleep(0.1)
     assert playqueue.current_track_id == 1
+    assert playqueue._track_player.stream_uri(old_id) is None
+    assert playqueue._track_player.stream_uri(playqueue.current_stream_id)
     assert not renderer.finished
 
 
