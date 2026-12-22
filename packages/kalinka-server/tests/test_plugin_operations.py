@@ -407,6 +407,10 @@ class Root:
         self.downloads = []
         self.fail = None
         self.refusal = None
+        #: What apt says and plans once its lists are refreshed; None changes nothing.
+        self.refreshed = None
+        self.offline = False
+        self.stale_downloads = False
         self.policies = {}
 
     def fetch_catalog(self):
@@ -428,6 +432,17 @@ class Root:
             if self.refusal is not None and "install" in command:
                 raise subprocess.CalledProcessError(100, command, output=self.refusal)
             return self.plans["remove" if "remove" in command else "install"]
+        if command[0] == "apt-get" and "update" in command:
+            if self.offline:
+                raise subprocess.CalledProcessError(100, command)
+            if self.refreshed is not None:
+                self.refusal, self.stale_downloads = None, False
+                self.plans["install"] = self.refreshed
+            return ""
+        if command[0] == "apt-get" and "--download-only" in command:
+            if self.stale_downloads:
+                raise subprocess.CalledProcessError(100, command, output="E: 404  Not Found")
+            return ""
         if command[0] == "apt-get":
             if self.fail == "apt":
                 raise subprocess.CalledProcessError(100, command)
@@ -612,6 +627,83 @@ def unmet(*lines):
     )
 
 
+def apt_steps(calls):
+    """What each call did, in order."""
+    kinds = {"-s": "simulate", "update": "update", "--download-only": "download"}
+    return [
+        next((kind for flag, kind in kinds.items() if flag in call), call[-2] if call[0] == "systemctl" else "install")
+        for call in calls
+    ]
+
+
+NO_LISTS = unmet(" kalinka-plugin-demo : Depends: bzip2 but it is not installable")
+WITH_BZIP2 = (
+    "Inst bzip2 (1.0.8-6 Debian:13.8/stable [arm64])\n"
+    "Inst kalinka-plugin-demo (1.0.0 local-deb [all])\n"
+)
+
+
+def test_an_image_without_package_lists_fetches_them(root):
+    root.refusal = NO_LISTS
+    root.refreshed = WITH_BZIP2
+    code, result = root.apply(INSTALL)
+    assert code == 0 and result["status"] == "ok", result
+    assert apt_steps(root.calls) == [
+        "simulate", "update", "simulate", "download", "stop", "install"
+    ]
+
+
+def test_packages_the_mirrors_replaced_are_planned_again(root):
+    root.plans["install"] = WITH_BZIP2
+    root.stale_downloads = True
+    root.refreshed = WITH_BZIP2.replace("1.0.8-6", "1.0.8-7")
+    code, result = root.apply(INSTALL)
+    assert code == 0, result
+    assert apt_steps(root.calls) == [
+        "simulate", "download", "update", "simulate", "download", "stop", "install"
+    ]
+
+
+def test_refreshed_lists_do_not_get_around_the_plan_check(root):
+    root.refusal = NO_LISTS
+    root.refreshed = "Remv kalinka-server [5.3.0]\n" + WITH_BZIP2
+    code, result = root.apply(INSTALL)
+    assert result["error"] == "Installing it would remove kalinka-server."
+    assert apt_steps(root.calls) == ["simulate", "update", "simulate"]
+
+
+def test_a_plugin_that_brings_nothing_refreshes_nothing(root):
+    assert root.apply(INSTALL)[0] == 0
+    assert apt_steps(root.calls) == ["simulate", "stop", "install"]
+
+
+def test_lists_that_cannot_be_downloaded_are_what_the_error_names(root):
+    root.refusal = NO_LISTS
+    root.offline = True
+    code, result = root.apply(INSTALL)
+    assert code == 1
+    assert "list of those available could not be downloaded" in result["error"]
+    assert apt_steps(root.calls) == ["simulate", "update", "simulate"]
+
+
+def test_system_packages_that_cannot_be_downloaded_leave_core_running(root):
+    root.plans["install"] = WITH_BZIP2
+    root.stale_downloads = True
+    code, result = root.apply(INSTALL)
+    assert code == 1 and "could not be downloaded" in result["error"]
+    assert "stop" not in apt_steps(root.calls)
+
+
+def test_a_version_too_old_is_named_though_a_source_was_unreachable(root):
+    root.refusal = unmet(
+        " kalinka-plugin-demo : Depends: bluez (>= 5.79) but 5.72-1 is to be installed"
+    )
+    root.offline = True
+    assert root.apply(INSTALL)[1]["error"] == (
+        "Needs bluez 5.79 or newer (this system has 5.72-1)."
+    )
+
+
 def test_a_dependency_floor_apt_refuses_is_named_before_core_stops(root):
     root.refusal = unmet(
         " kalinka-plugin-demo : Depends: bluez-alsa-utils (>= 4.3.1) but 4.1.1-2 is to be installed"
@@ -621,7 +713,7 @@ def test_a_dependency_floor_apt_refuses_is_named_before_core_stops(root):
     assert result["error"] == (
         "Needs bluez-alsa-utils 4.3.1 or newer (this system has 4.1.1-2)."
     )
-    assert [c[0] for c in root.calls] == ["apt-get"]
+    assert apt_steps(root.calls) == ["simulate", "update", "simulate"]
 
 
 def test_a_dependency_apt_will_not_install_names_the_version_it_offers(root):
@@ -642,7 +734,7 @@ def test_a_dependency_apt_will_not_install_names_the_version_it_offers(root):
         "(this system offers 4.1.1-2, which apt will not install)."
     )
     assert "://" not in result["error"] and "s3cret" not in result["error"]
-    assert root.calls[1] == ["apt-cache", "policy", "bluez-alsa-utils"]
+    assert root.calls[-1] == ["apt-cache", "policy", "bluez-alsa-utils"]
     assert all(c[0] != "systemctl" for c in root.calls)
 
 
@@ -677,7 +769,7 @@ def test_any_other_refusal_keeps_the_generic_message(root, output):
     root.refusal = output
     code, result = root.apply(INSTALL)
     assert result["error"] == "apt-get did not complete; see the helper's log."
-    assert [c[0] for c in root.calls] == ["apt-get"]
+    assert "stop" not in apt_steps(root.calls)
 
 
 def test_package_state_is_checked_after_apt(root):
@@ -1232,7 +1324,7 @@ def test_a_dependency_conflict_is_refused_before_any_changes(live, running):
     assert "httpx 0.27.0" in result["error"] and "0.28.0" in result["error"]
     assert "kalinka-server" in result["error"]
     assert live.installed["kalinka-plugin-demo"] == "0.9.0"
-    assert len(live.calls) == 1 and "-s" in live.calls[0]  # apt simulation only
+    assert apt_steps(live.calls) == ["simulate", "download"]
 
 
 @pytest.mark.parametrize("running", [True, False])

@@ -96,6 +96,7 @@ MAX_REDIRECTS = 5
 SCRATCH_DIR = "/var/tmp"
 CORE_UNIT = "kalinka.service"
 APT = ["apt-get", "-o", "DPkg::Lock::Timeout=300"]
+DOWNLOAD_ONLY = "--download-only"
 EXTENSION_SUFFIXES = (".so", ".pyd")
 # The steps an operation moves through, as the app shows them; Core's own
 # are `preparing` for an uninstall and `loading`.
@@ -1191,8 +1192,7 @@ def _install(
         )
         os.chmod(package, 0o644)
         record.step("checking")
-        plan = _simulate_install(run, request.distribution, package)
-        _check_install_plan(plan)
+        plan = _plan_install(run, request.distribution, package)
         wheel = tools.extract_wheel(package, Path(scratch))
         replaced = _check_python_dependencies(request, wheel, tools)
         in_place = live
@@ -1288,17 +1288,73 @@ def _live_blocker(
     return None
 
 
-def _simulate_install(run, distribution: str, package: Path) -> str:
-    """apt's plan for installing ``package``; a refusal for a dependency the
-    system cannot meet fails naming it."""
-    simulate = APT + ["-s", "install", "-y", "--no-install-recommends", str(package)]
+def _plan_install(run, distribution: str, package: Path) -> str:
+    """apt's plan for installing ``package``, checked, with the system packages
+    it brings already downloaded while Core still runs.
+
+    An image ships without apt's package lists and nothing on it fetches them;
+    old ones name packages the mirrors have since replaced. Either way they are
+    refreshed and the plan made again, once.
+    """
     try:
-        return run(simulate)
+        return _fetch_plan(run, distribution, package)
     except subprocess.CalledProcessError as exc:
-        unmet = unmet_dependencies(exc.output or "", distribution)
-        if not unmet:
+        if not _lists_may_be_behind(exc):
             raise
-        raise Failure(needs(unmet, lambda name: _offered_version(run, name))) from exc
+    logger.info("Refreshing the system's package lists for %s", distribution)
+    try:
+        run(APT + ["update", "--error-on=any"])
+        complete = True
+    except subprocess.CalledProcessError:
+        # One unreachable source leaves the others' lists usable.
+        complete = False
+    try:
+        return _fetch_plan(run, distribution, package)
+    except subprocess.CalledProcessError as exc:
+        if not _lists_may_be_behind(exc):
+            raise
+        raise _refusal(run, distribution, exc, complete) from exc
+
+
+def _fetch_plan(run, distribution: str, package: Path) -> str:
+    install = ["install", "-y", "--no-install-recommends"]
+    plan = run(APT + ["-s", *install, str(package)])
+    _check_install_plan(plan)
+    brought = _system_packages(plan, distribution)
+    if brought:
+        logger.info("%s brings system packages: %s", distribution, ", ".join(brought))
+        run(APT + [*install, DOWNLOAD_ONLY, str(package)])
+    return plan
+
+
+def _system_packages(plan: str, distribution: str) -> list[str]:
+    steps = [line.split() for line in plan.splitlines() if line.startswith("Inst ")]
+    return [step[1] for step in steps if step[1] != distribution]
+
+
+def _lists_may_be_behind(exc: subprocess.CalledProcessError) -> bool:
+    return DOWNLOAD_ONLY in exc.cmd or "unmet dependencies" in (exc.output or "")
+
+
+def _refusal(
+    run, distribution: str, exc: subprocess.CalledProcessError, complete: bool
+) -> Exception:
+    """What to tell the listener once refreshed lists did not help either;
+    ``complete`` is whether every source's list was downloaded."""
+    if DOWNLOAD_ONLY in exc.cmd:
+        return Failure(
+            "The system packages it needs could not be downloaded. "
+            "Check the streamer's internet connection and try again."
+        )
+    unmet = unmet_dependencies(exc.output or "", distribution)
+    if not complete and not (unmet and all(item.installable for item in unmet)):
+        return Failure(
+            "It needs system packages, and the list of those available could not "
+            "be downloaded. Check the streamer's internet connection and try again."
+        )
+    if not unmet:
+        return exc
+    return Failure(needs(unmet, lambda name: _offered_version(run, name)))
 
 
 def _offered_version(run, name: str) -> Optional[str]:
