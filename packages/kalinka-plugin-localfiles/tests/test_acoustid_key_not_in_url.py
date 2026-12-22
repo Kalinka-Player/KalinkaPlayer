@@ -1,4 +1,4 @@
-"""The AcoustID key rides in the request body, never in the URL.
+"""The AcoustID keys ride in request headers, never in the URL.
 
 A request's URL turns up in its exceptions — logged at WARNING whenever the
 service is unreachable — and in urllib3's debug log, so a key in the query
@@ -35,11 +35,11 @@ def _no_get(*_args, **_kwargs):
     raise AssertionError("a GET would put the key in the URL")
 
 
-def test_the_key_is_sent_in_the_body(monkeypatch):
+def test_the_key_is_sent_in_a_header(monkeypatch):
     sent = {}
 
-    def post(url, data=None, **kwargs):
-        sent.update(url=url, data=data, kwargs=kwargs)
+    def post(url, data=None, headers=None, **kwargs):
+        sent.update(url=url, data=data, headers=headers, kwargs=kwargs)
         return _Response()
 
     monkeypatch.setattr(acoustid_plugin.requests, "post", post)
@@ -49,7 +49,8 @@ def test_the_key_is_sent_in_the_body(monkeypatch):
 
     assert KEY not in sent["url"]
     assert "params" not in sent["kwargs"]
-    assert sent["data"]["client"] == KEY
+    assert KEY not in sent["data"].values()
+    assert sent["headers"]["Acoustid-App-Key"] == KEY
 
 
 def test_an_unreachable_service_is_reported_without_the_key(monkeypatch):

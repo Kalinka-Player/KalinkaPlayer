@@ -190,6 +190,7 @@ def test_my_library_reads_sources_then_ai_search_then_metadata_then_library():
         "enricher.enabled",
         "enricher.status_view",
         "enricher.plugins.acoustid.api_key",
+        "enricher.plugins.acoustid.user_key",
         "acoustid.status_view",
         "enricher.plugins.procedural_artwork.enabled",
     ]

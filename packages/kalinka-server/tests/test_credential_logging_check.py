@@ -28,6 +28,7 @@ def _flagged(source: str):
     [
         'logger.info("login with %s", password)',
         'logger.debug("key %s", self.api_key)',
+        'logger.debug("lookup for %s", self.user_key)',
         'log.warning("smb %s", config.smb.password)',
         'logging.error("got %s", data["access_token"])',
         'logger.info(f"auth {user_auth_token}")',

@@ -20,6 +20,8 @@ CREDENTIAL_NAME_ENDINGS = (
     "secret",
     "token",
     "apikey",
+    "appkey",
+    "userkey",
     "accesskey",
     "secretkey",
     "privatekey",

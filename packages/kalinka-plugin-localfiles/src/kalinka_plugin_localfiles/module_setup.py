@@ -8,7 +8,7 @@ import os
 import shutil
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, ClassVar, Mapping, Optional
 
 from kalinka_plugin_sdk import (
@@ -34,6 +34,7 @@ from .config_model import (
     MusicSource,
 )
 from .db_schema import init_db
+from .enricher.acoustid_keys import AcoustIdRefusal, clean_key
 from .storage import (
     FILE_SCHEME,
     FileStorage,
@@ -137,6 +138,25 @@ def _without_wheels(keys) -> list[str]:
     return [
         key for key in keys if not OPTIONAL_PACKAGES[key].has_wheels_for(architecture)
     ]
+
+
+_ACOUSTID_REFUSAL_MESSAGES = {
+    AcoustIdRefusal.USER_KEY_REQUIRED: (
+        "AcoustID now requires a user key, so tracks are not identified by "
+        "their audio. [Copy yours from your AcoustID account]"
+        "(https://acoustid.org/api-key) and enter it as the user key."
+    ),
+    AcoustIdRefusal.USER_KEY_REJECTED: (
+        "AcoustID does not accept the user key, so tracks are not identified "
+        "by their audio. Check it against [the key in your AcoustID account]"
+        "(https://acoustid.org/api-key)."
+    ),
+    AcoustIdRefusal.APPLICATION_KEY_REJECTED: (
+        "AcoustID does not accept the application key, so tracks are not "
+        "identified by their audio. Check it, or [register a new application]"
+        "(https://acoustid.org/new-application)."
+    ),
+}
 
 
 def _format_subfeature_status(sf: "_SubfeatureBookkeeping") -> str:
@@ -764,12 +784,12 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             acoustid.message = "Metadata enrichment is disabled."
         elif not config.enricher.plugins.acoustid.api_key:
             acoustid.state = ModuleHealthState.DISABLED
-            acoustid.message = "No API key configured."
+            acoustid.message = "No application key configured."
         elif not shutil.which("fpcalc"):
             acoustid.state = ModuleHealthState.WARNING
             acoustid.message = (
-                "The API key is set but `fpcalc` is not installed, so tracks "
-                "are not identified by their audio. Install the "
+                "The application key is set but `fpcalc` is not installed, so "
+                "tracks are not identified by their audio. Install the "
                 "**libchromaprint-tools** system package and restart."
             )
         else:
@@ -885,6 +905,39 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             return {}
         return module.db_manager.held_removal_counts()
 
+    def _subfeature_states(self) -> dict[str, _SubfeatureBookkeeping]:
+        """Each sub-feature as setup found it, and AcoustID as it stands now:
+        it can turn the enricher away long after setup."""
+        states = dict(self._subfeatures)
+        acoustid = states["acoustid"]
+        if acoustid.state != ModuleHealthState.READY:
+            return states
+        refusal = self._acoustid_refusal()
+        if refusal is not None:
+            states["acoustid"] = replace(
+                acoustid,
+                state=ModuleHealthState.WARNING,
+                message=_ACOUSTID_REFUSAL_MESSAGES[refusal],
+            )
+        return states
+
+    def _acoustid_refusal(self) -> Optional[AcoustIdRefusal]:
+        """Why AcoustID turns the enricher's lookups away, unless the user
+        key has been entered or removed since, which no lookup has tried."""
+        module = self._inputmodule
+        if self._context is None or module is None:
+            return None
+        if not module.db_manager.is_good():
+            return None
+        refusal = module.db_manager.acoustid_refusal()
+        config = LocalFilesConfig(**self._context.config.model_dump())
+        has_user_key = bool(clean_key(config.enricher.plugins.acoustid.user_key))
+        outdated = {
+            AcoustIdRefusal.USER_KEY_REQUIRED: has_user_key,
+            AcoustIdRefusal.USER_KEY_REJECTED: not has_user_key,
+        }
+        return None if outdated.get(refusal) else refusal
+
     def _known_folder_statuses(self) -> list[tuple[RootStatus, Optional[str]]]:
         """The last check of the music folders, without probing any.
 
@@ -923,7 +976,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         degraded_titles: list[str] = []
         missing_packages: list[str] = []
         seen_packages: set[str] = set()
-        for sf in self._subfeatures.values():
+        for sf in self._subfeature_states().values():
             if sf.state == ModuleHealthState.ERROR:
                 if sf.required:
                     any_required_error = True
@@ -999,7 +1052,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         # Strip the "<subfeature>." prefix from a "<subfeature>.status_view" path.
         if path.endswith(".status_view"):
             sf_id = path[: -len(".status_view")]
-            sf = self._subfeatures.get(sf_id)
+            sf = self._subfeature_states().get(sf_id)
             if sf is None:
                 raise KeyError(path)
             return _format_subfeature_status(sf)

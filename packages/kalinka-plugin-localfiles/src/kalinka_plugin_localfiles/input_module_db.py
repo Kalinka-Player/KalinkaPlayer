@@ -17,6 +17,8 @@ from .db_schema import (
     STASH_AUDIO_EMBEDDINGS,
     ensure_embedding_snapshot,
 )
+from .enricher.acoustid_keys import STATE_KEY as ACOUSTID_REFUSAL_KEY
+from .enricher.acoustid_keys import AcoustIdRefusal, refusal_on_record
 from .kept_connections import KeptConnections
 from .play_history import PlayRecord
 from .utils.id_generator import generate_track_id
@@ -1012,6 +1014,20 @@ class LocalFilesInputModuleDb:
             )
             row = cursor.fetchone()
             return row[0] if row and row[0] else None
+        except sqlite3.Error:
+            return None
+        finally:
+            conn.close()
+
+    def acoustid_refusal(self) -> Optional[AcoustIdRefusal]:
+        """Why AcoustID has turned the enricher's lookups away, if it has."""
+        conn = self._get_connection()
+        try:
+            row = conn.execute(
+                "SELECT value FROM enricher_state WHERE key = ?",
+                (ACOUSTID_REFUSAL_KEY,),
+            ).fetchone()
+            return refusal_on_record(row[0] if row else None)
         except sqlite3.Error:
             return None
         finally:

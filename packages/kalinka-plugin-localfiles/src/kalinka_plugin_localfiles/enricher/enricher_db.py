@@ -11,6 +11,8 @@ from ..config_model import LocalFilesConfig
 from ..resolution.provenance_db import ProvenanceDb
 from ..resolution.resolver import FILENAME, GUESSED, OBSERVED, TAG_CONSENSUS
 from ..worker_utils import retry_db_locked, stage_status
+from .acoustid_keys import STATE_KEY as ACOUSTID_REFUSAL_KEY
+from .acoustid_keys import AcoustIdRefusal, refusal_on_record
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -105,6 +107,82 @@ class AsyncEnricherDb(ProvenanceDb, AlbumStatsDb):
                 (track_id, fingerprint, int(time.time())),
             )
             await conn.commit()
+
+    async def set_acoustid_refusal(self, refusal: Optional[AcoustIdRefusal]) -> None:
+        """Record why AcoustID refuses the keys, or that it serves them again.
+
+        Kept in the library so the settings page, which runs in another
+        process, can say so. Once it serves them, the tracks that settled
+        without their lookup are reopened. One still on its way through a
+        pass stays remembered, as it may yet settle without one.
+        """
+        async with self._open() as conn:
+            if refusal is None:
+                await conn.execute(
+                    "DELETE FROM enricher_state WHERE key = ?",
+                    (ACOUSTID_REFUSAL_KEY,),
+                )
+                await conn.execute(
+                    "DELETE FROM acoustid_owed "
+                    "WHERE track_id NOT IN (SELECT id FROM tracks)"
+                )
+                cursor = await conn.execute(
+                    "SELECT o.track_id FROM acoustid_owed o "
+                    "JOIN tracks t ON t.id = o.track_id WHERE t.enriched != 0"
+                )
+                settled = [row[0] for row in await cursor.fetchall()]
+                for part, marks in _chunks(settled):
+                    await conn.execute(
+                        f"UPDATE tracks SET enriched = 0 WHERE id IN ({marks})",
+                        part,
+                    )
+                    await conn.execute(
+                        f"DELETE FROM acoustid_owed WHERE track_id IN ({marks})",
+                        part,
+                    )
+            else:
+                await conn.execute(
+                    "INSERT INTO enricher_state (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (ACOUSTID_REFUSAL_KEY, refusal.value),
+                )
+            await conn.commit()
+
+    async def owe_acoustid_lookup(self, track_id: str) -> None:
+        """Note a track that settles without the fingerprint lookup it needed."""
+        async with self._open() as conn:
+            await conn.execute(
+                "INSERT OR IGNORE INTO acoustid_owed (track_id) VALUES (?)",
+                (track_id,),
+            )
+            await conn.commit()
+
+    async def get_acoustid_refusal(self) -> Optional[AcoustIdRefusal]:
+        """Why AcoustID refused the keys when it was last asked, if it did."""
+        async with self._open() as conn:
+            cursor = await conn.execute(
+                "SELECT value FROM enricher_state WHERE key = ?",
+                (ACOUSTID_REFUSAL_KEY,),
+            )
+            row = await cursor.fetchone()
+        return refusal_on_record(row[0] if row else None)
+
+    async def get_stored_fingerprint(self) -> Optional[Tuple[str, int]]:
+        """Some track's fingerprint and duration, enough to put a lookup to
+        AcoustID without reading a file.
+
+        Another track's each time, as far as chance has it: one that AcoustID
+        cannot make sense of must not be the only one it is ever asked about.
+        """
+        async with self._open() as conn:
+            cursor = await conn.execute(
+                "SELECT e.fingerprint, t.duration FROM track_evidence e "
+                "JOIN tracks t ON t.id = e.track_id "
+                "WHERE e.fingerprint != '' AND t.duration > 0 "
+                "ORDER BY RANDOM() LIMIT 1"
+            )
+            row = await cursor.fetchone()
+        return (row[0], row[1]) if row else None
 
     async def get_track_artist_origin(self, track_id: str) -> Optional[Dict]:
         """The evidence assigning this file to an artist, not naming that artist.

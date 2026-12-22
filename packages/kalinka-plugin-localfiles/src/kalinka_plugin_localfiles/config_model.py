@@ -181,15 +181,28 @@ class MusicBrainzConfig(BaseModel):
 
 
 class AcoustIDConfig(BaseModel):
-    """Audio-fingerprint identification. Active exactly when a key is set."""
+    """Audio-fingerprint identification. Active exactly when an application
+    key is set; AcoustID answers lookups only for a user key as well."""
 
     api_key: str = Field(
         default="",
-        title="AcoustID API key",
+        title="AcoustID application key",
         json_schema_extra={
             "help": (
                 "Identify tracks by their sound when tags are missing or wrong. "
-                "[Get a free API key](https://acoustid.org/new-application)."
+                "[Get a free application key](https://acoustid.org/new-application)."
+            ),
+            "widget": "password",
+            **_SIMPLE,
+        },
+    )
+    user_key: str = Field(
+        default="",
+        title="AcoustID user key",
+        json_schema_extra={
+            "help": (
+                "Your personal key, which AcoustID requires from 1 January 2027. "
+                "[Copy it from your AcoustID account](https://acoustid.org/api-key)."
             ),
             "widget": "password",
             **_SIMPLE,

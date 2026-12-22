@@ -647,6 +647,16 @@ async def init_db(db_path: str) -> None:
             """
         )
 
+        # Tracks that settled while AcoustID refused the keys, which are
+        # asked about once it takes them.
+        await cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS acoustid_owed (
+                track_id TEXT PRIMARY KEY
+            )
+            """
+        )
+
         # ---------------------------------------------------------------
         # Indexer state (key/value)
         # ---------------------------------------------------------------
