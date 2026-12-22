@@ -34,6 +34,14 @@ _HTTP_TIMEOUT_S = 60.0
 #: How a record starts in the server's full log format.
 _RECORD_START = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} ([A-Z]+) ")
 
+#: Installs what the embedder would, with the pins it would use.
+_INSTALL_OPTIONAL_PACKAGES = """
+import sys
+from kalinka_plugin_localfiles.optional_packages import OPTIONAL_PACKAGES
+from kalinka_plugin_localfiles.pip_utils import ensure_package
+sys.exit(0 if all([ensure_package(key) for key in OPTIONAL_PACKAGES]) else 1)
+"""
+
 
 def free_port() -> int:
     with socket.socket() as sock:
@@ -127,8 +135,8 @@ class KalinkaInstance:
 
     def install(self, overrides: dict[str, Any], models_cache: Path) -> None:
         """Seed the fakeroot: config first (dev-setup keeps an existing one),
-        then the editable installs, then the model cache in place of the
-        model directory so downloads survive between runs.
+        then the editable installs and Smart Search's packages, then the model
+        cache in place of the model directory so downloads survive between runs.
 
         Runnable again over a prefix a previous attempt left half-built: a
         caller that reuses its fakeroot should not have to delete one by hand
@@ -145,11 +153,30 @@ class KalinkaInstance:
         )
         if result.returncode != 0:
             raise RuntimeError(f"make dev-setup failed:\n{result.stdout}{result.stderr}")
+        self._install_optional_packages()
         models_cache.mkdir(parents=True, exist_ok=True)
         self.models_dir.parent.mkdir(parents=True, exist_ok=True)
         if self.models_dir.is_symlink():
             self.models_dir.unlink()
         self.models_dir.symlink_to(models_cache, target_is_directory=True)
+
+    def _install_optional_packages(self) -> None:
+        """Install Smart Search's packages before the server first starts.
+
+        Left to that start, a worker installs some and the rest wait for a
+        restart, which would run a second pip beside the worker's.
+        """
+        result = subprocess.run(
+            [str(self.venv / "bin" / "python"), "-c", _INSTALL_OPTIONAL_PACKAGES],
+            env={**os.environ, "KALINKA_PREFIX": str(self.prefix)},
+            capture_output=True,
+            text=True,
+            timeout=900,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"installing Smart Search's packages failed:\n{result.stdout}{result.stderr}"
+            )
 
     def configure(self, overrides: dict[str, Any]) -> None:
         """Write the server's config: what every test server needs, then
