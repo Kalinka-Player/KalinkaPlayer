@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import time
 import sys
 
 import httpx
@@ -411,6 +412,7 @@ class Root:
         self.refreshed = None
         self.offline = False
         self.stale_downloads = False
+        self.download_error = "E: Failed to fetch http://deb.debian.org/x.deb  404  Not Found"
         self.policies = {}
 
     def fetch_catalog(self):
@@ -441,7 +443,7 @@ class Root:
             return ""
         if command[0] == "apt-get" and "--download-only" in command:
             if self.stale_downloads:
-                raise subprocess.CalledProcessError(100, command, output="E: 404  Not Found")
+                raise subprocess.CalledProcessError(100, command, output=self.download_error)
             return ""
         if command[0] == "apt-get":
             if self.fail == "apt":
@@ -682,7 +684,11 @@ def test_lists_that_cannot_be_downloaded_are_what_the_error_names(root):
     root.offline = True
     code, result = root.apply(INSTALL)
     assert code == 1
-    assert "list of those available could not be downloaded" in result["error"]
+    assert result["error"] == (
+        "Needs bzip2 (no package source here offers it). Some package lists could "
+        "not be downloaded, which may be why. "
+        "Check the streamer's internet connection and try again."
+    )
     assert apt_steps(root.calls) == ["simulate", "update", "simulate"]
 
 
@@ -699,9 +705,50 @@ def test_a_version_too_old_is_named_though_a_source_was_unreachable(root):
         " kalinka-plugin-demo : Depends: bluez (>= 5.79) but 5.72-1 is to be installed"
     )
     root.offline = True
-    assert root.apply(INSTALL)[1]["error"] == (
-        "Needs bluez 5.79 or newer (this system has 5.72-1)."
+    error = root.apply(INSTALL)[1]["error"]
+    assert error.startswith("Needs bluez 5.79 or newer (this system has 5.72-1). ")
+    assert "Some package lists could not be downloaded" in error
+
+
+def test_an_unread_refusal_without_every_list_says_why(root):
+    root.refusal = unmet(
+        " kalinka-plugin-demo : Depends: libssl3 but it is not installable or",
+        "                                libssl3t64 but it is not installable",
     )
+    root.offline = True
+    error = root.apply(INSTALL)[1]["error"]
+    assert error.startswith("apt could not find the system packages it needs.")
+    assert "Some package lists could not be downloaded" in error
+
+
+def test_a_full_disk_is_not_blamed_on_the_connection(root):
+    root.plans["install"] = WITH_BZIP2
+    root.stale_downloads = True
+    root.download_error = "E: You don't have enough free space in /var/cache/apt/archives/."
+    code, result = root.apply(INSTALL)
+    assert result["error"] == "apt-get did not complete; see the helper's log."
+    assert apt_steps(root.calls) == ["simulate", "download"]
+
+
+def test_a_slow_plan_keeps_the_record_alive(root, monkeypatch):
+    monkeypatch.setattr(module, "KEEPALIVE_S", 0.01)
+    started = root.now
+    seen = []
+
+    def run(command):
+        if "-s" in command:
+            root.now = started + 1000
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                seen.append(json.loads((root.state / RESULT_FILE).read_text())["updated_at"])
+                if seen[-1] == root.now:
+                    break
+                time.sleep(0.01)
+        return Root.run(root, command)
+
+    root.run = run
+    assert root.apply(INSTALL)[0] == 0
+    assert seen[-1] == started + 1000
 
 
 def test_a_dependency_floor_apt_refuses_is_named_before_core_stops(root):
