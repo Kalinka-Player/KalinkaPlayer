@@ -97,6 +97,7 @@ SCRATCH_DIR = "/var/tmp"
 CORE_UNIT = "kalinka.service"
 APT = ["apt-get", "-o", "DPkg::Lock::Timeout=300"]
 DOWNLOAD_ONLY = "--download-only"
+CHECK_CONNECTION = "Check the streamer's internet connection and try again."
 EXTENSION_SUFFIXES = (".so", ".pyd")
 # The steps an operation moves through, as the app shows them; Core's own
 # are `preparing` for an uninstall and `loading`.
@@ -309,6 +310,23 @@ class _Record:
         from a helper that died."""
         if self._clock() - self.data["updated_at"] >= KEEPALIVE_S:
             self._write()
+
+    @contextmanager
+    def kept_alive(self) -> Iterator[None]:
+        """Touches the record while the body blocks, which must not write it."""
+        done = threading.Event()
+
+        def tick() -> None:
+            while not done.wait(KEEPALIVE_S):
+                self.touch()
+
+        ticker = threading.Thread(target=tick, daemon=True)
+        ticker.start()
+        try:
+            yield
+        finally:
+            done.set()
+            ticker.join()
 
     def restarting(self) -> None:
         self.data["status"] = "restarting"
@@ -1192,7 +1210,8 @@ def _install(
         )
         os.chmod(package, 0o644)
         record.step("checking")
-        plan = _plan_install(run, request.distribution, package)
+        with record.kept_alive():
+            plan = _plan_install(run, request.distribution, package)
         wheel = tools.extract_wheel(package, Path(scratch))
         replaced = _check_python_dependencies(request, wheel, tools)
         in_place = live
@@ -1332,8 +1351,13 @@ def _system_packages(plan: str, distribution: str) -> list[str]:
     return [step[1] for step in steps if step[1] != distribution]
 
 
+def _not_fetched(exc: subprocess.CalledProcessError) -> bool:
+    output = exc.output or ""
+    return "Failed to fetch" in output or "Unable to fetch" in output
+
+
 def _lists_may_be_behind(exc: subprocess.CalledProcessError) -> bool:
-    return DOWNLOAD_ONLY in exc.cmd or "unmet dependencies" in (exc.output or "")
+    return _not_fetched(exc) or "unmet dependencies" in (exc.output or "")
 
 
 def _refusal(
@@ -1341,20 +1365,22 @@ def _refusal(
 ) -> Exception:
     """What to tell the listener once refreshed lists did not help either;
     ``complete`` is whether every source's list was downloaded."""
-    if DOWNLOAD_ONLY in exc.cmd:
-        return Failure(
-            "The system packages it needs could not be downloaded. "
-            "Check the streamer's internet connection and try again."
-        )
+    if _not_fetched(exc):
+        return Failure(f"The system packages it needs could not be downloaded. {CHECK_CONNECTION}")
     unmet = unmet_dependencies(exc.output or "", distribution)
-    if not complete and not (unmet and all(item.installable for item in unmet)):
-        return Failure(
-            "It needs system packages, and the list of those available could not "
-            "be downloaded. Check the streamer's internet connection and try again."
-        )
-    if not unmet:
+    if not unmet and complete:
         return exc
-    return Failure(needs(unmet, lambda name: _offered_version(run, name)))
+    reason = (
+        needs(unmet, lambda name: _offered_version(run, name))
+        if unmet
+        else "apt could not find the system packages it needs."
+    )
+    if not complete:
+        reason += (
+            " Some package lists could not be downloaded, which may be why. "
+            + CHECK_CONNECTION
+        )
+    return Failure(reason)
 
 
 def _offered_version(run, name: str) -> Optional[str]:
