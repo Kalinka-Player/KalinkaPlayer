@@ -101,7 +101,8 @@ Source: [Local Files config_model.py](../packages/kalinka-plugin-localfiles/src/
 | Mood backfill batch size | Tracks processed together when calculating mood data. |
 | Fill in missing details | Find missing artist, album, genre and artwork details online. |
 | Parallel lookups | Metadata lookups to run at once. High values help little, as the services limit request rates. |
-| AcoustID API key | Identify tracks by their sound when tags are missing or wrong. [Get a free API key](https://acoustid.org/new-application). |
+| AcoustID application key | Identify tracks by their sound when tags are missing or wrong. [Get a free application key](https://acoustid.org/new-application). |
+| AcoustID user key | Your personal key, which AcoustID requires from 1 January 2027. [Copy it from your AcoustID account](https://acoustid.org/api-key). |
 | Enable Cover Art Archive | Find album covers missing from other sources. |
 | Generate missing album art | Create abstract artwork for albums without covers. |
 

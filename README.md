@@ -53,7 +53,7 @@ The [installation guide](docs/installation.md) covers the rest: the images, virt
 
 ### Library
 
-Kalinka indexes the music folders it is pointed at and watches them for changes. It repairs their metadata from MusicBrainz, Wikidata and Deezer, and identifies recordings by AcoustID fingerprint once an AcoustID key is added. Where no source has a match, it falls back to the file names. Cover art is extracted and cached, and generated where there is none.
+Kalinka indexes the music folders it is pointed at and watches them for changes. It repairs their metadata from MusicBrainz, Wikidata and Deezer, and identifies recordings by AcoustID fingerprint once your AcoustID keys are added. Where no source has a match, it falls back to the file names. Cover art is extracted and cached, and generated where there is none.
 
 ### Smart Search
 

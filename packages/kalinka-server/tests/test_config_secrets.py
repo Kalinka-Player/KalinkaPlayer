@@ -141,6 +141,7 @@ def test_the_shipped_credentials_are_treated_as_such():
         ]
     )
     config.enricher.plugins.acoustid.api_key = SECRET
+    config.enricher.plugins.acoustid.user_key = SECRET
 
     known = _values(localfiles=config)
 
@@ -148,6 +149,7 @@ def test_the_shipped_credentials_are_treated_as_such():
     assert {
         "input_modules.localfiles.music_sources.nas.authentication.password",
         "input_modules.localfiles.enricher.plugins.acoustid.api_key",
+        "input_modules.localfiles.enricher.plugins.acoustid.user_key",
     } <= known.secrets_set
 
 
@@ -295,6 +297,8 @@ def test_a_line_holding_a_configured_credential_is_flagged(line):
         "headers={'authorization': 'Basic dXNlcjpwdw=='}",
         "Proxy-Authorization: tok123",
         "X-User-Auth-Token: u-tok",
+        "Acoustid-App-Key: a-key",
+        "Acoustid-User-Key: u-key",
         "Cookie: session=abc",
         "GET https://api.example/v1?key=AIzaSy123&q=jazz",
         "GET /track/getFileUrl?user_auth_token=u-tok&request_sig=abcd",

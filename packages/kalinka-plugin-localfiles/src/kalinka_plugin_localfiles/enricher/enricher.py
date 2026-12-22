@@ -434,6 +434,20 @@ class MetadataEnricher:
         )
         logger.info("Enrichment time by source (%s): %s", kind, breakdown)
 
+    async def ask_acoustid_again(self) -> bool:
+        """Have AcoustID, while it refuses the keys, asked whether it takes
+        them now.
+
+        @return Whether it does, so the tracks it turned away are open again.
+        """
+        for plugin in self.plugins:
+            if isinstance(plugin, AcoustIdPlugin):
+                try:
+                    return await plugin.ask_again()
+                except Exception as e:
+                    logger.warning("Could not ask AcoustID about the keys again: %s", e)
+        return False
+
     def next_retry_delay(self) -> Optional[float]:
         """Seconds until deferred rows are worth another attempt, or None
         when nothing is waiting on a stood-down service. This is what lets a
@@ -1056,10 +1070,11 @@ class MetadataEnricher:
         # merely echoed by a text search. Let the fingerprint rescue run even
         # if MusicBrainz fills the last missing field earlier in this chain.
         rescue_required = False
-        for plugin in self.plugins:
-            if isinstance(plugin, AcoustIdPlugin) and plugin.can_enrich_track():
-                rescue_required = await plugin.needs_rescue(track)
-                break
+        acoustid = next(
+            (p for p in self.plugins if isinstance(p, AcoustIdPlugin)), None
+        )
+        if acoustid is not None and acoustid.can_enrich_track():
+            rescue_required = await acoustid.needs_rescue(track)
 
         # Desired = full target set (incl. mbid). Reaching it lets us skip the
         # plugins; not reaching it is fine (see the tail).
@@ -1069,6 +1084,8 @@ class MetadataEnricher:
         if is_desired_complete and not rescue_required:
             logger.debug(f"Track {track['id']} already has all desired fields")
             updated_track["enriched"] = EnrichmentStatus.ENRICHED
+            if acoustid is not None:
+                await acoustid.note_missed(track)
             await self.db_manager.update_track(
                 track["id"], {"enriched": EnrichmentStatus.ENRICHED}
             )
@@ -1086,6 +1103,10 @@ class MetadataEnricher:
         )
         had_updates = had_updates or chain_updates
         deferred = self._still_worth_deferring(track["id"], deferred)
+        if acoustid is not None:
+            # As the chain left it: what the other sources identified from
+            # its tags was never going to be fingerprinted.
+            await acoustid.note_missed(updated_track)
 
         if track.get("cue_segment"):
             # Every position in this image comes from the same local tracklist.
@@ -1189,6 +1210,7 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
             await enricher_instance.reopen_due_retries()
         except Exception:
             logger.exception("Could not reopen rows due for another try")
+        await enricher_instance.ask_acoustid_again()
         try:
             await enricher_instance.start()
         finally:
@@ -1236,6 +1258,13 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
                     logger.info(
                         "Retrying rows that were waiting on an unavailable "
                         "service"
+                    )
+                    delay = await run_pass()
+                    retry_at = None if delay is None else time.monotonic() + delay
+                elif await enricher_instance.ask_acoustid_again():
+                    logger.info(
+                        "AcoustID takes the keys again; looking up the tracks "
+                        "it turned away"
                     )
                     delay = await run_pass()
                     retry_at = None if delay is None else time.monotonic() + delay
