@@ -99,8 +99,9 @@ after installing an image still gets the tokenizer tested with that release.
 On upgrade, bootstrap also checks installed versions against the pins. It
 corrects mismatches and leaves unused optional packages uninstalled.
 The plugin installer checks the wheel before it applies the Debian package.
-It rejects dependencies that conflict with the constraints or would replace
-another installed library.
+It rejects dependencies that conflict with the constraints, or that would
+replace a library with a version another installed package does not accept.
+Replacing a library restarts the server.
 
 To update a dependency, change the pin and any affected indirect pins together.
 Change the module's range only if its compatibility changed. Run
