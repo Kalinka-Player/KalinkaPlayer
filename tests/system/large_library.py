@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import soundfile
 import sqlite_vec
+from kalinka_plugin_localfiles.embedder.clap_onnx import ClapOnnxModel
 from kalinka_plugin_localfiles.embedding_utils import CLAP_MODEL_VERSION, encode_embedding
 
 from library_files import tag_as_settled
@@ -59,9 +60,14 @@ def plant_synthetic_library(root: Path, tracks: int, scratch: Path) -> None:
         album += 1
 
 
-def mark_settled(db_path: Path) -> None:
+def mark_settled(db_path: Path, models_dir: Path) -> None:
     """Mark every indexed artist, album and track enriched, and every track
-    embedded by both CLAP stages. The server must be stopped."""
+    embedded by both CLAP stages. The server must be stopped.
+
+    @param db_path The library's database.
+    @param models_dir The server's model directory, whose encoders the
+        embeddings are recorded as made by.
+    """
     conn = sqlite3.connect(db_path)
     try:
         conn.enable_load_extension(True)
@@ -95,6 +101,16 @@ def mark_settled(db_path: Path) -> None:
                  (SELECT 'clap_audio' AS stage UNION ALL SELECT 'clap_text') s
             """,
             (CLAP_MODEL_VERSION,),
+        )
+        # A stage whose recorded encoder is not the one loaded is embedded again.
+        encoders = ClapOnnxModel(str(models_dir))
+        conn.executemany(
+            "INSERT INTO embedding_encoders (stage, sha256) VALUES (?, ?)"
+            " ON CONFLICT(stage) DO UPDATE SET sha256 = excluded.sha256",
+            [
+                (stage, encoders.encoder_digest(f"{stage}_encoder"))
+                for stage in ("clap_audio", "clap_text")
+            ],
         )
         conn.commit()
     finally:

@@ -127,7 +127,7 @@ def large(new_instance, workspace: Path, cache_dir: Path) -> SettledLibrary:
     try:
         _record_enrichment_setup(instance)
         _index_synthetic_library(instance, workspace)
-        mark_settled(instance.db_path)
+        mark_settled(instance.db_path, instance.models_dir)
 
         planted_root = instance.music_dir / "Planted"
         library_root = str(planted_root.resolve())
