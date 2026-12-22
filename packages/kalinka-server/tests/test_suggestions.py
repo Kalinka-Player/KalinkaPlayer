@@ -271,8 +271,8 @@ class ChangingLibrary(FakeLibrary):
 
 
 async def _retest(engine):
-    """One look at the library as it now is: (its fingerprint, whether it is
-    due another look soon)."""
+    """One test of the library as it now is: (its fingerprint, whether the
+    test settled anything)."""
     fingerprint = engine._fingerprint(await engine._indexer_status())
     return fingerprint, await engine._attest_all(fingerprint)
 
@@ -301,9 +301,8 @@ async def test_an_emptied_library_drops_the_scores_it_earned(tmp_path, monkeypat
     library, engine = await _attested_against_jazz(tmp_path)
 
     library.now = EmptyLibrary()
-    emptied, soon = await _retest(engine)
-    # For the music it may be given.
-    assert soon
+    emptied, settled = await _retest(engine)
+    assert settled
 
     assert not engine._attested and engine._scores == {}
     assert not (tmp_path / "cache.json").exists()
@@ -326,8 +325,8 @@ async def test_a_search_that_cannot_answer_keeps_the_scores(tmp_path, monkeypatc
     saved = (tmp_path / "cache.json").read_bytes()
 
     library.now = UnansweringLibrary()
-    # To be asked again soon, which one unanswered probe is enough to tell.
-    assert await engine._attest_all("fp-loading")
+    # One unanswered probe is enough to tell.
+    assert not await engine._attest_all("fp-loading")
     assert library.now.asked == 1
 
     assert engine._attested and engine._scores == scores
@@ -356,9 +355,9 @@ async def test_a_search_that_falters_before_finding_a_track_proves_nothing(
             return await super().ai_search(query, offset, limit)
 
     library.now = Faltering()
-    _, soon = await _retest(engine)
+    _, settled = await _retest(engine)
 
-    assert soon and library.now.asked == 3
+    assert not settled and library.now.asked == 3
     assert engine._attested and engine._scores == scores
     assert (tmp_path / "cache.json").exists()
     assert engine._cached_fp == "fp-jazz"
@@ -381,9 +380,9 @@ async def test_a_probe_unanswered_among_found_tracks_scores_nothing(
 
     library = Hiccup()
     engine = _engine(library, tmp_path)
-    fingerprint, soon = await _retest(engine)
+    fingerprint, settled = await _retest(engine)
 
-    assert not soon and library.asked == len(engine._candidates)
+    assert settled and library.asked == len(engine._candidates)
     assert engine._attested and engine._cached_fp == fingerprint
     assert engine._scores[engine._candidates[2].query] == 0.0
 
@@ -406,10 +405,9 @@ async def test_empty_answers_alone_do_not_make_a_library_empty(
     saved = (tmp_path / "cache.json").read_bytes()
 
     library.now = silent()
-    _, soon = await _retest(engine)
+    _, settled = await _retest(engine)
 
-    # Nothing about it is expected to change, so it waits for the refresh.
-    assert not soon
+    assert not settled
     assert engine._attested and engine._scores == scores
     assert (tmp_path / "cache.json").read_bytes() == saved
     assert engine._cached_fp == "fp-jazz"
@@ -458,9 +456,9 @@ async def test_a_library_that_changed_while_tested_is_looked_at_again(
     scores = dict(engine._scores)
 
     library.now = ShiftingLibrary(before, after)
-    _, soon = await _retest(engine)
+    _, settled = await _retest(engine)
 
-    assert soon
+    assert not settled
     assert engine._attested and engine._scores == scores
     assert (tmp_path / "cache.json").exists()
     assert engine._cached_fp == "fp-jazz"
@@ -475,9 +473,9 @@ async def test_a_library_with_no_analysis_stage_to_count_is_still_found_empty(
     library, engine = await _attested_against_jazz(tmp_path)
 
     library.now = ShiftingLibrary(_SCAN_ONLY, _SCAN_ONLY)
-    emptied, soon = await _retest(engine)
+    emptied, settled = await _retest(engine)
 
-    assert soon and engine._cached_fp == emptied
+    assert settled and engine._cached_fp == emptied
     assert not engine._attested and engine._scores == {}
     assert not (tmp_path / "cache.json").exists()
 
@@ -546,6 +544,53 @@ async def test_a_search_that_was_not_up_is_asked_again_within_minutes(
     await _until(lambda: engine._attested)
     refreshing.cancel()
     assert engine._attested
+
+
+@pytest.mark.asyncio
+async def test_tests_that_settle_nothing_thin_out_until_one_does(
+    tmp_path, monkeypatch
+):
+    """Each costs searches: one a minute for ever would wear on a streamer
+    whose search stays down."""
+    monkeypatch.setattr("kalinka_server.suggestions._ATTEST_GAP_S", 0)
+    monkeypatch.setattr("kalinka_server.suggestions._STARTUP_DELAY_S", 0)
+    waits = []
+    pause = asyncio.sleep
+
+    async def sleep(seconds):
+        if seconds:
+            waits.append(seconds)
+        await pause(0)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+
+    async def waited(count):
+        while len(waits) < count:
+            await pause(0)
+
+    library = ChangingLibrary(UnansweringLibrary())
+    engine = _engine(library, tmp_path)
+    refreshing = asyncio.create_task(engine.refresh_loop())
+    await waited(12)
+    minute, refresh = 60, 6 * 3600
+    assert waits[:12] == [minute * 2**n for n in range(9)] + [refresh] * 3
+    assert library.now.asked == len(waits)
+
+    # Tested at last, it is left until the refresh.
+    library.now = FakeLibrary()
+    await _until(lambda: engine._attested)
+    del waits[:]
+    await waited(2)
+    assert waits[:2] == [refresh, refresh]
+
+    # What settles nothing after that starts again from a minute.
+    del waits[:]
+    grown = {"clap_audio": {"total": 200, "done": 200}}
+    library.now = ShiftingLibrary(grown, grown)
+    await waited(4)
+    refreshing.cancel()
+    again = [w for w in waits if w != refresh]
+    assert again[:2] == [minute, 2 * minute]
 
 
 @pytest.mark.asyncio

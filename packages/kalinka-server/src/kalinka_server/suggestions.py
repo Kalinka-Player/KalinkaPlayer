@@ -73,8 +73,9 @@ _STARTUP_DELAY_S = 20.0
 _REFRESH_INTERVAL_S = 6 * 3600
 # Re-check cadence while the library pipeline (scan / enrichment / embedding)
 # is still working — attesting against a half-indexed library would cache
-# misleading scores until the next fingerprint change. Also how soon a library
-# with no music yet, or whose search was not up, gets another look.
+# misleading scores until the next fingerprint change. Also how often a library
+# with no music yet is looked at, and how soon a test that settled nothing is
+# first repeated.
 _BUSY_RECHECK_S = 60.0
 # Below this share of results carrying album genre, keyword scoring can't
 # tell "irrelevant results" from "unenriched library" — the run degrades to
@@ -404,8 +405,9 @@ class SuggestionEngine:
                 await asyncio.sleep(_BUSY_RECHECK_S)
         self._load_cache()
         await asyncio.sleep(_STARTUP_DELAY_S)
-        wait = _REFRESH_INTERVAL_S
+        retry = _BUSY_RECHECK_S
         while True:
+            wait = _REFRESH_INTERVAL_S
             try:
                 if not self._can_search():
                     await asyncio.sleep(_BUSY_RECHECK_S)
@@ -418,9 +420,14 @@ class SuggestionEngine:
                     await asyncio.sleep(_BUSY_RECHECK_S)
                     continue
                 fp = self._fingerprint(status)
-                if fp != self._cached_fp:
-                    soon = await self._attest_all(fp)
-                    wait = _BUSY_RECHECK_S if soon else _REFRESH_INTERVAL_S
+                if fp == self._cached_fp or await self._attest_all(fp):
+                    retry = _BUSY_RECHECK_S
+                    if not self._attested:
+                        # An empty library costs one status read to watch.
+                        wait = _BUSY_RECHECK_S
+                else:
+                    # Each test costs searches, so they thin out while none settles.
+                    wait, retry = retry, min(retry * 2, _REFRESH_INTERVAL_S)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -482,9 +489,10 @@ class SuggestionEngine:
     async def _attest_all(self, fingerprint: str) -> bool:
         """Test every candidate against the library.
 
-        @return True when the library is due another look soon: it has no
-            music to test against yet, its search is not up, or it changed
-            while it was tested.
+        @return False when the test settled nothing: search did not answer,
+            the library changed meanwhile, or it counts tracks that no probe
+            found. True when the scores were adopted, or dropped for a
+            library with nothing analysed.
         """
         logger.info("suggestions: attesting %d candidates against %s",
                     len(self._candidates), self._library.module_name())
@@ -497,7 +505,7 @@ class SuggestionEngine:
                 if not tracks_seen:
                     # The search stack is not up: the rest would fare the same.
                     logger.info("suggestions: search is not answering — run discarded")
-                    return True
+                    return False
                 probe = (0.0, 0, 0)
             score, n_tracks, n_genre = probe
             scores[cand.query] = score
@@ -513,7 +521,7 @@ class SuggestionEngine:
                     "suggestions: the library changed while it was tested — "
                     "run discarded"
                 )
-                return True
+                return False
             if self._nothing_analysed(status):
                 self._drop_scores(fingerprint)
                 return True
@@ -535,7 +543,7 @@ class SuggestionEngine:
             100.0 * genre_seen / tracks_seen,
             ", too thin — serving unvalidated" if self._low_metadata else "",
         )
-        return False
+        return True
 
     def _drop_scores(self, fingerprint: str) -> None:
         """Forget scores earned against tracks the library no longer has
