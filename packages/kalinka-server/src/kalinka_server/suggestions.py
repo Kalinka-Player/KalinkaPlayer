@@ -410,13 +410,14 @@ class SuggestionEngine:
                 if not self._can_search():
                     await asyncio.sleep(_BUSY_RECHECK_S)
                     continue
-                if await self._pipeline_busy():
+                status = await self._indexer_status()
+                if self._pipeline_busy(status):
                     logger.debug(
                         "suggestions: library pipeline busy — deferring attestation"
                     )
                     await asyncio.sleep(_BUSY_RECHECK_S)
                     continue
-                fp = await self._fingerprint()
+                fp = self._fingerprint(status)
                 if fp != self._cached_fp:
                     soon = await self._attest_all(fp)
                     wait = _BUSY_RECHECK_S if soon else _REFRESH_INTERVAL_S
@@ -446,24 +447,24 @@ class SuggestionEngine:
             logger.debug("suggestions: indexer status unavailable: %s", e)
             return {}
 
-    async def _pipeline_busy(self) -> bool:
+    @staticmethod
+    def _pipeline_busy(status: dict) -> bool:
         """True while the library still has indexing / enrichment / embedding
         work outstanding. Attestation waits it out: probing a half-indexed
         library caches misleading scores."""
-        status = await self._indexer_status()
         return any(
             v.get("pending", 0) > 0 or v.get("in_progress", 0) > 0
             for v in status.values()
         )
 
-    async def _fingerprint(self) -> str:
+    @staticmethod
+    def _fingerprint(status: dict) -> str:
         """Identity of the attestation inputs: piece-table version + the
         library's per-stage **done** counts (stable once the pipeline
         settles, unlike pending/in-progress which move during a run). The
         ``indexing`` stage is excluded — it only exists while a scan runs,
         and hashing it would make the fingerprint flap across scans of an
         unchanged library."""
-        status = await self._indexer_status()
         done = {
             k: v.get("done", 0) for k, v in status.items() if k != "indexing"
         }
@@ -472,32 +473,31 @@ class SuggestionEngine:
 
     # -- attestation -------------------------------------------------------
 
-    async def _nothing_analysed(self) -> bool:
+    @staticmethod
+    def _nothing_analysed(status: dict) -> bool:
         """Whether the library's own counts show no track through any stage.
-        A status that cannot be read says nothing."""
-        status = await self._indexer_status()
+        A library that reports no counts at all says nothing."""
         return bool(status) and not any(v.get("done", 0) for v in status.values())
 
     async def _attest_all(self, fingerprint: str) -> bool:
         """Test every candidate against the library.
 
         @return True when the library is due another look soon: it has no
-            music to test against yet, or its search is not up.
+            music to test against yet, its search is not up, or it changed
+            while it was tested.
         """
         logger.info("suggestions: attesting %d candidates against %s",
                     len(self._candidates), self._library.module_name())
         scores: dict[str, float] = {}
         genre_seen = 0
         tracks_seen = 0
-        unanswered = 0
         for cand in self._candidates:
             probe = await self._attest_one(cand)
             if probe is None:
-                if not scores:
+                if not tracks_seen:
                     # The search stack is not up: the rest would fare the same.
                     logger.info("suggestions: search is not answering — run discarded")
                     return True
-                unanswered += 1
                 probe = (0.0, 0, 0)
             score, n_tracks, n_genre = probe
             scores[cand.query] = score
@@ -506,15 +506,20 @@ class SuggestionEngine:
             await asyncio.sleep(_ATTEST_GAP_S)
 
         if tracks_seen == 0:
-            if not unanswered and await self._nothing_analysed():
+            status = await self._indexer_status()
+            if self._pipeline_busy(status) or self._fingerprint(status) != fingerprint:
+                # Counts that moved, or could not all be read, settle nothing.
+                logger.info(
+                    "suggestions: the library changed while it was tested — "
+                    "run discarded"
+                )
+                return True
+            if self._nothing_analysed(status):
                 self._drop_scores(fingerprint)
                 return True
-            # Nothing was tested, and the library does not say it is empty:
-            # the pool stays as it was.
-            logger.info(
-                "suggestions: no probe found a track (%d of %d unanswered) — "
-                "run discarded", unanswered, len(scores),
-            )
+            # It counts analysed tracks that search did not return: nothing
+            # was tested, and the pool stays as it was.
+            logger.info("suggestions: no probe found a track — run discarded")
             return False
 
         self._scores = scores

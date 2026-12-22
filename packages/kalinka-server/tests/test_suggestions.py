@@ -270,6 +270,13 @@ class ChangingLibrary(FakeLibrary):
         return self.now.capabilities()
 
 
+async def _retest(engine):
+    """One look at the library as it now is: (its fingerprint, whether it is
+    due another look soon)."""
+    fingerprint = engine._fingerprint(await engine._indexer_status())
+    return fingerprint, await engine._attest_all(fingerprint)
+
+
 async def _attested_against_jazz(tmp_path):
     library = ChangingLibrary()
     engine = _engine(library, tmp_path)
@@ -282,7 +289,7 @@ async def _attested_against_jazz(tmp_path):
 async def test_attest_empty_library_discards_run(tmp_path, monkeypatch):
     monkeypatch.setattr("kalinka_server.suggestions._ATTEST_GAP_S", 0)
     engine = _engine(EmptyLibrary(), tmp_path)
-    await engine._attest_all("fp")
+    await _retest(engine)
     assert not engine._attested
     assert not (tmp_path / "cache.json").exists()
 
@@ -294,8 +301,9 @@ async def test_an_emptied_library_drops_the_scores_it_earned(tmp_path, monkeypat
     library, engine = await _attested_against_jazz(tmp_path)
 
     library.now = EmptyLibrary()
-    # To be looked at again soon, for the music it may be given.
-    assert await engine._attest_all("fp-empty")
+    emptied, soon = await _retest(engine)
+    # For the music it may be given.
+    assert soon
 
     assert not engine._attested and engine._scores == {}
     assert not (tmp_path / "cache.json").exists()
@@ -303,7 +311,7 @@ async def test_an_emptied_library_drops_the_scores_it_earned(tmp_path, monkeypat
     assert not result.attested
     assert all(s.experimental for s in result.suggestions)
     # Tested, with nothing found: not asked again until the library changes.
-    assert engine._cached_fp == "fp-empty"
+    assert engine._cached_fp == emptied
 
     restarted = _engine(library, tmp_path)
     restarted._load_cache()
@@ -330,10 +338,10 @@ async def test_a_search_that_cannot_answer_keeps_the_scores(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_a_search_that_answers_only_in_part_proves_nothing(
+async def test_a_search_that_falters_before_finding_a_track_proves_nothing(
     tmp_path, monkeypatch
 ):
-    """Its search faltered during the run."""
+    """Not that the library is empty, whatever the probes before it found."""
     monkeypatch.setattr("kalinka_server.suggestions._ATTEST_GAP_S", 0)
     library, engine = await _attested_against_jazz(tmp_path)
     scores = dict(engine._scores)
@@ -343,16 +351,41 @@ async def test_a_search_that_answers_only_in_part_proves_nothing(
 
         async def ai_search(self, query, offset=0, limit=50):
             self.asked += 1
-            if 2 <= self.asked <= 4:
+            if self.asked == 3:
                 raise TimeoutError("Searcher did not answer in time")
             return await super().ai_search(query, offset, limit)
 
     library.now = Faltering()
-    assert not await engine._attest_all("fp-faltering")
+    _, soon = await _retest(engine)
 
+    assert soon and library.now.asked == 3
     assert engine._attested and engine._scores == scores
     assert (tmp_path / "cache.json").exists()
     assert engine._cached_fp == "fp-jazz"
+
+
+@pytest.mark.asyncio
+async def test_a_probe_unanswered_among_found_tracks_scores_nothing(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("kalinka_server.suggestions._ATTEST_GAP_S", 0)
+
+    class Hiccup(FakeLibrary):
+        asked = 0
+
+        async def ai_search(self, query, offset=0, limit=50):
+            self.asked += 1
+            if self.asked == 3:
+                raise TimeoutError("Searcher did not answer in time")
+            return await super().ai_search(query, offset, limit)
+
+    library = Hiccup()
+    engine = _engine(library, tmp_path)
+    fingerprint, soon = await _retest(engine)
+
+    assert not soon and library.asked == len(engine._candidates)
+    assert engine._attested and engine._cached_fp == fingerprint
+    assert engine._scores[engine._candidates[2].query] == 0.0
 
 
 class UnreadableLibrary(SilentLibrary):
@@ -373,11 +406,80 @@ async def test_empty_answers_alone_do_not_make_a_library_empty(
     saved = (tmp_path / "cache.json").read_bytes()
 
     library.now = silent()
-    assert not await engine._attest_all("fp-silent")
+    _, soon = await _retest(engine)
 
+    # Nothing about it is expected to change, so it waits for the refresh.
+    assert not soon
     assert engine._attested and engine._scores == scores
     assert (tmp_path / "cache.json").read_bytes() == saved
     assert engine._cached_fp == "fp-jazz"
+
+
+_SCAN_ONLY = {
+    "indexing": {"total": 0, "done": 0, "available": True},
+    "organizing": {"total": 0, "done": 0},
+}
+
+
+class ShiftingLibrary(SilentLibrary):
+    """Reports ``before`` until it has been searched, and ``after`` from then."""
+
+    def __init__(self, before, after):
+        super().__init__()
+        self._before, self._after = before, after
+        self.asked = 0
+
+    async def ai_search(self, query, offset=0, limit=50):
+        self.asked += 1
+        return await super().ai_search(query, offset, limit)
+
+    async def get_indexer_status(self):
+        return self._after if self.asked else self._before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        # Its counts could not all be read as the run ended.
+        ({**_SCAN_ONLY, "clap_audio": {"total": 100, "done": 100}}, _SCAN_ONLY),
+        # A music folder was added during the run.
+        (
+            {**_SCAN_ONLY, "enrichment": {"total": 0, "done": 0}},
+            {**_SCAN_ONLY, "enrichment": {"total": 40, "done": 0, "pending": 40}},
+        ),
+    ],
+)
+async def test_a_library_that_changed_while_tested_is_looked_at_again(
+    tmp_path, monkeypatch, before, after
+):
+    monkeypatch.setattr("kalinka_server.suggestions._ATTEST_GAP_S", 0)
+    library, engine = await _attested_against_jazz(tmp_path)
+    scores = dict(engine._scores)
+
+    library.now = ShiftingLibrary(before, after)
+    _, soon = await _retest(engine)
+
+    assert soon
+    assert engine._attested and engine._scores == scores
+    assert (tmp_path / "cache.json").exists()
+    assert engine._cached_fp == "fp-jazz"
+
+
+@pytest.mark.asyncio
+async def test_a_library_with_no_analysis_stage_to_count_is_still_found_empty(
+    tmp_path, monkeypatch
+):
+    """Online lookups switched off and no music: only the scan is reported."""
+    monkeypatch.setattr("kalinka_server.suggestions._ATTEST_GAP_S", 0)
+    library, engine = await _attested_against_jazz(tmp_path)
+
+    library.now = ShiftingLibrary(_SCAN_ONLY, _SCAN_ONLY)
+    emptied, soon = await _retest(engine)
+
+    assert soon and engine._cached_fp == emptied
+    assert not engine._attested and engine._scores == {}
+    assert not (tmp_path / "cache.json").exists()
 
 
 async def _until(reached, tries=300):
