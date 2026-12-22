@@ -43,6 +43,8 @@ from urllib.parse import urljoin, urlsplit
 import zipfile
 
 import httpx
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.concurrency import run_in_threadpool
@@ -1034,6 +1036,7 @@ class LiveTools:
     extract_wheel: Callable[[Path, Path], Path]
     pip_report: Callable[[Path], dict]
     installed_distributions: Callable[[], dict[str, str]]
+    installed_requirements: Callable[[str], dict[str, SpecifierSet]]
     has_extension_modules: Callable[[Path], bool]
     installed_has_extension_modules: Callable[[str], bool]
     pip_install: Callable[[Path], None]
@@ -1047,6 +1050,7 @@ class LiveTools:
             extract_wheel=_extract_wheel,
             pip_report=_pip_report,
             installed_distributions=_installed_distributions,
+            installed_requirements=_installed_requirements,
             has_extension_modules=_wheel_has_extension_modules,
             installed_has_extension_modules=_installed_has_extension_modules,
             pip_install=_pip_install,
@@ -1190,10 +1194,10 @@ def _install(
         plan = _simulate_install(run, request.distribution, package)
         _check_install_plan(plan)
         wheel = tools.extract_wheel(package, Path(scratch))
-        _check_python_dependencies(request, wheel, tools)
+        replaced = _check_python_dependencies(request, wheel, tools)
         in_place = live
         if live:
-            blocker = _live_blocker(request, plan, wheel, tools)
+            blocker = _live_blocker(request, plan, wheel, replaced, tools)
             if blocker is not None:
                 logger.info("Restarting to %s %s: %s", request.action, request.distribution, blocker)
                 in_place = False
@@ -1227,39 +1231,56 @@ def _install(
         raise Failure("The package did not end up installed.")
 
 
-def _check_python_dependencies(request, wheel: Path, tools: LiveTools) -> None:
+def _check_python_dependencies(request, wheel: Path, tools: LiveTools) -> list[str]:
     """Check before stopping Core or applying the deb, even on a restart.
 
-    External plugins can share libraries that the bundle doesn't depend on.
-    A restart would still let one plugin replace another's working version.
+    Returns the installed libraries the plugin would replace. One that another
+    installed package needs at its present version is refused: a restart would
+    still leave that package broken.
     """
     own = canonicalize_name(request.distribution)
-    installed = tools.installed_distributions()
     report = tools.pip_report(wheel)
     if not isinstance(report, dict) or not isinstance(report.get("install"), list):
         raise Failure("pip returned an invalid installation plan.")
+    planned = {}
     for item in report["install"]:
         info = item.get("metadata") if isinstance(item, dict) else None
         if not isinstance(info, dict) or not info.get("name") or not info.get("version"):
             raise Failure("pip returned incomplete package metadata.")
-        name = canonicalize_name(info["name"])
-        if name == own:
-            continue
-        if name in installed and installed[name] != info["version"]:
-            raise Failure(
-                f"The plugin would replace {name} {installed[name]} with "
-                f"{info['version']}. Install a compatible plugin version."
-            )
+        planned[canonicalize_name(info["name"])] = info["version"]
+    installed = tools.installed_distributions()
+    replaced = [
+        name
+        for name, version in planned.items()
+        if name != own and name in installed and installed[name] != version
+    ]
+    for name in replaced:
+        for dependent, wanted in tools.installed_requirements(name).items():
+            # pip has already checked the requirements of what it installs.
+            if dependent == own or dependent in planned:
+                continue
+            if not wanted.contains(planned[name], prereleases=True):
+                raise Failure(
+                    f"The plugin would replace {name} {installed[name]} with "
+                    f"{planned[name]}, which {dependent} does not work with. "
+                    "Install a compatible plugin version."
+                )
+    return replaced
 
 
-def _live_blocker(request, plan: str, wheel: Path, tools: LiveTools) -> Optional[str]:
-    """System packages and loaded native modules require a restart."""
+def _live_blocker(
+    request, plan: str, wheel: Path, replaced: list[str], tools: LiveTools
+) -> Optional[str]:
+    """Why the running server cannot take the release in, or None. System
+    packages, replaced libraries and native modules require a restart."""
     own = canonicalize_name(request.distribution)
     for line in plan.splitlines():
         step, _, rest = line.partition(" ")
         name = rest.split(" ", 1)[0]
         if step in {"Inst", "Conf"} and canonicalize_name(name) != own:
             return f"it brings {name}"
+    if replaced:
+        return f"it replaces {', '.join(replaced)}"
     if request.action == "update" and (
         tools.has_extension_modules(wheel) or tools.installed_has_extension_modules(own)
     ):
@@ -1459,6 +1480,24 @@ def _installed_distributions() -> dict[str, str]:
         name = dist.metadata.get("Name")
         if name:
             found[canonicalize_name(name)] = dist.version or ""
+    return found
+
+
+def _installed_requirements(name: str) -> dict[str, SpecifierSet]:
+    """The versions of ``name`` each installed distribution accepts."""
+    found: dict[str, SpecifierSet] = {}
+    for dist in metadata.distributions():
+        for line in dist.requires or ():
+            try:
+                requirement = Requirement(line)
+            except InvalidRequirement:
+                continue
+            if canonicalize_name(requirement.name) != name:
+                continue
+            if requirement.marker and not requirement.marker.evaluate({"extra": ""}):
+                continue
+            dependent = canonicalize_name(dist.metadata["Name"])
+            found[dependent] = found.get(dependent, SpecifierSet()) & requirement.specifier
     return found
 
 

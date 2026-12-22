@@ -1045,6 +1045,8 @@ async def test_routes_report_and_apply_updates(box):
 
 from contextlib import contextmanager
 
+from packaging.specifiers import SpecifierSet
+
 from kalinka_server.plugin_management.operations import ACK_FILE, LiveTools
 
 UPDATE = INSTALL | {"action": "update"}
@@ -1058,6 +1060,7 @@ class LiveRoot(Root):
         super().__init__(tmp_path)
         self.report = {"install": [{"metadata": {"name": "kalinka-plugin-demo", "version": "1.0.0"}}]}
         self.venv = {"kalinka-plugin-sdk": "3.21.0", "httpx": "0.27.0"}
+        self.requirements = {"httpx": {"kalinka-server": "<0.28"}}
         self.wheel_extensions = False
         self.installed_extensions = False
         self.acks = True
@@ -1078,6 +1081,10 @@ class LiveRoot(Root):
             extract_wheel=lambda package, scratch: scratch / "demo.whl",
             pip_report=lambda wheel: self.report,
             installed_distributions=lambda: dict(self.venv),
+            installed_requirements=lambda name: {
+                dependent: SpecifierSet(wanted)
+                for dependent, wanted in self.requirements.get(name, {}).items()
+            },
             has_extension_modules=lambda wheel: self.wheel_extensions,
             installed_has_extension_modules=lambda name: self.installed_extensions,
             pip_install=lambda wheel: self.calls.append(["pip", "install", wheel.name]),
@@ -1223,8 +1230,56 @@ def test_a_dependency_conflict_is_refused_before_any_changes(live, running):
 
     assert code == 1 and result["status"] == "failed"
     assert "httpx 0.27.0" in result["error"] and "0.28.0" in result["error"]
+    assert "kalinka-server" in result["error"]
     assert live.installed["kalinka-plugin-demo"] == "0.9.0"
     assert len(live.calls) == 1 and "-s" in live.calls[0]  # apt simulation only
+
+
+@pytest.mark.parametrize("running", [True, False])
+@pytest.mark.parametrize(
+    "request_, dependents",
+    [
+        pytest.param(UPDATE, {"kalinka-plugin-demo": "<2"}, id="its own library"),
+        pytest.param(INSTALL, {}, id="left behind by an uninstall"),
+        pytest.param(UPDATE, {"other-plugin": ">=1"}, id="shared, and still accepted"),
+        pytest.param(UPDATE, {"demo-helper": "<2"}, id="needed by a library replaced with it"),
+    ],
+)
+def test_a_library_nothing_else_holds_back_is_replaced_with_a_restart(
+    live, request_, dependents, running
+):
+    if request_ is UPDATE:
+        live.installed["kalinka-plugin-demo"] = "0.9.0"
+    live.venv |= {"demolib": "1.0", "demo-helper": "1.0"}
+    live.requirements["demolib"] = dependents
+    live.report["install"] += [
+        {"metadata": {"name": "demolib", "version": "2.0"}},
+        {"metadata": {"name": "demo-helper", "version": "2.0"}},
+    ]
+
+    code, result = live.apply_live(request_, live=running)
+
+    assert code == 0 and result["status"] == "ok", result
+    assert ["systemctl", "stop", "kalinka.service"] in live.calls
+    assert "pip" not in _names(live.calls)
+
+
+def test_installed_requirements_reads_what_the_environment_accepts(tmp_path, monkeypatch):
+    def installed(name, *requires):
+        info = tmp_path / f"{name}-1.0.dist-info"
+        info.mkdir()
+        lines = "".join(f"Requires-Dist: {line}\n" for line in requires)
+        (info / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n{lines}"
+        )
+
+    installed("Some_App", "Demo.Lib>=1", "demo-lib<2")
+    installed("dev-only", 'demo-lib<1; extra == "dev"')
+    installed("elsewhere", 'demo-lib<1; python_version < "3"')
+    installed("malformed", "demo-lib ???")
+    monkeypatch.setattr(module.sys, "path", [str(tmp_path)])
+
+    assert module._installed_requirements("demo-lib") == {"some-app": SpecifierSet(">=1,<2")}
 
 
 @pytest.mark.parametrize("report", [{}, {"install": [{"metadata": {"name": "httpx"}}]}])
