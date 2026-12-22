@@ -48,9 +48,10 @@ from typing import Callable, List, Optional
 from pydantic import BaseModel
 
 from kalinka_plugin_sdk import paths
-from kalinka_plugin_sdk.inputmodule import InputModule
+from kalinka_plugin_sdk.inputmodule import InputModule, ModuleCapability
 
 from .config_model import SearchConfig
+from .module_capabilities import capabilities_of
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -72,7 +73,8 @@ _STARTUP_DELAY_S = 20.0
 _REFRESH_INTERVAL_S = 6 * 3600
 # Re-check cadence while the library pipeline (scan / enrichment / embedding)
 # is still working — attesting against a half-indexed library would cache
-# misleading scores until the next fingerprint change.
+# misleading scores until the next fingerprint change. Also how soon a library
+# with no music yet, or whose search was not up, gets another look.
 _BUSY_RECHECK_S = 60.0
 # Below this share of results carrying album genre, keyword scoring can't
 # tell "irrelevant results" from "unenriched library" — the run degrades to
@@ -402,9 +404,10 @@ class SuggestionEngine:
                 await asyncio.sleep(_BUSY_RECHECK_S)
         self._load_cache()
         await asyncio.sleep(_STARTUP_DELAY_S)
+        wait = _REFRESH_INTERVAL_S
         while True:
             try:
-                if self._library is None:
+                if not self._can_search():
                     await asyncio.sleep(_BUSY_RECHECK_S)
                     continue
                 if await self._pipeline_busy():
@@ -415,12 +418,21 @@ class SuggestionEngine:
                     continue
                 fp = await self._fingerprint()
                 if fp != self._cached_fp:
-                    await self._attest_all(fp)
+                    soon = await self._attest_all(fp)
+                    wait = _BUSY_RECHECK_S if soon else _REFRESH_INTERVAL_S
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("suggestions: attestation pass failed")
-            await asyncio.sleep(_REFRESH_INTERVAL_S)
+            await asyncio.sleep(wait)
+
+    def _can_search(self) -> bool:
+        """Whether there is a library whose Smart Search can be asked. The
+        scores of one that has it switched off stay as they are."""
+        library = self._library
+        return library is not None and (
+            ModuleCapability.AI_SEARCH.value in capabilities_of(library)
+        )
 
     async def _indexer_status(self) -> dict:
         """The library's per-stage pipeline status; {} when the module has
@@ -460,25 +472,50 @@ class SuggestionEngine:
 
     # -- attestation -------------------------------------------------------
 
-    async def _attest_all(self, fingerprint: str) -> None:
+    async def _nothing_analysed(self) -> bool:
+        """Whether the library's own counts show no track through any stage.
+        A status that cannot be read says nothing."""
+        status = await self._indexer_status()
+        return bool(status) and not any(v.get("done", 0) for v in status.values())
+
+    async def _attest_all(self, fingerprint: str) -> bool:
+        """Test every candidate against the library.
+
+        @return True when the library is due another look soon: it has no
+            music to test against yet, or its search is not up.
+        """
         logger.info("suggestions: attesting %d candidates against %s",
                     len(self._candidates), self._library.module_name())
         scores: dict[str, float] = {}
         genre_seen = 0
         tracks_seen = 0
+        unanswered = 0
         for cand in self._candidates:
-            score, n_tracks, n_genre = await self._attest_one(cand)
+            probe = await self._attest_one(cand)
+            if probe is None:
+                if not scores:
+                    # The search stack is not up: the rest would fare the same.
+                    logger.info("suggestions: search is not answering — run discarded")
+                    return True
+                unanswered += 1
+                probe = (0.0, 0, 0)
+            score, n_tracks, n_genre = probe
             scores[cand.query] = score
             tracks_seen += n_tracks
             genre_seen += n_genre
             await asyncio.sleep(_ATTEST_GAP_S)
 
         if tracks_seen == 0:
-            # Library empty or search stack not up yet: nothing was actually
-            # tested. Keep whatever pool we had; the next fingerprint change
-            # (embedding progressing) retries.
-            logger.info("suggestions: library returned no tracks — run discarded")
-            return
+            if not unanswered and await self._nothing_analysed():
+                self._drop_scores(fingerprint)
+                return True
+            # Nothing was tested, and the library does not say it is empty:
+            # the pool stays as it was.
+            logger.info(
+                "suggestions: no probe found a track (%d of %d unanswered) — "
+                "run discarded", unanswered, len(scores),
+            )
+            return False
 
         self._scores = scores
         self._low_metadata = (genre_seen / tracks_seen) < _MIN_GENRE_COVERAGE
@@ -493,9 +530,30 @@ class SuggestionEngine:
             100.0 * genre_seen / tracks_seen,
             ", too thin — serving unvalidated" if self._low_metadata else "",
         )
+        return False
 
-    async def _attest_one(self, cand: _Candidate) -> tuple[float, int, int]:
-        """Score one candidate: (score 0-1, tracks seen, tracks with genre).
+    def _drop_scores(self, fingerprint: str) -> None:
+        """Forget scores earned against tracks the library no longer has
+        analysed, in memory and on disk."""
+        logger.info(
+            "suggestions: no analysed tracks in the library — serving unvalidated"
+        )
+        self._scores = {}
+        self._low_metadata = False
+        self._attested = False
+        self._cached_fp = fingerprint
+        try:
+            os.remove(self._cache_path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            logger.warning("suggestions: cache removal failed: %s", e)
+
+    async def _attest_one(
+        self, cand: _Candidate
+    ) -> Optional[tuple[float, int, int]]:
+        """Score one candidate: (score 0-1, tracks seen, tracks with genre),
+        or None when the library could not answer.
 
         Keyword agreement over the top-K returned tracks' genre + album/track
         titles + artist name, damped by artist diversity so ten cuts of one
@@ -505,7 +563,7 @@ class SuggestionEngine:
             result = await self._library.ai_search(cand.query, 0, _ATTEST_TOP_K)
         except Exception as e:
             logger.warning("suggestions: probe %r failed: %s", cand.query, e)
-            return 0.0, 0, 0
+            return None
         tracks = [
             item.track
             for card in result.items

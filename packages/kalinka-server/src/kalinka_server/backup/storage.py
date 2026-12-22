@@ -28,6 +28,8 @@ _TABLES = {
 }
 _SIDECARS = ("-wal", "-shm", "-journal")
 _STAGE = ".kalinka-restore"
+# What Core worked out about the library, which describes no other one.
+_DERIVED = ("server/ai_suggestions.json",)
 
 
 class DamagedData(BackupError):
@@ -242,9 +244,28 @@ class Installation:
                         raise BackupError("Unsafe cache directory.")
                 (directory / _STAGE).mkdir(mode=0o700)
             self._stage(reader)
+            if mode != "settings":
+                self._discard_derived()
             self._commit(mode)
         finally:
             self._recover()
+
+    def _discard_derived(self) -> None:
+        """Remove what Core worked out about the library being replaced.
+
+        Before the switch, so that however it ends, a rollback included,
+        nothing is left describing a library other than the one in place.
+        """
+        for name in _DERIVED:
+            path = self.state / name
+            # Never through a link: what it leads to is not Core's to clear.
+            if path.parent.is_symlink():
+                continue
+            try:
+                path.unlink()
+            except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+                continue
+            sync_directory(path.parent)
 
     def _stage(self, reader: Reader) -> None:
         config = bytearray()

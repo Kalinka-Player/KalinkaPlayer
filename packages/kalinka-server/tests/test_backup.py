@@ -53,6 +53,14 @@ def restore(box, data, key=KEY):
         box.restore(Reader(io.BytesIO(data), key))
 
 
+def suggestion_scores(box):
+    """Smart Search suggestions as tested against the library now in ``box``."""
+    scores = box.state / "server/ai_suggestions.json"
+    scores.parent.mkdir(exist_ok=True)
+    scores.write_text('{"scores": {"cozy evening jazz": 0.9}}')
+    return scores
+
+
 @pytest.fixture
 def source(tmp_path):
     box = install(tmp_path / "old")
@@ -170,6 +178,87 @@ def test_corruption_and_wrong_key_leave_destination_untouched(source, tmp_path):
             restore(box, payload, key)
         assert box.config.read_bytes() == before
         assert list(box.state.iterdir()) == []
+
+
+def test_full_restore_drops_suggestions_tested_against_the_old_library(
+    source, tmp_path, monkeypatch
+):
+    from kalinka_server.config_model import SearchConfig
+    from kalinka_server.suggestions import SuggestionEngine
+
+    box = install(tmp_path / "target")
+    scores = suggestion_scores(box)
+    unrelated = scores.with_name("unrelated.json")
+    unrelated.write_text("keep")
+    monkeypatch.setenv("KALINKA_PREFIX", str(box.root))
+    assert Path(SuggestionEngine(lambda: None, SearchConfig())._cache_path) == scores
+
+    restore(box, create(source))
+
+    assert not scores.exists()
+    assert unrelated.read_text() == "keep"
+
+
+def test_restore_does_not_follow_a_link_to_remove_suggestions(source, tmp_path):
+    box = install(tmp_path / "target")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "ai_suggestions.json").write_text("not Kalinka's")
+    (box.state / "server").symlink_to(elsewhere, target_is_directory=True)
+
+    restore(box, create(source))
+
+    assert (elsewhere / "ai_suggestions.json").read_text() == "not Kalinka's"
+    assert load_overrides(str(box.config)) == SETTINGS
+
+
+@pytest.mark.parametrize("stray", ["server", "server/ai_suggestions.json"])
+def test_restore_goes_ahead_where_no_suggestions_could_be_saved(
+    source, tmp_path, stray
+):
+    """A file where the directory belongs, or a directory where the file does."""
+    box = install(tmp_path / "target")
+    blocked = box.state / stray
+    blocked.parent.mkdir(exist_ok=True)
+    if stray == "server":
+        blocked.write_text("in the way")
+    else:
+        blocked.mkdir()
+
+    restore(box, create(source))
+
+    assert load_overrides(str(box.config)) == SETTINGS
+    assert blocked.exists()
+
+
+def test_a_refused_backup_leaves_the_suggestions_tested(source, tmp_path):
+    box = install(tmp_path / "target")
+    scores = suggestion_scores(box)
+    with pytest.raises(BackupError):
+        restore(box, create(source), os.urandom(32))
+    assert scores.exists()
+
+
+def test_rolled_back_restore_leaves_no_suggestions_from_either_library(
+    source, tmp_path, monkeypatch
+):
+    data = create(source)
+    box = install(tmp_path / "target")
+    box.config.write_text("{}")
+    (box.state / "renderers.json").write_text("original")
+    scores = suggestion_scores(box)
+    real = os.replace
+
+    def fail(src, dst):
+        if Path(dst) == box.config:
+            raise OSError("interrupted while switching settings")
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError):
+        restore(box, data)
+    assert (box.state / "renderers.json").read_text() == "original"
+    assert not scores.exists()
 
 
 def test_failed_switch_rolls_back_every_original_and_sidecar(
@@ -459,6 +548,7 @@ def test_settings_only_leaves_database_queue_renderer_and_artwork_untouched(
     box = install(tmp_path / "new")
     (box.cache / "artwork").mkdir(parents=True)
     files = [
+        suggestion_scores(box),
         box.cache / "artwork/artist.jpg",
         box.state / "localfiles.db",
         box.state / "localfiles.db-wal",
@@ -544,6 +634,9 @@ def test_v1_legacy_archive_does_not_clear_existing_artwork(tmp_path):
     dest = install(tmp_path / "new")
     (dest.cache / "artwork").mkdir(parents=True)
     (dest.cache / "artwork/old.jpg").write_bytes(b"keep")
+    scores = suggestion_scores(dest)
     restore(dest, encoded)
     assert load_overrides(str(dest.config)) == SETTINGS
     assert (dest.cache / "artwork/old.jpg").read_bytes() == b"keep"
+    # It replaces the library all the same.
+    assert not scores.exists()

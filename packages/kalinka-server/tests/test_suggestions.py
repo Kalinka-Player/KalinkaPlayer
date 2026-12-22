@@ -5,6 +5,7 @@ from datetime import date, datetime
 
 import pytest
 
+from kalinka_plugin_sdk.inputmodule import InputModule
 from kalinka_plugin_sdk.datamodel import (
     Album,
     Artist,
@@ -180,8 +181,8 @@ def _card(items: list[BrowseItem]) -> BrowseItemList:
     return BrowseItemList(offset=0, limit=10, total=1, items=[card])
 
 
-class FakeLibrary:
-    """Duck-typed library module: jazz-only collection."""
+class FakeLibrary(InputModule):
+    """A library module with Smart Search on: jazz-only collection."""
 
     def __init__(self, genre="Jazz", n=10, with_genre=True):
         self._genre = genre
@@ -223,17 +224,287 @@ async def test_attest_scores_by_genre(tmp_path):
     assert metal_score == 0.0  # jazz results can't validate a metal query
 
 
+class SilentLibrary(FakeLibrary):
+    """Answers every search with nothing, whatever its counts say it holds."""
+
+    async def ai_search(self, query, offset=0, limit=50):
+        return BrowseItemList(offset=0, limit=10, total=0, items=[])
+
+
+class EmptyLibrary(SilentLibrary):
+    """Has no analysed track to answer with."""
+
+    async def get_indexer_status(self):
+        return {
+            "indexing": {"total": 0, "done": 0, "available": True},
+            "enrichment": {"total": 0, "done": 0},
+        }
+
+
+class UnansweringLibrary(FakeLibrary):
+    """Its search stack is not up: the models are still loading."""
+
+    def __init__(self):
+        super().__init__()
+        self.asked = 0
+
+    async def ai_search(self, query, offset=0, limit=50):
+        self.asked += 1
+        raise RuntimeError("Searcher unavailable")
+
+
+class ChangingLibrary(FakeLibrary):
+    """A library whose music is replaced under a running engine."""
+
+    def __init__(self, now=None):
+        super().__init__()
+        self.now = now or FakeLibrary()
+
+    async def ai_search(self, query, offset=0, limit=50):
+        return await self.now.ai_search(query, offset, limit)
+
+    async def get_indexer_status(self):
+        return await self.now.get_indexer_status()
+
+    def capabilities(self):
+        return self.now.capabilities()
+
+
+async def _attested_against_jazz(tmp_path):
+    library = ChangingLibrary()
+    engine = _engine(library, tmp_path)
+    await engine._attest_all("fp-jazz")
+    assert engine._attested and (tmp_path / "cache.json").exists()
+    return library, engine
+
+
 @pytest.mark.asyncio
 async def test_attest_empty_library_discards_run(tmp_path, monkeypatch):
     monkeypatch.setattr("kalinka_server.suggestions._ATTEST_GAP_S", 0)
-
-    class EmptyLibrary(FakeLibrary):
-        async def ai_search(self, query, offset=0, limit=50):
-            return BrowseItemList(offset=0, limit=10, total=0, items=[])
-
     engine = _engine(EmptyLibrary(), tmp_path)
     await engine._attest_all("fp")
     assert not engine._attested
+    assert not (tmp_path / "cache.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_an_emptied_library_drops_the_scores_it_earned(tmp_path, monkeypatch):
+    """Scores for music that is gone must not vouch for what replaces it."""
+    monkeypatch.setattr("kalinka_server.suggestions._ATTEST_GAP_S", 0)
+    library, engine = await _attested_against_jazz(tmp_path)
+
+    library.now = EmptyLibrary()
+    # To be looked at again soon, for the music it may be given.
+    assert await engine._attest_all("fp-empty")
+
+    assert not engine._attested and engine._scores == {}
+    assert not (tmp_path / "cache.json").exists()
+    result = engine.suggest(5, now=datetime(2026, 7, 6, 9, 0))
+    assert not result.attested
+    assert all(s.experimental for s in result.suggestions)
+    # Tested, with nothing found: not asked again until the library changes.
+    assert engine._cached_fp == "fp-empty"
+
+    restarted = _engine(library, tmp_path)
+    restarted._load_cache()
+    assert not restarted._attested and restarted._scores == {}
+
+
+@pytest.mark.asyncio
+async def test_a_search_that_cannot_answer_keeps_the_scores(tmp_path, monkeypatch):
+    monkeypatch.setattr("kalinka_server.suggestions._ATTEST_GAP_S", 0)
+    library, engine = await _attested_against_jazz(tmp_path)
+    scores = dict(engine._scores)
+    saved = (tmp_path / "cache.json").read_bytes()
+
+    library.now = UnansweringLibrary()
+    # To be asked again soon, which one unanswered probe is enough to tell.
+    assert await engine._attest_all("fp-loading")
+    assert library.now.asked == 1
+
+    assert engine._attested and engine._scores == scores
+    assert (tmp_path / "cache.json").read_bytes() == saved
+    assert engine.suggest(5, now=datetime(2026, 7, 6, 9, 0)).attested
+    # Untested, so the next pass asks again.
+    assert engine._cached_fp == "fp-jazz"
+
+
+@pytest.mark.asyncio
+async def test_a_search_that_answers_only_in_part_proves_nothing(
+    tmp_path, monkeypatch
+):
+    """Its search faltered during the run."""
+    monkeypatch.setattr("kalinka_server.suggestions._ATTEST_GAP_S", 0)
+    library, engine = await _attested_against_jazz(tmp_path)
+    scores = dict(engine._scores)
+
+    class Faltering(EmptyLibrary):
+        asked = 0
+
+        async def ai_search(self, query, offset=0, limit=50):
+            self.asked += 1
+            if 2 <= self.asked <= 4:
+                raise TimeoutError("Searcher did not answer in time")
+            return await super().ai_search(query, offset, limit)
+
+    library.now = Faltering()
+    assert not await engine._attest_all("fp-faltering")
+
+    assert engine._attested and engine._scores == scores
+    assert (tmp_path / "cache.json").exists()
+    assert engine._cached_fp == "fp-jazz"
+
+
+class UnreadableLibrary(SilentLibrary):
+    async def get_indexer_status(self):
+        raise RuntimeError("Database service unavailable")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("silent", [SilentLibrary, UnreadableLibrary])
+async def test_empty_answers_alone_do_not_make_a_library_empty(
+    tmp_path, monkeypatch, silent
+):
+    """Its own counts must say so too: an index that cannot be read answers
+    with nothing just as an empty one does."""
+    monkeypatch.setattr("kalinka_server.suggestions._ATTEST_GAP_S", 0)
+    library, engine = await _attested_against_jazz(tmp_path)
+    scores = dict(engine._scores)
+    saved = (tmp_path / "cache.json").read_bytes()
+
+    library.now = silent()
+    assert not await engine._attest_all("fp-silent")
+
+    assert engine._attested and engine._scores == scores
+    assert (tmp_path / "cache.json").read_bytes() == saved
+    assert engine._cached_fp == "fp-jazz"
+
+
+async def _until(reached, tries=300):
+    for _ in range(tries):
+        if reached():
+            return
+        await asyncio.sleep(0.01)
+
+
+def _refreshing(engine, monkeypatch):
+    """The engine's loop, left to wait the six hours between settled looks."""
+    monkeypatch.setattr("kalinka_server.suggestions._ATTEST_GAP_S", 0)
+    monkeypatch.setattr("kalinka_server.suggestions._STARTUP_DELAY_S", 0)
+    monkeypatch.setattr("kalinka_server.suggestions._BUSY_RECHECK_S", 0.01)
+    return asyncio.create_task(engine.refresh_loop())
+
+
+@pytest.mark.asyncio
+async def test_a_library_with_smart_search_off_keeps_its_scores_unasked(
+    tmp_path, monkeypatch
+):
+    class SwitchedOff(SilentLibrary):
+        asked = 0
+
+        def capabilities(self):
+            return frozenset()
+
+        async def ai_search(self, query, offset=0, limit=50):
+            self.asked += 1
+            return await super().ai_search(query, offset, limit)
+
+    monkeypatch.setattr("kalinka_server.suggestions._ATTEST_GAP_S", 0)
+    library, engine = await _attested_against_jazz(tmp_path)
+    scores = dict(engine._scores)
+    library.now = SwitchedOff()
+    engine._cached_fp = "another library"
+
+    refreshing = _refreshing(engine, monkeypatch)
+    await asyncio.sleep(0.1)
+    assert library.now.asked == 0
+    assert engine._attested and engine._scores == scores
+    assert (tmp_path / "cache.json").exists()
+
+    # Switched back on, it is tested without a restart.
+    library.now = FakeLibrary(genre="Metal")
+    await _until(lambda: engine._scores != scores)
+    refreshing.cancel()
+    assert engine._attested and engine._scores != scores
+
+
+@pytest.mark.asyncio
+async def test_a_search_that_was_not_up_is_asked_again_within_minutes(
+    tmp_path, monkeypatch
+):
+    """After a restore there are no saved scores to serve meanwhile."""
+    library = ChangingLibrary(UnansweringLibrary())
+    engine = _engine(library, tmp_path)
+
+    refreshing = _refreshing(engine, monkeypatch)
+    await _until(lambda: library.now.asked >= 3)
+    assert library.now.asked >= 3 and not engine._attested
+
+    library.now = FakeLibrary()
+    await _until(lambda: engine._attested)
+    refreshing.cancel()
+    assert engine._attested
+
+
+@pytest.mark.asyncio
+async def test_an_empty_library_is_tested_once_it_has_music(tmp_path, monkeypatch):
+    library = ChangingLibrary(EmptyLibrary())
+    engine = _engine(library, tmp_path)
+
+    refreshing = _refreshing(engine, monkeypatch)
+    await _until(lambda: engine._cached_fp is not None)
+    assert not engine._attested
+
+    library.now = FakeLibrary()
+    await _until(lambda: engine._attested)
+    refreshing.cancel()
+    assert engine._attested
+
+
+@pytest.mark.asyncio
+async def test_a_tested_library_is_left_alone_until_the_next_refresh(
+    tmp_path, monkeypatch
+):
+    class Growing(FakeLibrary):
+        asked = 0
+        analysed = 100
+
+        async def ai_search(self, query, offset=0, limit=50):
+            self.asked += 1
+            return await super().ai_search(query, offset, limit)
+
+        async def get_indexer_status(self):
+            return {"clap_audio": {"total": self.analysed, "done": self.analysed}}
+
+    library = Growing()
+    engine = _engine(library, tmp_path)
+
+    refreshing = _refreshing(engine, monkeypatch)
+    await _until(lambda: engine._attested)
+    library.analysed += 1
+    await asyncio.sleep(0.1)
+    refreshing.cancel()
+    assert library.asked == len(engine._candidates)
+
+
+@pytest.mark.asyncio
+async def test_scores_saved_for_another_library_do_not_outlive_a_retest(
+    tmp_path, monkeypatch
+):
+    """What a start finds when the music folders were removed meanwhile."""
+    monkeypatch.setattr("kalinka_server.suggestions._ATTEST_GAP_S", 0)
+    monkeypatch.setattr("kalinka_server.suggestions._STARTUP_DELAY_S", 0)
+    await _attested_against_jazz(tmp_path)
+
+    engine = _engine(EmptyLibrary(), tmp_path)
+    refreshing = asyncio.create_task(engine.refresh_loop())
+    for _ in range(200):
+        if not (tmp_path / "cache.json").exists():
+            break
+        await asyncio.sleep(0.01)
+    refreshing.cancel()
+
+    assert not engine._attested and engine._scores == {}
     assert not (tmp_path / "cache.json").exists()
 
 

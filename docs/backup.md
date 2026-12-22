@@ -53,7 +53,7 @@ The streamer compresses and encrypts the backup as it sends it. It does not writ
 
 Restore needs more space than download. Allow for the encrypted upload, the expanded files, an encrypted safety copy of the current data and 256 MiB of system headroom. Supervisor checks space before switching any live files. An unconfirmed upload expires after ten minutes. The maximum archive size and maximum expanded data size are each 16 GiB.
 
-Full recovery replaces all included data sets. A missing data set is cleared on the destination. Earlier archives made without artwork leave existing artwork intact. A custom Local Files database or artwork location requires a separate migration for full recovery.
+Full recovery replaces all included data sets. A missing data set is cleared on the destination. Earlier archives made without artwork leave existing artwork intact. Smart Search suggestions tested against the previous library are discarded, and tested again once the restored library has been analysed. A custom Local Files database or artwork location requires a separate migration for full recovery.
 
 Music files, downloaded models, plugin packages, separate plugin session files, Wi-Fi, SSH, operating system settings, device identity and both encryption keys stay out of the archive. The destination uses its own local settings key to protect restored credentials.
 
