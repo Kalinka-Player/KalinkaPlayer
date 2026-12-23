@@ -19,6 +19,8 @@ from concurrent.futures import Future, wait
 from dataclasses import dataclass
 from typing import BinaryIO, Callable, Optional, TypeVar
 
+from ..utils.worker import in_thread
+
 logger = logging.getLogger(__name__.split(".")[-1])
 
 #: How long a file waits for its next range before it is closed. A playing
@@ -43,20 +45,6 @@ def _after(delay_s: float, callback: Callable[[], None]) -> None:
     timer.name = "stream-readers"
     timer.daemon = True
     timer.start()
-
-
-def _in_thread(work: Callable[[], _T]) -> "Future[_T]":
-    """``work`` run on a thread of its own, which the waiter may give up on."""
-    outcome: Future = Future()
-
-    def run() -> None:
-        try:
-            outcome.set_result(work())
-        except BaseException as e:
-            outcome.set_exception(e)
-
-    threading.Thread(target=run, name="stream-reopen", daemon=True).start()
-    return outcome
 
 
 def _close_quietly(handle: BinaryIO) -> None:
@@ -241,7 +229,7 @@ class ReaderPool:
         @raise TimeoutError If it did not open in time. A file that opens
             afterwards is closed then.
         """
-        opening = _in_thread(lambda: self._open_at(path, position))
+        opening = in_thread("stream-reopen", lambda: self._open_at(path, position))
         if not wait([opening], timeout=self._reopen_timeout_s).done:
             opening.add_done_callback(_close_if_opened)
             raise TimeoutError(

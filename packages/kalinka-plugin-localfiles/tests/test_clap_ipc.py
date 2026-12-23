@@ -335,9 +335,11 @@ def _set_up(ai_search_enabled: bool, tmp_path):
         storage_source=None,
         scan_control=None,
         librarian_alive=None,
+        background_folders=False,
     ):
         assert scan_control is not None
         assert callable(librarian_alive)
+        assert background_folders
         captured["queues"] = (req, resp)
         return Mock()
 

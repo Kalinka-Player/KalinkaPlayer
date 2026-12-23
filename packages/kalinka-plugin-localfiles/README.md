@@ -1,5 +1,10 @@
 # My Library
 
+Kalinka starts while My Library checks the configured music folders in the
+background. Each folder becomes available for playback as its path is resolved
+and its storage is verified. If a drive is slow to mount, settings show
+**Checking music folders…** and the saved library remains available to browse.
+
 The local library indexes MP3, FLAC, WAV (`.wav`, `.wave`), Ogg Vorbis (`.ogg`, `.oga`), MP4 audio (`.m4a`, or `.alac` as some rippers name Apple Lossless), raw AAC (`.aac`), DSF (`.dsf`) and DSDIFF (`.dff`) files from local folders and configured network shares.
 
 The root offers **Folders** ("As on your storage"), **Albums**, **Artists**, **Tracks** and **Recently added**, followed by **Favourites** and **Playlists** when present. Folders keeps the existing `files` catalog ID and stays available before indexing; the music categories appear once tracks have been indexed. Albums, Artists, Tracks and Playlists browse alphabetically, ignoring case and accents.
