@@ -178,7 +178,12 @@ TEST(DsdCapabilities, ExactCombinationRequired) {
   EXPECT_EQ(refusal(caps, "disabled", 2822400, 2), DSD_DISABLED_ERROR);
   caps.formats.pop_back();
   EXPECT_EQ(refusal(caps, "native", 2822400, 2),
-            "This output cannot play DSD64 stereo as native DSD");
+            std::string("This output cannot play DSD64 stereo as native DSD") +
+                DSD_TRY_DOP);
+  caps.formats.front().bitsPerSample = 16;
+  EXPECT_EQ(refusal(caps, "native", 2822400, 2),
+            "This output cannot play DSD64 stereo as native DSD")
+      << "DoP would not fit";
   caps.access = DeviceAccess::Shared;
   EXPECT_EQ(refusal(caps, "dop", 2822400, 2), DSD_SHARED_OUTPUT_ERROR);
   EXPECT_EQ(refusal({DeviceAccess::Unknown, "No such device", {}}, "native",
@@ -241,7 +246,8 @@ TEST(DsdCapabilities, DirectPlaysOnlyNativelyAndNamesTheVolumeOnlyWhereItHelps) 
       << "Fixed output would not make it play";
   caps.formats.pop_back();
   EXPECT_EQ(direct(true, 2822400),
-            refused + "This output cannot play DSD64 stereo as native DSD")
+            refused + "This output cannot play DSD64 stereo as native DSD" +
+                DSD_TRY_DOP)
       << "a PCM-only card gets neither raw DSD nor DoP";
   caps.access = DeviceAccess::Shared;
   EXPECT_EQ(direct(false, 2822400), refused + DSD_SHARED_OUTPUT_ERROR);

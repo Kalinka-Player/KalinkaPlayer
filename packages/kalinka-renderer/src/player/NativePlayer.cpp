@@ -303,8 +303,9 @@ const Knob kOutputKnobs[] = {
      {},
      "Nothing in the renderer touches the samples. Room EQ is off, volume is "
      "the card's own control or Fixed output, and DSD tracks the DAC cannot "
-     "take as native DSD or DoP do not play. Switching it restarts the track "
-     "where it was.",
+     "take as native DSD or DoP do not play. Automatic never sends DoP: if "
+     "the DAC supports it but not native DSD, set DSD output to DoP. "
+     "Switching Direct output restarts the track where it was.",
      {},
      renderer_pb::CONFIG_IMPORTANCE_SIMPLE},
     {kSubwooferEnabled,
@@ -1840,7 +1841,8 @@ void NativePlayer::restrictToDirect(renderer_pb::ConfigSection &out) {
       {"output.dsd_mode",
        {"pcm", "Send native DSD when the DAC supports the track’s rate and the "
                "volume is Fixed output. Direct output converts nothing, so "
-               "other DSD tracks do not play. Never DoP."}},
+               "other DSD tracks do not play. Never DoP: choose that if "
+               "the DAC supports it but not native DSD."}},
   };
   for (auto &field : *out.mutable_fields()) {
     if (const auto choice = narrowed.find(field.path());

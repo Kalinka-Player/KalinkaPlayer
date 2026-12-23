@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 
 snd_pcm_format_t alsaFormat(AudioSampleFormat f) {
@@ -102,6 +103,37 @@ OutputCapabilities probeOutput(const std::string &device,
   return result;
 }
 
+namespace {
+
+std::optional<StreamAudioFormat> dopFormat(const OutputCapabilities &caps,
+                                           unsigned rate, unsigned channels) {
+  if (rate % 16 != 0)
+    return std::nullopt;
+  for (auto format : caps.formats) {
+    if (format.channels != channels || format.bitsPerSample < 24 ||
+        format.sampleRate != rate / 16)
+      continue;
+    switch (format.sampleFormat) {
+    case PCM24_LE:
+      format.sampleFormat = DOP24_LE;
+      break;
+    case PCM24_3LE:
+      format.sampleFormat = DOP24_3LE;
+      break;
+    case PCM32_LE:
+      format.sampleFormat = DOP32_LE;
+      break;
+    default:
+      continue;
+    }
+    format.dsdSampleRate = rate;
+    return format;
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
 StreamAudioFormat chooseDsdOutput(const OutputCapabilities &caps,
                                   const std::string &mode, unsigned rate,
                                   unsigned channels) {
@@ -121,34 +153,20 @@ StreamAudioFormat chooseDsdOutput(const OutputCapabilities &caps,
     throw std::runtime_error(DSD_SHARED_OUTPUT_ERROR);
   if (caps.access != DeviceAccess::Exclusive)
     throw std::runtime_error("Output device unavailable: " + caps.error);
-  for (const auto &f : caps.formats) {
-    if (f.channels != channels)
-      continue;
-    if (mode != "dop" && isDsd(f.sampleFormat) && f.dsdSampleRate == rate)
-      return f;
-    if (mode == "dop" && !isDsd(f.sampleFormat) && f.bitsPerSample >= 24 &&
-        rate % 16 == 0 && f.sampleRate == rate / 16) {
-      auto format = f;
-      switch (f.sampleFormat) {
-      case PCM24_LE:
-        format.sampleFormat = DOP24_LE;
-        break;
-      case PCM24_3LE:
-        format.sampleFormat = DOP24_3LE;
-        break;
-      case PCM32_LE:
-        format.sampleFormat = DOP32_LE;
-        break;
-      default:
-        continue;
-      }
-      format.dsdSampleRate = rate;
-      return format;
-    }
+  const auto dop = dopFormat(caps, rate, channels);
+  const auto refused = "This output cannot play " + dsdRateName(rate) +
+                       (channels == 1 ? " mono" : " stereo") + " as ";
+  if (mode == "dop") {
+    if (dop)
+      return *dop;
+    throw std::runtime_error(refused + "DoP");
   }
-  throw std::runtime_error("This output cannot play " + dsdRateName(rate) +
-                           (channels == 1 ? " mono" : " stereo") + " as " +
-                           (mode == "dop" ? "DoP" : "native DSD"));
+  for (const auto &f : caps.formats) {
+    if (f.channels == channels && isDsd(f.sampleFormat) &&
+        f.dsdSampleRate == rate)
+      return f;
+  }
+  throw std::runtime_error(refused + "native DSD" + (dop ? DSD_TRY_DOP : ""));
 }
 
 StreamAudioFormat
