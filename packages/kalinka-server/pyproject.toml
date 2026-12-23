@@ -50,6 +50,8 @@ dependencies = [
     # Renderer protocol (renderer_ws_handler.py). The committed generated
     # bindings (renderer_proto/) pin the runtime floor; `make proto` regenerates.
     "protobuf>=7.35,<8",
+    # Connects to the transcoder (transcoder_client.py). >=15: `proxy`.
+    "websockets>=15,<18",
     # >=3.14: InputModule.capabilities, which the module listing reports, and
     # ModuleCapability.CATALOGS among its values.
     # >=3.15: Track exposes track_number and disc_number in API responses.

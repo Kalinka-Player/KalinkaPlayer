@@ -9,8 +9,8 @@
 #include <string>
 #include <vector>
 
-namespace kalinka::renderer::v1 {
-class TranscodeOpen;
+namespace kalinka::transcoder::v1 {
+class Open;
 }
 
 /// Who a share is read as; an empty username is a guest.
@@ -40,9 +40,8 @@ struct TranscodeRequest {
   TranscodeOutput output;
 };
 
-/// The URI schemes and media types this build takes, as Hello states them.
+/// The URI schemes a source may have.
 const std::vector<std::string> &sourceSchemes();
-const std::vector<std::string> &outputMediaTypes();
 const char *mediaTypeOf(OutputCodec codec);
 
 /**
@@ -52,4 +51,4 @@ const char *mediaTypeOf(OutputCodec codec);
  * never quotes the URI, which can carry a signed query.
  */
 std::expected<TranscodeRequest, std::string>
-parseTranscode(const kalinka::renderer::v1::TranscodeOpen &open);
+parseTranscode(const kalinka::transcoder::v1::Open &open);

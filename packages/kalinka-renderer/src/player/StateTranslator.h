@@ -6,7 +6,6 @@
 
 #include "../native_player/AlsaVolumeControl.h"
 #include "../native_player/PlaybackEvents.h"
-#include "../native_player/SignalPath.h"
 #include "../native_player/StreamState.h"
 #include "../native_player/dsp/output/LevelMeter.h"
 #include "kalinka/renderer/v1/renderer.pb.h"
@@ -32,17 +31,11 @@ kalinka::renderer::v1::VolumeBackend toProto(VolumeBackend backend);
 
 kalinka::renderer::v1::DeviceAccess toProto(DeviceAccess access);
 
-void fillAudioFormat(const StreamAudioFormat &format,
-                     kalinka::renderer::v1::AudioFormat &out);
-
 void fillDeviceInfo(const DeviceInfo &device,
                     kalinka::renderer::v1::DeviceInfo &out);
 
 void fillVolume(const VolumeState &volume,
                 kalinka::renderer::v1::VolumeState &out);
-
-void fillSignalPath(const SignalPath &path,
-                    kalinka::renderer::v1::SignalPath &out);
 
 /// @param sourceToken The source @p event concerns, when it concerns one.
 /// @return false for a kind the protocol has no event for.

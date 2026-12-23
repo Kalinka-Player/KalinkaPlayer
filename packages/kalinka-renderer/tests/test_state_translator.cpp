@@ -4,9 +4,10 @@
 #include <string>
 
 #include "player/StateTranslator.h"
+#include "protocol/AudioMessages.h"
 
 namespace renderer_pb = kalinka::renderer::v1;
-using state_translator::fillAudioFormat;
+using audio_messages::fillAudioFormat;
 using state_translator::fillPlaybackStateChanged;
 using state_translator::fillVolume;
 using state_translator::toProto;
@@ -115,7 +116,7 @@ TEST(StateTranslator, NegativePositionIsClampedNotWrapped) {
 }
 
 TEST(StateTranslator, FormatCarriesEveryField) {
-  renderer_pb::AudioFormat out;
+  kalinka::audio::v1::AudioFormat out;
   fillAudioFormat(StreamAudioFormat{44100, 2, 16, AudioSampleFormat::PCM16_LE},
                   out);
 
@@ -279,9 +280,9 @@ TEST(StateTranslator, VolumeCarriesEveryField) {
 }
 
 TEST(StateTranslator, ASignalPathKeepsItsStepsInOrder) {
-  renderer_pb::SignalPath out;
+  kalinka::audio::v1::SignalPath out;
   out.add_steps()->set_kind("stale");
-  state_translator::fillSignalPath(
+  audio_messages::fillSignalPath(
       {{{"dsd_to_pcm", "DSD to PCM", "DSD64 to 176.4 kHz, 30 kHz filter"},
         {"dither", "Dither", "TPDF at 24 bits"}},
        0.25},

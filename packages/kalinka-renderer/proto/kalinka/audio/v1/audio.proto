@@ -1,0 +1,50 @@
+// What the renderer's and the transcoder's protocols both say about audio.
+// Neither protocol knows of the other; a message belongs here only when both
+// carry it. Field numbers are never reused.
+
+syntax = "proto3";
+
+package kalinka.audio.v1;
+
+option optimize_for = LITE_RUNTIME;
+
+message AudioFormat {
+  uint32 sample_rate_hz = 1;
+  uint32 channels = 2;
+  uint32 bits_per_sample = 3;
+  string sample_format = 4;  // sampleFormatToString(), e.g. "S24_LE"
+
+  reserved 5, 6, 7;
+  reserved "stream_kind", "stream_size_units", "duration_ms";
+}
+
+// A track in a seekable image. Both boundaries count decoded sample frames.
+message FrameRange {
+  uint64 start_frame = 1;
+  uint64 end_frame = 2;  // exclusive
+  uint32 sample_rate_hz = 3;
+}
+
+// One step the decoded samples are taken through on their way out.
+message SignalStep {
+  // Stable, for a client to key on: "dsd_to_pcm", "resample", "dither".
+  string kind = 1;
+  // For a listener: "DSD to PCM".
+  string name = 2;
+  // How it is set, for a listener: "DSD64 to 176.4 kHz, 30 kHz filter".
+  string summary = 3;
+  // Every sample leaves the step with the value it came in with, at most
+  // zero-padded into a wider integer container. Unset means it alters them,
+  // as every step from a renderer older than the field does.
+  bool bit_perfect = 4;
+}
+
+// What is done to the samples after the decoder, in order: every format change
+// and every computation, a renderer's software volume included. A path whose
+// steps are all bit_perfect puts out what was decoded.
+message SignalPath {
+  repeated SignalStep steps = 1;
+  // Audio the processing holds back ahead of what is heard, in milliseconds.
+  // Zero from a transcoder, whose output starts where the track does.
+  double latency_ms = 2;
+}

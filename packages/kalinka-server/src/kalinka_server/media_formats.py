@@ -20,7 +20,7 @@ DSD = "audio/dsd"
 MUSEPACK = "audio/x-musepack"
 DASH = "application/dash+xml"
 
-# The names the native renderer takes for each container (NativePlayer.cpp).
+# The names the native renderer takes for each container (AudioFormat.cpp).
 _ALIASES = {
     DASH: DASH,
     MP4: MP4,

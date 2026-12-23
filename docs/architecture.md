@@ -16,7 +16,7 @@ packages/
 
 Plugins are ordinary Python packages discovered at runtime via package metadata. You can add or remove functionality without touching the server core. To create your own, start from the cookiecutter template under [`template/cookiecutter-kalinka-plugin/`](../template/cookiecutter-kalinka-plugin/) and read its README. Plugin Debian packaging conventions are documented in [`plugin-deb-packaging.md`](plugin-deb-packaging.md).
 
-A transcoder is a separate process on the server's own machine that reads a track, converts it and serves the result over HTTP. It registers with the server as a renderer does, on `/transcoder/ws` and in the same protobuf messages, and server code opens a transcode through [`TranscoderRegistry`](../packages/kalinka-server/src/kalinka_server/transcoders.py). Nothing uses it yet: playback and My Library work as they did without one. See its [README](../packages/kalinka-transcoder/README.md).
+The transcoder is a separate process on the server's own machine that reads a track, converts it and serves the result over HTTP. It listens on a fixed localhost port and never calls anyone: the server connects to it, in a [protocol of its own](../packages/kalinka-transcoder/proto/kalinka/transcoder/v1/transcoder.proto), when server code first opens a stream through [`TranscoderClient`](../packages/kalinka-server/src/kalinka_server/transcoder_client.py). A renderer knows nothing of it, and plays such a stream like any other URL. That URL works on the server's machine only. Nothing uses it yet: playback and My Library work as they did without one. See its [README](../packages/kalinka-transcoder/README.md).
 
 ## Where the audio comes from
 

@@ -308,8 +308,7 @@ std::vector<SignalStep> OutputStage::describe(const StreamAudioFormat &decoded,
   const bool floatOut = isFloat(output.sampleFormat);
 
   if (expandedChannels(source) != source.channels)
-    steps.push_back({signal_step::kChannels, "Mono on both channels",
-                     "Each sample copied to left and right"});
+    steps.push_back(signal_step::monoOnBoth());
   if (integerIn && (computes || floatOut))
     steps.push_back(signal_step::toFloat(source));
   if (active)
@@ -332,8 +331,7 @@ std::vector<SignalStep> OutputStage::describe(const StreamAudioFormat &decoded,
     steps.push_back({signal_step::kPreamp, "Headroom",
                      std::format("{:+.2f} dB", preampDb)});
   if (dsdRaised)
-    steps.push_back({signal_step::kDsdGain, "DSD gain",
-                     std::format("{:+.1f} dB", 20 * std::log10(gain))});
+    steps.push_back(signal_step::dsdGain(gain));
   if (softwareVolume)
     steps.push_back({signal_step::kVolume, "Software volume",
                      attenuated ? "Below full: samples scaled"
@@ -381,13 +379,8 @@ std::vector<SignalStep> OutputStage::describe(const StreamAudioFormat &decoded,
                             ? choice.bits
                             : output.bitsPerSample;
       const auto room = unsigned(sampleBits(output.sampleFormat));
-      steps.push_back({signal_step::kDither, "Dither",
-                       std::format("TPDF at {} bits", bits)});
-      steps.push_back(
-          {signal_step::kInteger, "Back to integer",
-           std::format("64-bit float rounded to {}-bit{}", bits,
-                       room > bits ? std::format(", zero-padded to {}-bit", room)
-                                   : "")});
+      const auto rounded = signal_step::toInteger(bits, room);
+      steps.insert(steps.end(), rounded.begin(), rounded.end());
     }
   } else if (const auto moved = signal_step::container(source, output)) {
     steps.push_back(*moved);

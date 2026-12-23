@@ -8,6 +8,7 @@ import asyncio
 import ipaddress
 import logging
 import re
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -17,11 +18,6 @@ from kalinka_plugin_sdk.direct_playback import OutputCapabilities
 from kalinka_plugin_sdk.events import RendererOutputDevice
 
 from .config_model import KalinkaConfig
-from .envelope_link import (
-    PROTOCOL_VERSION,
-    EnvelopeLink,
-    agreed_version,
-)
 from .media_formats import MediaFormat, PlayableFormats
 from .netutils import server_base_url
 from .renderer_capabilities import DspCapabilities, RendererCapabilities
@@ -32,8 +28,14 @@ from .renderer_registry import RendererRegistry
 from .renderer_sessions import CloseReason, SessionPool
 from .renderer_state import StateChange
 from .renderer_upgrade import RendererUpgradeService
+from .server_identity import get_server_id
+from .version import get_rest_api_version, get_version
 
 logger = logging.getLogger(__name__.split(".")[-1])
+
+# Renderer protocol version this Core speaks; independent of REST_API_VERSION.
+MIN_PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 
 INBOX_SIZE = 256
 
@@ -53,24 +55,20 @@ def _kind_name(kind: int) -> str:
     return pb.RendererKind.Name(kind).removeprefix("RENDERER_KIND_").lower()
 
 
-def local_machine_id() -> str:
-    """This machine's identity as a peer on it states it; empty when it has
-    none, or only a placeholder that other machines share."""
-    try:
-        machine_id = Path("/etc/machine-id").read_text().strip()
-    except OSError:
-        return ""
-    usable = re.fullmatch("[0-9a-f]{32}", machine_id) and machine_id != "0" * 32
-    return machine_id if usable else ""
-
-
 def runs_here(machine_id: str) -> bool:
     """Only a shared machine identity exempts a renderer from the upgrade gate.
 
     Older renderers without it go first and must confirm their new version;
     neither a proxy's address nor a shared default hostname proves locality.
     """
-    return bool(machine_id) and machine_id == local_machine_id()
+    if len(machine_id) != 32 or not all(c in "0123456789abcdef" for c in machine_id):
+        return False
+    if machine_id == "0" * 32:
+        return False
+    try:
+        return machine_id == Path("/etc/machine-id").read_text().strip()
+    except OSError:
+        return False
 
 
 def lan_address(host: Optional[str]) -> Optional[str]:
@@ -123,11 +121,42 @@ def _capabilities(capabilities: pb.Capabilities) -> RendererCapabilities:
     )
 
 
-class RendererSession(EnvelopeLink, RendererLink):
+class RendererSession(RendererLink):
     """Send side of one renderer connection; held by the registry.
 
     Implements :class:`RendererLink`, which is all anyone outside this module
     sees of it."""
+
+    def __init__(self, websocket: WebSocket):
+        self._websocket = websocket
+        self._out_id = 0
+        self._send_lock = asyncio.Lock()
+
+    def next_message_id(self) -> int:
+        self._out_id += 1
+        return self._out_id
+
+    def _envelope(self, message_id: int | None = None) -> pb.Envelope:
+        env = pb.Envelope()
+        env.message_id = (
+            message_id if message_id is not None else self.next_message_id()
+        )
+        return env
+
+    async def _send(self, env: pb.Envelope) -> None:
+        async with self._send_lock:
+            await self._websocket.send_bytes(env.SerializeToString())
+
+    async def send_welcome(self, config: KalinkaConfig, version: int) -> None:
+        env = self._envelope()
+        welcome = env.welcome
+        welcome.protocol_version = version
+        welcome.server_id = get_server_id()
+        welcome.server_name = config.server.service_name
+        welcome.server_version = get_version()
+        welcome.api_version = get_rest_api_version()
+        welcome.server_time_unix_ms = int(time.time() * 1000)
+        await self._send(env)
 
     async def send_session_open(
         self,
@@ -186,6 +215,23 @@ class RendererSession(EnvelopeLink, RendererLink):
             reason, pb.SessionClose.REASON_CLOSED_BY_SERVER
         )
         await self._send(env)
+
+    async def send_goodbye(self, reason, detail: str) -> None:
+        env = self._envelope()
+        env.goodbye.reason = reason
+        env.goodbye.detail = detail
+        await self._send(env)
+
+    async def replace(self) -> None:
+        """Retire this session in favour of a newer connection."""
+        try:
+            await self.send_goodbye(
+                pb.Goodbye.REASON_REPLACED,
+                "another connection registered this renderer_id",
+            )
+            await self._websocket.close()
+        except Exception:
+            pass  # the old link may already be dead
 
 
 async def handle_renderer_connection(
@@ -257,8 +303,8 @@ async def handle_renderer_connection(
                     f"'{hello.friendly_name}' (id={hello.renderer_id})"
                 )
                 versions = hello.protocol_versions
-                version = agreed_version(versions)
-                compatible = version is not None
+                version = min(versions.max, PROTOCOL_VERSION)
+                compatible = max(versions.min, MIN_PROTOCOL_VERSION) <= version
                 if not compatible:
                     # Hanging up would hide it from every client, leaving a
                     # shell on its own machine as the only way to upgrade it.
@@ -303,7 +349,7 @@ async def handle_renderer_connection(
                 # Sent either way: the version it names is what tells an
                 # incompatible renderer what it has to become.
                 await session.send_welcome(
-                    config, version if version is not None else PROTOCOL_VERSION
+                    config, version if compatible else PROTOCOL_VERSION
                 )
                 if not compatible:
                     continue

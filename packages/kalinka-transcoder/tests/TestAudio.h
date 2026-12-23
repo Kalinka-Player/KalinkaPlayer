@@ -92,7 +92,7 @@ inline Decoded decodeFlac(const Bytes &flac) {
 inline Bytes transcodeAll(const TranscodeRequest &request) {
   Transcode transcode(request, {});
   Bytes out;
-  while (transcode.next(out)) {
+  while (transcode.next(out, {})) {
   }
   return out;
 }

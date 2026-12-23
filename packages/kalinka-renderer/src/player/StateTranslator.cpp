@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <variant>
 
+#include "../protocol/AudioMessages.h"
+
 namespace renderer_pb = kalinka::renderer::v1;
 
 namespace state_translator {
@@ -65,16 +67,8 @@ renderer_pb::VolumeBackend toProto(VolumeBackend backend) {
   return renderer_pb::VOLUME_BACKEND_UNSPECIFIED;
 }
 
-void fillAudioFormat(const StreamAudioFormat &format,
-                     renderer_pb::AudioFormat &out) {
-  out.set_sample_rate_hz(format.sampleRate);
-  out.set_channels(format.channels);
-  out.set_bits_per_sample(format.bitsPerSample);
-  out.set_sample_format(sampleFormatToString(format.sampleFormat));
-}
-
 void fillDeviceInfo(const DeviceInfo &device, renderer_pb::DeviceInfo &out) {
-  fillAudioFormat(device.format, *out.mutable_format());
+  audio_messages::fillAudioFormat(device.format, *out.mutable_format());
   out.set_access(toProto(device.access));
 }
 
@@ -89,18 +83,6 @@ void fillVolume(const VolumeState &volume, renderer_pb::VolumeState &out) {
     out.add_db_values(db);
   }
   out.set_control_mode(volume.controlMode);
-}
-
-void fillSignalPath(const SignalPath &path, renderer_pb::SignalPath &out) {
-  out.clear_steps();
-  for (const SignalStep &step : path.steps) {
-    renderer_pb::SignalStep *added = out.add_steps();
-    added->set_kind(step.kind);
-    added->set_name(step.name);
-    added->set_summary(step.summary);
-    added->set_bit_perfect(step.bitPerfect);
-  }
-  out.set_latency_ms(path.latencyMs);
 }
 
 namespace {
@@ -173,12 +155,7 @@ void fillPlaybackStateChanged(const StreamState &state,
     // what reached the output.
     const auto decoded =
         state.streamInfo->decodedFormat.value_or(state.streamInfo->format);
-    fillAudioFormat(decoded, *out.mutable_format());
-    if (decoded.dsdSampleRate) {
-      out.mutable_format()->set_sample_rate_hz(decoded.dsdSampleRate);
-      out.mutable_format()->set_bits_per_sample(1);
-      out.mutable_format()->set_sample_format("DSD");
-    }
+    audio_messages::fillDecodedFormat(decoded, *out.mutable_format());
     if (const auto duration = state.streamInfo->durationMs()) {
       out.set_duration_ms(*duration);
     }

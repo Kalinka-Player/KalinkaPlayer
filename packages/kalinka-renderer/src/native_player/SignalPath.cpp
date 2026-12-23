@@ -1,5 +1,6 @@
 #include "SignalPath.h"
 
+#include <cmath>
 #include <format>
 #include <utility>
 
@@ -23,6 +24,30 @@ SignalStep toFloat(const StreamAudioFormat &from, std::string_view purpose) {
   return {kFloat, "64-bit float", std::move(summary), true};
 }
 
+SignalStep monoOnBoth() {
+  return {kChannels, "Mono on both channels",
+          "Each sample copied to left and right"};
+}
+
+SignalStep dsdGain(double gain) {
+  return {kDsdGain, "DSD gain",
+          std::format("{:+.1f} dB", 20 * std::log10(gain))};
+}
+
+std::array<SignalStep, 2> toInteger(unsigned bits, unsigned room) {
+  return {
+      {{kDither, "Dither", std::format("TPDF at {} bits", bits)},
+       {kInteger, "Back to integer",
+        std::format("64-bit float rounded to {}-bit{}", bits,
+                    room > bits ? std::format(", zero-padded to {}-bit", room)
+                                : "")}}};
+}
+
+SignalStep zeroPadding(unsigned bits, unsigned room) {
+  return {kZeroPadding, "Zero-padding",
+          std::format("{}-bit into {}-bit", bits, room), true};
+}
+
 std::optional<SignalStep> container(const StreamAudioFormat &from,
                                     const StreamAudioFormat &to) {
   if (from.sampleFormat == to.sampleFormat || isFloat(from.sampleFormat) ||
@@ -32,8 +57,7 @@ std::optional<SignalStep> container(const StreamAudioFormat &from,
   const unsigned bits = significantBits(from);
   const auto room = unsigned(sampleBits(to.sampleFormat));
   if (room > bits)
-    return SignalStep{kZeroPadding, "Zero-padding",
-                      std::format("{}-bit into {}-bit", bits, room), true};
+    return zeroPadding(bits, room);
   return SignalStep{kRepack, "Repacked",
                     std::format("{}-bit, {} bytes to {}", bits,
                                 sampleSize(from.sampleFormat),

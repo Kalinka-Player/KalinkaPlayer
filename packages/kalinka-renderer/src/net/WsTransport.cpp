@@ -24,10 +24,8 @@ websocket::stream_base::timeout wsTimeouts() {
 }  // namespace
 
 WsTransport::WsTransport(asio::io_context &ioc, CoreEndpoint endpoint,
-                         std::chrono::milliseconds initialRetryDelay,
-                         std::string path)
-    : ioc_(ioc), endpoint_(std::move(endpoint)), path_(std::move(path)),
-      resolver_(ioc),
+                         std::chrono::milliseconds initialRetryDelay)
+    : ioc_(ioc), endpoint_(std::move(endpoint)), resolver_(ioc),
       retryTimer_(ioc), closeTimer_(ioc),
       initialRetryDelay_(initialRetryDelay), retryDelay_(initialRetryDelay) {}
 
@@ -63,7 +61,7 @@ void WsTransport::connect() {
                   self->endpoint_.host + ":" +
                   std::to_string(self->endpoint_.port);
               self->ws_->async_handshake(
-                  host, self->path_, [self, gen](beast::error_code ec) {
+                  host, "/renderer/ws", [self, gen](beast::error_code ec) {
                     if (self->stopping_ || gen != self->generation_) return;
                     if (ec) return self->fail("ws handshake", ec);
                     self->up_ = true;

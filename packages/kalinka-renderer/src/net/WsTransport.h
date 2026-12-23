@@ -42,14 +42,9 @@ public:
     std::function<void()> onDown;
   };
 
-  /// The Core's endpoint for renderers.
-  static constexpr const char *kRendererPath = "/renderer/ws";
-
-  /// @param path The Core's WebSocket endpoint to register at.
   WsTransport(boost::asio::io_context &ioc, CoreEndpoint endpoint,
               std::chrono::milliseconds initialRetryDelay =
-                  std::chrono::seconds(1),
-              std::string path = kRendererPath);
+                  std::chrono::seconds(1));
 
   /// Must be called once, before start().
   void bind(Events events);
@@ -99,7 +94,6 @@ private:
 
   boost::asio::io_context &ioc_;
   CoreEndpoint endpoint_;
-  const std::string path_;
   Events events_;
 
   boost::asio::ip::tcp::resolver resolver_;

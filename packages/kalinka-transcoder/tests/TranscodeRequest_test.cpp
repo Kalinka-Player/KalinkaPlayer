@@ -1,15 +1,15 @@
 #include "TranscodeRequest.h"
 
-#include "kalinka/renderer/v1/renderer.pb.h"
+#include "kalinka/transcoder/v1/transcoder.pb.h"
 
 #include <gtest/gtest.h>
 
-namespace renderer_pb = kalinka::renderer::v1;
+namespace transcoder_pb = kalinka::transcoder::v1;
 
 namespace {
-renderer_pb::TranscodeOpen opening(const std::string &uri,
-                                   const std::string &mime = "audio/flac") {
-  renderer_pb::TranscodeOpen open;
+transcoder_pb::Open opening(const std::string &uri,
+                            const std::string &mime = "audio/flac") {
+  transcoder_pb::Open open;
   open.mutable_source()->set_uri(uri);
   open.mutable_source()->set_mime_type(mime);
   open.mutable_output()->set_media_type("audio/flac");
@@ -17,7 +17,7 @@ renderer_pb::TranscodeOpen opening(const std::string &uri,
 }
 } // namespace
 
-TEST(TranscodeRequest, TakesEveryAnnouncedScheme) {
+TEST(TranscodeRequest, TakesEveryScheme) {
   for (const auto &scheme : sourceSchemes())
     EXPECT_TRUE(parseTranscode(opening(scheme + "://host/share/a.flac")))
         << scheme;
@@ -30,8 +30,8 @@ TEST(TranscodeRequest, CarriesWhatWasAskedFor) {
   range.set_start_frame(10);
   range.set_end_frame(20);
   range.set_sample_rate_hz(44100);
-  open.mutable_smb()->set_username("me");
-  open.mutable_smb()->set_password("secret");
+  open.mutable_source()->mutable_smb()->set_username("me");
+  open.mutable_source()->mutable_smb()->set_password("secret");
   open.mutable_output()->set_media_type("audio/wav");
   open.mutable_output()->set_sample_rate_hz(48000);
   open.mutable_output()->set_bits_per_sample(32);

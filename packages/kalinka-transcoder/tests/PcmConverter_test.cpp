@@ -93,3 +93,37 @@ TEST(PcmConverter, RefusesALayoutItCannotMix) {
   EXPECT_THROW(PcmConverter({44100, 6, 16, PCM16_LE}, {44100, 2, 16}),
                std::runtime_error);
 }
+
+namespace {
+std::vector<std::string> kinds(const PcmConverter &converter) {
+  std::vector<std::string> kinds;
+  for (const auto &step : converter.describe())
+    kinds.push_back(step.kind);
+  return kinds;
+}
+using Kinds = std::vector<std::string>;
+} // namespace
+
+TEST(PcmConverterDescription, NamesEveryStepAndNoOther) {
+  const StreamAudioFormat cd{44100, 2, 16, PCM16_LE};
+  EXPECT_EQ(kinds({cd, {44100, 2, 16}}), Kinds{});
+  EXPECT_EQ(kinds({cd, {44100, 2, 24}}), Kinds{"zero_padding"});
+  EXPECT_EQ(kinds({cd, {48000, 1, 16}}),
+            (Kinds{"float", "channels", "resample", "dither", "integer"}));
+  EXPECT_EQ(kinds({{44100, 1, 16, PCM16_LE}, {44100, 2, 16}}),
+            Kinds{"channels"});
+  EXPECT_EQ(kinds({{96000, 2, 24, PCM24_LE}, {96000, 2, 16}}),
+            (Kinds{"float", "dither", "integer"}));
+  EXPECT_EQ(kinds({{176400, 2, 64, PCM_FLOAT64_LE}, {176400, 2, 24}, 2.0}),
+            (Kinds{"dsd_gain", "dither", "integer"}));
+}
+
+TEST(PcmConverterDescription, IsBitPerfectOnlyWhenEverySampleStays) {
+  const StreamAudioFormat cd{44100, 2, 16, PCM16_LE};
+  const auto padded = PcmConverter(cd, {44100, 2, 24}).describe();
+  EXPECT_TRUE(padded[0].bitPerfect);
+  EXPECT_EQ(padded[0].summary, "16-bit into 24-bit");
+  const auto resampled = PcmConverter(cd, {48000, 2, 16}).describe();
+  EXPECT_EQ(resampled[1].summary, "44.1 kHz to 48 kHz");
+  EXPECT_FALSE(resampled[1].bitPerfect);
+}

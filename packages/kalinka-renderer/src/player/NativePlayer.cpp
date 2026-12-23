@@ -23,6 +23,7 @@
 #include "../native_player/dsp/fir/FirImpulse.h"
 #include "../native_player/dsp/fir/LiveFir.h"
 #include "../native_player/dsp/output/PlanarPcm.h"
+#include "../protocol/AudioMessages.h"
 #include "StateTranslator.h"
 
 namespace asio = boost::asio;
@@ -1308,7 +1309,7 @@ void NativePlayer::onStreamState(const StreamState &state) {
   state_translator::fillPlaybackStateChanged(state, tokenFor(state.streamId),
                                              nowUnixMs(), *changed);
   if (const auto path = signalPathOf(state)) {
-    state_translator::fillSignalPath(*path, *changed->mutable_signal_path());
+    audio_messages::fillSignalPath(*path, *changed->mutable_signal_path());
   }
   if (state.state == AudioGraphNodeState::STOPPED && interruptPending_) {
     changed->set_interrupted(true);
@@ -1934,7 +1935,7 @@ void NativePlayer::fillSnapshot(renderer_pb::StateSnapshot &out) const {
     out.set_duration_ms(translated.duration_ms());
   }
   if (const auto path = signalPathOf(state)) {
-    state_translator::fillSignalPath(*path, *out.mutable_signal_path());
+    audio_messages::fillSignalPath(*path, *out.mutable_signal_path());
   }
   state_translator::fillVolume(player_->getVolume(), *out.mutable_volume());
   for (const TrackedSource &tracked : sources_) {

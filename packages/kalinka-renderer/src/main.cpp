@@ -84,12 +84,21 @@ bool parseArgs(int argc, char **argv, Options &opts) {
     } else if (arg == "--server") {
       const char *v = value();
       if (!v) return false;
-      auto server = parseServer(v);
-      if (!server) {
+      const std::string hostPort = v;
+      const auto colon = hostPort.rfind(':');
+      if (colon == std::string::npos || colon == 0 ||
+          colon + 1 == hostPort.size()) {
         std::fprintf(stderr, "--server expects host:port, got '%s'\n", v);
         return false;
       }
-      opts.staticServers.push_back(std::move(*server));
+      const int port = std::atoi(hostPort.c_str() + colon + 1);
+      if (port <= 0 || port > 65535) {
+        std::fprintf(stderr, "Invalid port in '%s'\n", v);
+        return false;
+      }
+      const std::string host = hostPort.substr(0, colon);
+      opts.staticServers.push_back(
+          CoreEndpoint{hostPort, host, static_cast<uint16_t>(port), hostPort});
     } else if (arg == "--help" || arg == "-h") {
       usage(argv[0]);
       std::exit(0);
