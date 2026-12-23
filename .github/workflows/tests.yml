@@ -23,6 +23,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       renderer: ${{ steps.diff.outputs.renderer }}
+      transcoder: ${{ steps.diff.outputs.transcoder }}
       playqueue: ${{ steps.diff.outputs.playqueue }}
     steps:
       - uses: actions/checkout@v4
@@ -36,12 +37,15 @@ jobs:
           set -euo pipefail
           if [ "$EVENT" != pull_request ]; then
             echo renderer=true >> "$GITHUB_OUTPUT"
+            echo transcoder=true >> "$GITHUB_OUTPUT"
             echo playqueue=true >> "$GITHUB_OUTPUT"
             exit 0
           fi
           changed="$(git diff --name-only "origin/$BASE_REF...HEAD")"
           touched() { grep -qE "$1" <<<"$changed" && echo true || echo false; }
           echo "renderer=$(touched '^packages/kalinka-renderer/')" >> "$GITHUB_OUTPUT"
+          # It is built from the renderer's sources.
+          echo "transcoder=$(touched '^packages/kalinka-(renderer|transcoder)/')" >> "$GITHUB_OUTPUT"
           echo "playqueue=$(touched '^packages/kalinka-server/(src/kalinka_server/playqueue|tests/test_playqueue)')" >> "$GITHUB_OUTPUT"
 
   python:
@@ -128,5 +132,30 @@ jobs:
         run: |
           cmake -S packages/kalinka-renderer -B build/tests -G Ninja -DCMAKE_BUILD_TYPE=Debug
           cmake --build build/tests --target kalinka-renderer-tests
+      - name: Run the tests
+        run: ctest --test-dir build/tests --output-on-failure
+
+  transcoder:
+    name: Transcoder tests
+    needs: changes
+    if: needs.changes.outputs.transcoder == 'true'
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 40
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates build-essential cmake ninja-build pkg-config libboost-dev libcurlpp-dev libssl-dev libcurl4-openssl-dev \
+            libflac++-dev libvorbis-dev libxml2-dev libfaad-dev libmpcdec-dev libsoxr-dev libspdlog-dev libfmt-dev protobuf-compiler libprotobuf-dev \
+            libhwy-dev libgtest-dev
+      - name: Build the tests
+        run: |
+          cmake -S packages/kalinka-transcoder -B build/tests -G Ninja -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build/tests
       - name: Run the tests
         run: ctest --test-dir build/tests --output-on-failure

@@ -6,6 +6,7 @@ The core, the plugins and the renderer each live in their own package. A rendere
 packages/
 ├── kalinka-server            # Core server, REST/WS API, queue, config (pure Python)
 ├── kalinka-renderer          # Network audio renderer: native ALSA player (C++)
+├── kalinka-transcoder        # Converts tracks and serves them over HTTP, for the server (C++)
 ├── kalinka-plugin-sdk        # Shared plugin interface & helpers (mandatory dependency)
 ├── kalinka-plugin-localfiles # My Library: indexer, enricher, embedder, searcher (most complete)
 ├── kalinka-plugin-jamendo    # Jamendo streaming source (Creative-Commons catalog)
@@ -14,6 +15,8 @@ packages/
 ```
 
 Plugins are ordinary Python packages discovered at runtime via package metadata. You can add or remove functionality without touching the server core. To create your own, start from the cookiecutter template under [`template/cookiecutter-kalinka-plugin/`](../template/cookiecutter-kalinka-plugin/) and read its README. Plugin Debian packaging conventions are documented in [`plugin-deb-packaging.md`](plugin-deb-packaging.md).
+
+A transcoder is a separate process on the server's own machine that reads a track, converts it and serves the result over HTTP. It registers with the server as a renderer does, on `/transcoder/ws` and in the same protobuf messages, and server code opens a transcode through [`TranscoderRegistry`](../packages/kalinka-server/src/kalinka_server/transcoders.py). Nothing uses it yet: playback and My Library work as they did without one. See its [README](../packages/kalinka-transcoder/README.md).
 
 ## Where the audio comes from
 
