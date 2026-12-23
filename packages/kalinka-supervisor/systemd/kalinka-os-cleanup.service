@@ -1,0 +1,13 @@
+[Unit]
+Description=Review or remove unused system packages
+After=kalinka-os-update.service kalinka-os-check.service
+Before=kalinka-upgrade.service kalinka-renderer-upgrade.service kalinka-restart.service kalinka-plugins.service kalinka-reinstall.service kalinka-plugin-removal.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=infinity
+StateDirectory=kalinka-supervisor
+StateDirectoryMode=0700
+LogsDirectory=kalinka-supervisor
+ExecStart=/bin/sh -c ': >/var/log/kalinka-supervisor/os-cleanup.log; exec /usr/lib/kalinka-supervisor/os-cleanup.sh >>/var/log/kalinka-supervisor/os-cleanup.log 2>&1'
+ExecStopPost=/bin/sh -c 'echo "$SERVICE_RESULT" > /var/lib/kalinka-supervisor/os-cleanup-result'

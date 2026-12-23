@@ -15,31 +15,39 @@ import (
 type Action string
 
 const (
-	RestartCore   Action = "restart_core"
-	Reboot        Action = "reboot"
-	PowerOff      Action = "poweroff"
-	Reinstall     Action = "reinstall"
-	SetSoundcard  Action = "set_soundcard"
-	RemovePlugin  Action = "remove_plugin"
-	SetTimezone   Action = "set_timezone"
-	SetIPv4       Action = "set_ipv4"
-	ForgetNetwork Action = "forget_network"
+	RestartCore    Action = "restart_core"
+	Reboot         Action = "reboot"
+	PowerOff       Action = "poweroff"
+	Reinstall      Action = "reinstall"
+	SetSoundcard   Action = "set_soundcard"
+	RemovePlugin   Action = "remove_plugin"
+	SetTimezone    Action = "set_timezone"
+	SetIPv4        Action = "set_ipv4"
+	ForgetNetwork  Action = "forget_network"
+	CheckOS        Action = "check_os_updates"
+	UpdateOS       Action = "update_os"
+	SetOSUpdates   Action = "set_os_updates"
+	PreviewCleanup Action = "preview_os_cleanup"
+	CleanupOS      Action = "cleanup_os"
+	SetCleanup     Action = "set_os_cleanup"
 )
 
 // Supported lists every action this protocol version serves, in the order /info reports them.
-var Supported = []Action{RestartCore, Reboot, PowerOff, Reinstall, SetSoundcard, RemovePlugin, SetTimezone, SetIPv4, ForgetNetwork}
+var Supported = []Action{RestartCore, Reboot, PowerOff, Reinstall, SetSoundcard, RemovePlugin, SetTimezone, SetIPv4, ForgetNetwork, CheckOS, UpdateOS, SetOSUpdates, PreviewCleanup, CleanupOS, SetCleanup}
 
 // heldOnly are carried out by their handlers under Hold; the controller has nothing of its own to run for them.
 var heldOnly = []Action{SetIPv4, ForgetNetwork}
 
-// Request is an admitted action's input: the action, the card set_soundcard
-// makes the box's own, the installed plugin package remove_plugin takes away,
-// and the zone set_timezone makes the box's own.
+// Request carries an action and its validated parameters.
 type Request struct {
 	Action    Action
 	Soundcard string
 	Package   string
 	Timezone  string
+	PlanID    string
+	Enabled   bool
+	// Only the scheduler can set Automatic.
+	Automatic bool
 	// ConfirmPowerOff rechecks an automatic request after slow admission checks.
 	ConfirmPowerOff func(context.Context) bool
 }
@@ -81,6 +89,10 @@ func (a Action) needsCore() bool { return a == RestartCore || a == Reinstall || 
 const (
 	CodeBusy           = "busy"
 	CodeShuttingDown   = "shutting_down"
+	CodeNoUpdates      = "no_os_updates"
+	CodeRestartFirst   = "restart_required"
+	CodeUpdatePlan     = "update_plan_changed"
+	CodeCleanupPlan    = "cleanup_plan_changed"
 	CodeUpgrade        = "upgrade_in_progress"
 	CodeNetworkChange  = "network_change_in_progress"
 	CodeTooSoon        = "too_soon"
@@ -137,6 +149,9 @@ type Status struct {
 	Upgrading      bool
 	Pending        Action
 	Reinstall      Outcome
+	OSCheck        Outcome
+	OSUpdate       Outcome
+	OSCleanup      Outcome
 	PluginRemoval  Outcome
 	RemovedPackage string
 }
@@ -147,9 +162,12 @@ type Config struct {
 	// Network is what changes the network, such as nearby setup; nil for nothing.
 	Network    NetworkActivity
 	Reinstalls Record
+	OSUpdates  *OSUpdates
 	Removals   PluginRemovals
 	// Installed reports whether a Debian package is installed on the box.
-	Installed  func(string) bool
+	Installed func(string) bool
+	// CoreReady checks that the local server is answering API requests.
+	CoreReady  func(context.Context) bool
 	Soundcards SoundcardApplier
 	Timezone   TimezoneSetter
 	Now        func() time.Time
@@ -162,8 +180,10 @@ type Controller struct {
 	systemd         Systemd
 	network         NetworkActivity
 	reinstalls      Record
+	osUpdates       *OSUpdates
 	removals        PluginRemovals
 	installed       func(string) bool
+	coreReady       func(context.Context) bool
 	soundcards      SoundcardApplier
 	timezone        TimezoneSetter
 	now             func() time.Time
@@ -177,8 +197,8 @@ type Controller struct {
 
 func NewController(c Config) *Controller {
 	return &Controller{
-		systemd: c.Systemd, network: c.Network, reinstalls: c.Reinstalls, removals: c.Removals, installed: c.Installed,
-		soundcards: c.Soundcards, timezone: c.Timezone, now: c.Now, restartInterval: 15 * time.Second,
+		systemd: c.Systemd, network: c.Network, reinstalls: c.Reinstalls, osUpdates: c.OSUpdates, removals: c.Removals, installed: c.Installed,
+		coreReady: c.CoreReady, soundcards: c.Soundcards, timezone: c.Timezone, now: c.Now, restartInterval: 15 * time.Second,
 	}
 }
 
@@ -271,16 +291,44 @@ func (c *Controller) admit(ctx context.Context, r Request) error {
 	if len(installing) > 0 {
 		return refuse(CodeUpgrade)
 	}
+	if (a == CheckOS || a == UpdateOS || a == SetOSUpdates || a == PreviewCleanup || a == CleanupOS || a == SetCleanup) && c.osUpdates == nil {
+		return refuse(CodeUnavailable)
+	}
+	if r.Automatic && (c.osUpdates == nil || c.scheduledAction(ctx, c.now()) != a) {
+		return refuse(CodeBusy)
+	}
 	if a == SetTimezone && c.timezone == nil {
 		return refuse(CodeUnavailable)
 	}
 	// These leave the network alone, so a Wi-Fi join in progress does not hold them.
-	if a == RestartCore || a == RemovePlugin || a == SetTimezone {
+	if a == RestartCore || a == RemovePlugin || a == SetTimezone || a == SetOSUpdates || a == SetCleanup {
 		return nil
 	}
 	// Core being mid-start blocks nothing: a wedged bootstrap is a main reason to reboot or reinstall.
 	if c.network != nil && c.network.ChangingNetwork() {
 		return refuse(CodeNetworkChange)
+	}
+	if a == PreviewCleanup || a == CleanupOS {
+		if c.osUpdates.rebootRequired() || c.osUpdates.Cleanup.sameBoot() {
+			return refuse(CodeRestartFirst)
+		}
+		if a == CleanupOS && !r.Automatic {
+			if !c.osUpdates.Cleanup.matches(r.PlanID) {
+				return refuse(CodeCleanupPlan)
+			}
+			if !c.playerReady(ctx) {
+				return refuse(CodeBusy)
+			}
+		}
+	}
+	if a == UpdateOS && !r.Automatic {
+		current := c.osUpdates.availablePlan()
+		if current == "" {
+			return refuse(CodeNoUpdates)
+		}
+		if current != r.PlanID {
+			return refuse(CodeUpdatePlan)
+		}
 	}
 	if a == SetSoundcard {
 		if c.soundcards == nil {
@@ -322,6 +370,22 @@ func (o *operation) Run(ctx context.Context) (Target, error) {
 		return o.target, nil
 	case SetSoundcard:
 		return o.setSoundcard(ctx)
+	case CheckOS:
+		return "", o.finish(c.systemd.CheckOS(ctx))
+	case UpdateOS:
+		if err := c.osUpdates.request(o.req.Automatic); err != nil {
+			return "", o.finish(err)
+		}
+		return "", o.finish(c.systemd.UpdateOS(ctx))
+	case SetOSUpdates:
+		return "", o.finish(c.osUpdates.setAutomatic(o.req.Enabled))
+	case SetCleanup:
+		return "", o.finish(c.osUpdates.Cleanup.setEnabled(o.req.Enabled))
+	case PreviewCleanup, CleanupOS:
+		if err := c.osUpdates.Cleanup.request(o.req); err != nil {
+			return "", o.finish(err)
+		}
+		return "", o.finish(c.systemd.CleanupOS(ctx))
 	case Reinstall:
 		return "", o.finish(c.systemd.Reinstall(ctx))
 	case RemovePlugin:
@@ -414,6 +478,11 @@ func (c *Controller) Status(ctx context.Context) (Status, error) {
 		Reinstall:      outcome(c.reinstalls, installing[ReinstallUnit]),
 		PluginRemoval:  outcome(c.removals.Record, installing[PluginRemovalUnit]),
 		RemovedPackage: c.removals.Package(),
+	}
+	if c.osUpdates != nil {
+		s.OSCheck = outcome(c.osUpdates.Check, installing[OSCheckUnit])
+		s.OSCleanup = outcome(c.osUpdates.Cleanup.Record, installing[OSCleanupUnit])
+		s.OSUpdate = outcome(c.osUpdates.Record, installing[OSUpdateUnit])
 	}
 	c.mu.Lock()
 	s.Pending = c.pending

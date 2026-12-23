@@ -1,0 +1,13 @@
+[Unit]
+Description=Check for updates within the installed OS release
+After=network-online.target
+Before=kalinka-os-update.service kalinka-upgrade.service kalinka-renderer-upgrade.service kalinka-restart.service kalinka-plugins.service kalinka-reinstall.service kalinka-plugin-removal.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=20min
+StateDirectory=kalinka-supervisor
+StateDirectoryMode=0700
+LogsDirectory=kalinka-supervisor
+ExecStart=/bin/sh -c ': >/var/log/kalinka-supervisor/os-check.log; exec /usr/lib/kalinka-supervisor/os-update.sh --check >>/var/log/kalinka-supervisor/os-check.log 2>&1'
+ExecStopPost=/bin/sh -c 'echo "$SERVICE_RESULT" > /var/lib/kalinka-supervisor/os-check-result'

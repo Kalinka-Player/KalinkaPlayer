@@ -58,6 +58,7 @@
       <a href="#timezone" hidden data-desc="Set the local time for this streamer and its overnight updates.">Time zone</a>
       <span>Maintenance</span>
       <a href="#software">Player software</a>
+      <a href="#updates" hidden data-desc="Install security fixes and other updates for the current operating system release.&#10;Kalinka updates separately.">System updates</a>
       <a href="#plugins" data-desc="Install plugins in the Kalinka app. Removing a plugin here restarts the server and keeps its settings.">Plugins</a>
       {{if .Backups}}
       <a href="#backups" data-desc="Save an encrypted copy of your settings or your entire library database, playlists and artwork.">Backup &amp; restore</a>
@@ -88,7 +89,7 @@
     <div class="notices" id="notices"></div>
 
     <div class="panels" data-view="overview">
-      <header class="topic" data-views="services network audio timezone software plugins backups system" hidden>
+      <header class="topic" data-views="services network audio timezone software updates plugins backups system" hidden>
         <h2 id="page-title" tabindex="-1"></h2>
         <p id="page-description"></p>
       </header>
@@ -241,6 +242,52 @@
           </div>
           <button class="button neutral" type="button" data-action="reinstall" disabled>Reinstall</button>
         </div>
+      </section>
+
+      <section data-views="updates" aria-labelledby="page-title" hidden>
+        {{if .Simulated}}<p class="notice notice-wait">Preview mode. Checking, installing and restarting are simulated.</p>{{end}}
+        <div class="line">
+          <div>
+            <h3 id="os-name">Operating system</h3>
+            <p id="os-available" role="status">Loading update information…</p>
+            <p id="os-checked"></p>
+          </div>
+          <div class="os-buttons">
+            <button class="button accent" id="os-check" type="button" data-action="check_os_updates" disabled>Check</button>
+            <button class="button accent" type="button" data-action="update_os" hidden disabled>Update</button>
+          </div>
+        </div>
+        <details id="os-details" hidden>
+          <summary>View packages</summary>
+          <ul id="os-packages"></ul>
+          <div id="os-changelogs"></div>
+        </details>
+        <button class="link" id="os-check-log" type="button" hidden>Show check log</button>
+        <div class="line" id="os-last" hidden>
+          <div>
+            <h3>Last installation</h3>
+            <p id="os-result" role="status"></p>
+          </div>
+          <button class="button neutral" id="os-log" type="button">Show log</button>
+        </div>
+        <label class="switch-line">
+          Install updates and restart automatically
+          <input type="checkbox" role="switch" id="os-nightly" aria-describedby="os-schedule" disabled>
+        </label>
+        <p id="os-schedule">The streamer checks daily at 06:00 local time, after Kalinka’s update window. When enabled, installation starts between 06:00 and 07:00. The streamer restarts after a successful update, interrupting playback.</p>
+        <div class="line" id="os-cleanup">
+          <div>
+            <h3>Unused packages</h3>
+            <p id="cleanup-result" role="status">Review unused dependencies and old kernels before removing them.</p>
+            <button class="link" id="cleanup-log" type="button" hidden>Show log</button>
+          </div>
+          <button class="button neutral" type="button" data-action="preview_os_cleanup" disabled>Clean up</button>
+        </div>
+        <label class="switch-line">
+          Clean up after system updates
+          <input type="checkbox" role="switch" id="cleanup-auto" aria-describedby="cleanup-schedule" disabled>
+        </label>
+        <p id="cleanup-schedule">After each update, cleanup waits for the streamer to restart and Kalinka to start. It keeps the running kernel and its fallback. Software installed outside APT may still need packages APT considers unused.</p>
       </section>
 
       <section data-views="plugins" aria-labelledby="page-title" hidden>
@@ -405,6 +452,8 @@
     <p class="dialog-body" id="progress-body"></p>
     <div class="bar-track"><div class="bar-fill" id="progress-fill"></div></div>
     <pre class="log" id="progress-log" hidden></pre>
+    <button class="button danger" type="button" id="progress-cleanup" hidden>Remove packages</button>
+    <button class="button accent" type="button" id="progress-restart" hidden>Restart streamer</button>
     <button class="link" type="button" id="progress-dismiss">Dismiss</button>
   </div>
 </div>

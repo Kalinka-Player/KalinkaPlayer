@@ -146,10 +146,10 @@ func enabled(name, dietpi string) bool {
 	return !r.Match(b)
 }
 
-func systemdFor(o options) control.Systemd {
+func systemdFor(o options, updates *control.OSUpdates) control.Systemd {
 	if o.Test || os.Geteuid() != 0 {
 		slog.Info("Control actions are simulated")
-		return control.Simulated{}
+		return control.Simulated{OSUpdates: updates}
 	}
 	return control.NewSystemdBus()
 }
@@ -263,7 +263,8 @@ func run(ctx context.Context, o options, setupOn, apiOn bool) error {
 	}
 	var binding *control.Binding
 	if apiOn {
-		systemd := systemdFor(o)
+		updates := control.NewOSUpdates(o.State, simulated)
+		systemd := systemdFor(o, updates)
 		reinstalls := control.NewReinstallRecord(o.State)
 		board := dashboard.New("/", func(ctx context.Context, unit string) (string, error) {
 			state, err := systemd.Unit(ctx, unit)
@@ -281,12 +282,20 @@ func run(ctx context.Context, o options, setupOn, apiOn bool) error {
 			Systemd:    systemd,
 			Network:    network,
 			Reinstalls: reinstalls,
+			OSUpdates:  updates,
 			Removals:   removals,
 			Installed:  board.PackageInstalled,
+			CoreReady: func(ctx context.Context) bool {
+				_, ready := serverName.Name(ctx)
+				return ready
+			},
 			Soundcards: soundcard.NewApplier(simulated, cards.HATCard),
 			Timezone:   timezone.NewSetter(simulated),
 			Now:        time.Now,
 		})
+		if !simulated {
+			components.Go(func() { controller.RunOSUpdates(ctx) })
+		}
 		if changes != nil {
 			components.Go(func() { changes.Run(ctx) })
 		}
@@ -314,6 +323,7 @@ func run(ctx context.Context, o options, setupOn, apiOn bool) error {
 			Setup:           setup.Phase,
 			Dashboard:       func(ctx context.Context) any { return board.Snapshot(ctx) },
 			Reinstalls:      reinstalls,
+			OSUpdates:       updates,
 			Removals:        removals,
 			WiFiPowerSaving: powerSaving,
 			Addressing:      addresses,

@@ -107,7 +107,7 @@ GO="$root/go" GOARCH=amd64 VERSION=0.0.0 OUT_DIR="$root/deb" bash "$deb"
 package="$root/deb/kalinka-supervisor_0.0.0_amd64.deb"
 dpkg-deb --extract "$package" "$root/package"
 [ ! -e "$root/package/usr/lib/kalinka-supervisor/ssh-setup.sh" ]
-for helper in reinstall remove-plugin soundcard; do
+for helper in reinstall remove-plugin os-update os-cleanup soundcard; do
   installed="$root/package/usr/lib/kalinka-supervisor/$helper.sh"
   if [ ! -x "$installed" ]; then
     echo "Missing executable supervisor helper: $helper.sh" >&2
@@ -119,6 +119,9 @@ for shared in dietpi-conf boot-config; do
   cmp "$pkg_dir/../kalinka-supervisor/$shared.sh" "$root/package/usr/lib/kalinka-supervisor/$shared.sh"
 done
 [ -f "$root/package/usr/lib/systemd/system/kalinka-soundcard.service" ]
+[ -f "$root/package/usr/lib/systemd/system/kalinka-os-check.service" ]
+[ -f "$root/package/usr/lib/systemd/system/kalinka-os-cleanup.service" ]
+[ -f "$root/package/usr/lib/systemd/system/kalinka-os-update.service" ]
 powersave="$root/package/usr/lib/NetworkManager/conf.d/kalinka-wifi-powersave.conf"
 cmp "$pkg_dir/../kalinka-supervisor/networkmanager/kalinka-wifi-powersave.conf" "$powersave"
 grep -q '^wifi.powersave=2$' "$powersave"
