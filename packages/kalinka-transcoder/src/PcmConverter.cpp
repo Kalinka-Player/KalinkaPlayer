@@ -1,5 +1,7 @@
 #include "PcmConverter.h"
 
+#include "dsp/dsd/DsdPcmRate.h"
+
 #include <soxr.h>
 
 #include <algorithm>
@@ -8,6 +10,7 @@
 #include <string>
 
 namespace {
+constexpr const char *kResample = "resample";
 constexpr uint64_t kDitherSeed = 0x6b616c696e6b61;
 
 void check(soxr_error_t error) {
@@ -106,6 +109,36 @@ uint64_t PcmConverter::framesFor(uint64_t sourceFrames) const {
   // As soxr computes it: in integers, a tie can round the other way.
   const double ratio = double(source.sampleRate) / output.sampleRate;
   return uint64_t(double(sourceFrames) / ratio + 0.5);
+}
+
+std::vector<SignalStep> PcmConverter::describe() const {
+  std::vector<SignalStep> steps;
+  const unsigned sourceBits = source.bitsPerSample
+                                  ? source.bitsPerSample
+                                  : unsigned(sampleBits(source.sampleFormat));
+  const bool mixesDown = source.channels > output.channels;
+  const bool computes = !exact || mixesDown || output.bits < sourceBits;
+
+  if (source.channels < output.channels)
+    steps.push_back(signal_step::monoOnBoth());
+  if (computes && !isFloat(source.sampleFormat))
+    steps.push_back(signal_step::toFloat(source));
+  if (mixesDown)
+    steps.push_back({signal_step::kChannels, "Mixed to mono",
+                     "The average of left and right"});
+  if (resampler)
+    steps.push_back({kResample, "Resampling",
+                     pcmRateText(source.sampleRate) + " to " +
+                         pcmRateText(output.sampleRate)});
+  if (gain != 1.0)
+    steps.push_back(signal_step::dsdGain(gain));
+  if (computes) {
+    const auto rounded = signal_step::toInteger(output.bits, output.bits);
+    steps.insert(steps.end(), rounded.begin(), rounded.end());
+  } else if (output.bits > sourceBits) {
+    steps.push_back(signal_step::zeroPadding(sourceBits, output.bits));
+  }
+  return steps;
 }
 
 void PcmConverter::mix(size_t frames) {

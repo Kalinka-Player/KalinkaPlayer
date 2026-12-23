@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AudioInfo.h"
+#include "SignalPath.h"
 #include "dsp/output/PlanarPcm.h"
 #include "dsp/output/Quantiser.h"
 
@@ -44,6 +45,8 @@ public:
   void finish(std::vector<int32_t> &out);
   /// The output frames @p sourceFrames come to.
   uint64_t framesFor(uint64_t sourceFrames) const;
+  /// What is done to the samples, in order; nothing when they stay as they are.
+  std::vector<SignalStep> describe() const;
 
 private:
   struct Resampler;

@@ -1,10 +1,12 @@
 #include "StreamServer.h"
 
+#include "ControlLink.h"
 #include "Transcode.h"
 #include "Utils.h"
 
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
+#include <boost/beast/websocket.hpp>
 #include <spdlog/spdlog.h>
 
 #include <optional>
@@ -78,6 +80,8 @@ private:
         return;
       stream.expires_never();
     }
+    if (request.target() == kControlPath)
+      return control(request, stop);
     if (request.method() != http::verb::get &&
         request.method() != http::verb::head)
       return refuse(request, stop, http::status::method_not_allowed,
@@ -90,8 +94,20 @@ private:
             : nullptr;
     if (!transcode)
       return refuse(request, stop, http::status::not_found, "No such stream\n");
-    auto either = combineStopTokens(stop, transcode->ended.get_token());
+    auto either = combineStopTokens(stop, transcode->ended());
     respond(request, *transcode, either.get_token());
+  }
+
+  void control(const Request &request, std::stop_token stop) {
+    if (!beast::websocket::is_upgrade(request))
+      return refuse(request, stop, http::status::upgrade_required,
+                    "A WebSocket is expected here\n");
+    // Only a browser names one, and no web page may have files read out to it.
+    if (request.count(http::field::origin))
+      return refuse(request, stop, http::status::forbidden,
+                    "Not for web pages\n");
+    const auto cut = cutOff(stop);
+    serveControl(own, stream, request, server.store);
   }
 
   /// Closes the socket under whatever waits on it once @p stop is requested.
@@ -106,7 +122,7 @@ private:
         });
   }
 
-  void respond(const Request &request, const OpenTranscode &transcode,
+  void respond(const Request &request, OpenTranscode &transcode,
                std::stop_token stop) {
     const auto cut = cutOff(stop);
     auto header = headerFor(request, http::status::ok,
@@ -119,18 +135,17 @@ private:
       return;
     }
 
-    const Slot slot(server.streams);
-    if (slot.taken > server.maxStreams)
-      return refuse(request, stop, http::status::service_unavailable,
-                    "Too many streams are running\n");
     bool begun = false;
     try {
-      Transcode run(transcode.request, stop);
+      const auto run = transcode.run(stop);
+      if (!run)
+        return refuse(request, stop, http::status::service_unavailable,
+                      "Too many streams are running\n");
       std::vector<uint8_t> bytes;
       for (bool more = true; more;) {
         bytes.clear();
         while (more && bytes.size() < kWriteBytes)
-          more = run.next(bytes);
+          more = run->transcode.next(bytes, stop);
         if (!std::exchange(begun, true) && !sendHeader(header))
           return;
         if (!bytes.empty() && !send(bytes, chunked))
@@ -144,6 +159,7 @@ private:
     } catch (const Transcode::Cancelled &) {
     } catch (const std::exception &error) {
       spdlog::warn("Transcode failed: {}", error.what());
+      transcode.failed(error.what());
       // Once begun, the missing last chunk is what tells the client.
       if (!begun)
         refuse(request, stop, http::status::bad_gateway,
@@ -194,20 +210,11 @@ private:
         http::async_write(stream, serializer, std::move(handler));
     });
   }
-
-  /// One of the server's running streams, counted while it exists.
-  struct Slot {
-    std::atomic<unsigned> &count;
-    const unsigned taken;
-    explicit Slot(std::atomic<unsigned> &count)
-        : count(count), taken(++count) {}
-    ~Slot() { --count; }
-  };
 };
 
-StreamServer::StreamServer(asio::io_context &ioc, const TranscodeStore &store,
-                           uint16_t port, unsigned maxStreams)
-    : ioc(ioc), store(store), maxStreams(maxStreams),
+StreamServer::StreamServer(asio::io_context &ioc, TranscodeStore &store,
+                           uint16_t port)
+    : ioc(ioc), store(store),
       acceptor(ioc, {asio::ip::address_v4::loopback(), port}),
       acceptRetry(ioc) {
   accept();

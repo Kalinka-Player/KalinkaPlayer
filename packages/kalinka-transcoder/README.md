@@ -4,11 +4,12 @@ A process that reads a track, converts it and serves the result over HTTP. It
 runs the renderer's audio graph, so it decodes whatever the renderer decodes,
 but has no sound card, no queue and nothing to do with gapless playback.
 
-It runs on the server's own machine and registers with it at
-`ws://<server>/transcoder/ws`, using the renderer's protocol
-([`renderer.proto`](../kalinka-renderer/proto/kalinka/renderer/v1/renderer.proto)).
-The server refuses a transcoder on any other machine, because it sends it the
-accounts of network shares.
+It runs on the server's own machine, listens on `127.0.0.1:8010` and never calls
+anyone: the server connects to it, and nothing on another machine can. It keeps
+no name, state or settings. Its protocol is
+[`transcoder.proto`](proto/kalinka/transcoder/v1/transcoder.proto), which shares
+only the [description of audio](../kalinka-renderer/proto/kalinka/audio/v1/audio.proto)
+with the renderer's.
 
 ## Sources and outputs
 
@@ -24,21 +25,23 @@ one stretch of a longer FLAC or WAV file.
 
 ## How a stream works
 
-The server sends `TranscodeOpen`, and is told the path of the stream. Reading it
-is a plain `GET`:
+The server connects to `ws://127.0.0.1:8010/v1` and sends `Open` with a track.
+The transcoder opens the source, starts decoding and buffering it, and answers
+with the path of the stream, the formats going in and out, the duration and the
+signal path: every step the samples are taken through. A source that cannot be
+read or converted is refused, with the reason. Reading the stream is a plain
+`GET`:
 
-- Every `GET` runs its own graph on its own threads, from the start of the
-  track. Streams share nothing, so a slow or broken source holds up only its
-  own.
+- The first `GET` takes the audio already buffered. Each later one runs the
+  track from the start again, on a graph and threads of its own.
+- Streams share nothing, so a slow or broken source holds up only its own.
 - The body is chunked, since its size is not known in advance, and byte ranges
-  are not supported. The same transcode gives the same bytes every time. To
-  seek, open another transcode at an offset.
-- A source that cannot be read answers 502. One that fails midway ends the
-  connection without the last chunk, so a client can tell it from the end.
-- The stream port listens on localhost only, so nothing on another machine can
-  read a stream.
+  are not supported. The same stream gives the same bytes every time. To seek,
+  open another stream at an offset.
+- A stream that fails midway ends without the last chunk, so a client can tell
+  it from the end, and the server is told with `Failed`.
 
-Closing a transcode, or losing the server, cuts off its readers.
+`Close` cuts off a stream's readers, and so does losing the server's connection.
 
 ## Build and run
 
@@ -47,11 +50,12 @@ first build downloads libsmb2 and PFFFT.
 
 ```bash
 make transcoder-build     # from the repository root
-packages/kalinka-transcoder/build/kalinka-transcoder --server 127.0.0.1:8000
+packages/kalinka-transcoder/build/kalinka-transcoder
 ```
 
-`--port` fixes the stream port, which is otherwise any free one, and
-`--max-streams` how many streams run at once (8). `--help` lists the rest.
+`--max-streams` sets how many streams may be open and unread, or being read, at
+once (8). `--port` listens elsewhere, but the server looks on 8010 only. `--help`
+lists the rest.
 
 ## Tests
 

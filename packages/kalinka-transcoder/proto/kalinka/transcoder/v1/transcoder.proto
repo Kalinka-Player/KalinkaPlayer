@@ -1,0 +1,118 @@
+// Kalinka transcoder protocol, version 1.
+//
+// The transcoder listens on 127.0.0.1 at a fixed port and never calls anyone:
+// the Core connects to ws://127.0.0.1:<port>/v1 and sends one Envelope per
+// binary WebSocket message. It asks for a track, and gets back the path of an
+// HTTP stream on the same port that puts out the converted audio.
+//
+// Streams are independent: any number are open at once, there is no current
+// one and no order among them. A stream belongs to the connection that opened
+// it and ends with it. An incompatible version would be another path than /v1.
+
+syntax = "proto3";
+
+package kalinka.transcoder.v1;
+
+import "kalinka/audio/v1/audio.proto";
+
+option optimize_for = LITE_RUNTIME;
+
+message Envelope {
+  oneof payload {
+    // core -> transcoder
+    Open open = 1;
+    Close close = 2;
+    // transcoder -> core
+    Opened opened = 10;
+    Refused refused = 11;
+    Failed failed = 12;
+  }
+}
+
+// Opens a track and starts buffering it. Answered by Opened or Refused, in
+// whatever order the sources turn out to be ready.
+message Open {
+  // Minted by the Core, 16 to 64 characters of A-Z a-z 0-9 _ -. Knowing it is
+  // all it takes to read the stream, so it must not be guessable.
+  string stream_id = 1;
+  Source source = 2;
+  Output output = 3;
+}
+
+message Source {
+  // http(s)://, file:// or smb://host[:port]/share/path. The path of a file://
+  // or smb:// uri is taken as it is, never percent-decoded, and a uri never
+  // carries credentials. MPEG-DASH is read over HTTP only.
+  string uri = 1;
+  string mime_type = 2;  // "audio/flac", "application/dash+xml"
+  // Where in the track the stream starts.
+  uint64 start_offset_ms = 3;
+  // For a track that is one stretch of a longer FLAC or WAV file;
+  // start_offset_ms counts from its first frame.
+  kalinka.audio.v1.FrameRange frame_range = 4;
+  // For an smb:// uri; unset reads the share as a guest.
+  SmbCredentials smb = 5;
+}
+
+// Never logged, by either side.
+message SmbCredentials {
+  string username = 1;
+  string password = 2;
+  string domain = 3;
+}
+
+// Zero leaves a property as the source has it.
+message Output {
+  string media_type = 1;      // "audio/flac", "audio/wav"
+  uint32 sample_rate_hz = 2;  // DSD unset: four times its family's base rate
+  uint32 channels = 3;        // 1 mixes down, 2 plays mono on both
+  // 16 or 24, and 32 for WAV. Unset: the source's own, at most 24 for FLAC;
+  // 24 for DSD and for what decodes to floating point.
+  uint32 bits_per_sample = 4;
+}
+
+// The track is open, decoding and buffered.
+message Opened {
+  string stream_id = 1;
+  // Where to GET it, on the port this connection is to. The body is chunked,
+  // since its size is not known, and has no byte ranges: to seek, open another
+  // stream at an offset. The first GET takes the audio buffered already; each
+  // later one runs the track from the start again and gives the same bytes.
+  // Until it is read or closed, a stream counts as running.
+  string path = 2;
+  string media_type = 3;
+  // As decoded, before anything below.
+  kalinka.audio.v1.AudioFormat source_format = 4;
+  // As put out. sample_format is empty: that is for whoever decodes it to say.
+  kalinka.audio.v1.AudioFormat output_format = 5;
+  // From start_offset_ms on; unset when the source does not say exactly.
+  optional uint64 duration_ms = 6;
+  kalinka.audio.v1.SignalPath signal_path = 7;
+}
+
+// The stream was not opened and nothing is left of it.
+message Refused {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    REASON_UNSUPPORTED = 1;  // no such source, format or conversion here
+    REASON_UNREADABLE = 2;   // the source could not be opened or decoded
+    REASON_BUSY = 3;         // as many streams are running as may
+  }
+  string stream_id = 1;
+  Reason reason = 2;
+  string detail = 3;
+}
+
+// A stream broke off as it was read. Its reader sees the body end without the
+// last chunk, or a 502 when nothing had come yet. The stream stays open for
+// another GET to try again, until it is closed.
+message Failed {
+  string stream_id = 1;
+  string detail = 2;
+}
+
+// Ends the stream and cuts off whoever is reading it. It also calls off an Open
+// not answered yet, whose answer comes only if it was already on its way.
+message Close {
+  string stream_id = 1;
+}

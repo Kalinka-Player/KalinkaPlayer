@@ -10,9 +10,14 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include(cmake/AudioGraph.cmake)
-include(cmake/CoreLink.cmake)
+include(cmake/Protocol.cmake)
+include(cmake/Process.cmake)
 find_package(ALSA REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+
+kalinka_add_protocol(kalinka_renderer_proto
+  ${CMAKE_CURRENT_SOURCE_DIR}/proto kalinka/renderer/v1/renderer)
+target_link_libraries(kalinka_renderer_proto PUBLIC kalinka_audio_proto)
 
 # mDNS/DNS-SD: vendored public-domain single header (third_party/mdns).
 
@@ -67,7 +72,8 @@ target_include_directories(kalinka_renderer_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_link_libraries(kalinka_renderer_core PUBLIC
-  kalinka_core_link
+  kalinka_renderer_proto
+  kalinka_audio_messages
   OpenSSL::Crypto
   CURL::libcurl
   Boost::headers
@@ -78,6 +84,7 @@ target_link_libraries(kalinka_renderer_core PUBLIC
 # --- kalinka-renderer executable ---------------------------------------------
 add_executable(kalinka-renderer
   src/main.cpp
+  src/Identity.cpp
   src/config/RendererName.cpp
   src/discovery/CoreGrouper.cpp
   src/discovery/DiscoveryCache.cpp
@@ -85,6 +92,7 @@ add_executable(kalinka-renderer
   src/discovery/SocketPlan.cpp
   src/net/ConnectionManager.cpp
   src/net/CoreConnection.cpp
+  src/net/WsTransport.cpp
   src/player/NativePlayer.cpp
   src/player/StateTranslator.cpp
   src/player/StubPlayer.cpp
@@ -94,6 +102,7 @@ target_include_directories(kalinka-renderer SYSTEM PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mdns
 )
 target_link_libraries(kalinka-renderer PRIVATE
+  kalinka_process
   kalinka_renderer_core
   kalinka_native_player
 )
@@ -207,13 +216,13 @@ if(GTest_FOUND AND TARGET GTest::gmock)
     src/discovery/CoreGrouper.cpp
     src/discovery/DiscoveryCache.cpp
     src/discovery/SocketPlan.cpp
+    src/net/WsTransport.cpp
     src/player/NativePlayer.cpp
     src/player/StateTranslator.cpp
     tests/test_audio_player.cpp
     tests/test_capability_service.cpp
     tests/test_output_device_watch.cpp
     tests/test_config_service.cpp
-    tests/test_core_link.cpp
     tests/test_core_grouper.cpp
     tests/test_decoder_start_offset.cpp
     tests/test_discovery_cache.cpp
@@ -303,6 +312,7 @@ if(GTest_FOUND AND TARGET GTest::gmock)
     tests/browser/FlacFragments_test.cpp
   )
   target_link_libraries(kalinka-renderer-tests PRIVATE
+    kalinka_process
     kalinka_browser
     kalinka_renderer_core
     kalinka_native_player

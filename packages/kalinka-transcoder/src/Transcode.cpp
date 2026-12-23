@@ -56,13 +56,13 @@ PcmFormat outputFormat(const TranscodeOutput &wanted,
 } // namespace
 
 Transcode::Transcode(const TranscodeRequest &request, std::stop_token stop)
-    : stop(std::move(stop)),
-      source(kStream, request.uri, {}, dsdToConvert, request.format,
+    : source(kStream, request.uri, {}, dsdToConvert, request.format,
              request.startOffsetMs, request.range, inputFor(request)),
       decoded(source.output()) {
-  await(1);
+  await(1, stop);
   double gain = 1.0;
   const auto original = heldFormat();
+  described.source = original.format;
   auto frames = framesLeft(request, original);
   if (const auto &format = original.format; isDsd(format.sampleFormat)) {
     dsd = std::make_shared<DspStage>(std::make_shared<DsdToPcmProcessor>(
@@ -71,7 +71,8 @@ Transcode::Transcode(const TranscodeRequest &request, std::stop_token stop)
     dsd->connectTo(source.output());
     decoded = dsd;
     gain = std::pow(10.0, dsdGainDb("safe") / 20.0);
-    await(1);
+    await(1, stop);
+    described.path.steps = dsd->describe(format).steps;
   }
   const auto info = heldFormat();
   if (isDsd(info.format.sampleFormat))
@@ -82,8 +83,14 @@ Transcode::Transcode(const TranscodeRequest &request, std::stop_token stop)
 
   const auto output = outputFormat(request.output, info.format);
   converter.emplace(info.format, output, gain);
-  if (frames)
+  if (frames) {
     frames = converter->framesFor(*frames);
+    described.durationMs = *frames * 1000 / output.sampleRate;
+  }
+  described.output = output;
+  const auto converting = converter->describe();
+  described.path.steps.insert(described.path.steps.end(), converting.begin(),
+                              converting.end());
   encoder = makeEncoder(request.output.codec, output, frames);
 }
 
@@ -92,9 +99,9 @@ Transcode::~Transcode() {
     dsd->disconnect(source.output());
 }
 
-bool Transcode::next(std::vector<uint8_t> &out) {
+bool Transcode::next(std::vector<uint8_t> &out, std::stop_token stop) {
   samples.clear();
-  auto held = await(kBlockFrames * frameBytes);
+  auto held = await(kBlockFrames * frameBytes, stop);
   held -= held % frameBytes;
   if (!held) {
     converter->finish(samples);
@@ -109,7 +116,7 @@ bool Transcode::next(std::vector<uint8_t> &out) {
   return true;
 }
 
-size_t Transcode::await(size_t bytes) {
+size_t Transcode::await(size_t bytes, const std::stop_token &stop) {
   for (;;) {
     const auto held = decoded->waitForData(stop, bytes);
     if (stop.stop_requested())

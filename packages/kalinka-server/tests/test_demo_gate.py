@@ -67,7 +67,6 @@ def _client(enabled: dict) -> TestClient:
         await websocket.close()
 
     app.add_api_websocket_route("/renderer/ws", echo)
-    app.add_api_websocket_route("/transcoder/ws", echo)
     app.add_api_websocket_route("/queue/ws", echo)
     return TestClient(app)
 
@@ -80,12 +79,11 @@ def test_a_refusal_carries_its_code():
     assert client.get("/server/config").status_code == 200
 
 
-@pytest.mark.parametrize("path", ["/renderer/ws", "/transcoder/ws"])
-def test_no_renderer_or_transcoder_may_dial_in(path):
+def test_no_renderer_may_dial_in():
     client = _client({"on": True})
     with (
         pytest.raises(WebSocketDisconnect),
-        client.websocket_connect(path) as socket,
+        client.websocket_connect("/renderer/ws") as socket,
     ):
         socket.receive_text()
     with client.websocket_connect("/queue/ws") as socket:

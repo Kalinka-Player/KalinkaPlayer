@@ -1,7 +1,7 @@
 #include "TranscodeRequest.h"
 
 #include "SmbFile.h"
-#include "kalinka/renderer/v1/renderer.pb.h"
+#include "kalinka/transcoder/v1/transcoder.pb.h"
 
 #include <algorithm>
 #include <string_view>
@@ -39,14 +39,8 @@ const char *mediaTypeOf(OutputCodec codec) {
   return codec == OutputCodec::Flac ? "audio/flac" : "audio/wav";
 }
 
-const std::vector<std::string> &outputMediaTypes() {
-  static const std::vector<std::string> types{mediaTypeOf(OutputCodec::Flac),
-                                              mediaTypeOf(OutputCodec::Wav)};
-  return types;
-}
-
 std::expected<TranscodeRequest, std::string>
-parseTranscode(const kalinka::renderer::v1::TranscodeOpen &open) {
+parseTranscode(const kalinka::transcoder::v1::Open &open) {
   const auto &source = open.source();
   const auto &wanted = open.output();
   TranscodeRequest request;
@@ -71,8 +65,8 @@ parseTranscode(const kalinka::renderer::v1::TranscodeOpen &open) {
     request.range = FrameRange{source.frame_range().start_frame(),
                                source.frame_range().end_frame(),
                                source.frame_range().sample_rate_hz()};
-  request.smb = {open.smb().username(), open.smb().password(),
-                 open.smb().domain()};
+  request.smb = {source.smb().username(), source.smb().password(),
+                 source.smb().domain()};
 
   const auto codec = codecOf(wanted.media_type());
   if (!codec)

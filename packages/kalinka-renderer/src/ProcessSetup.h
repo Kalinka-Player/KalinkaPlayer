@@ -1,12 +1,6 @@
 #pragma once
 
-#include <optional>
 #include <string>
-
-#include "discovery/Discovery.h"
-
-/// The Core a `--server` option names as host:port; none when it is not one.
-std::optional<CoreEndpoint> parseServer(const std::string &hostPort);
 
 /**
  * @brief Points the default logger at @p logFile, or at stdout when it is

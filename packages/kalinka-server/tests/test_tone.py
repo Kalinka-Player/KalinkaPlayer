@@ -292,7 +292,7 @@ async def test_shutdown_drops_a_sounding_tone(renderers, queue):
 
 
 def test_the_generated_tone_uri_still_matches_what_renderers_parse():
-    """Nothing sends it now, but renderers still accept it (AudioPlayer.cpp)."""
+    """Nothing sends it now, but renderers still accept it (StreamNodes.cpp)."""
     command = pb.Command()
     command.set_source.source.uri = tone_uri("right")
     assert command.set_source.source.uri == "tone://right?freq=440&duration_ms=3000"

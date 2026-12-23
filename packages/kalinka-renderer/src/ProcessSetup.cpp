@@ -5,23 +5,10 @@
 #include <spdlog/spdlog.h>
 #include <unistd.h>
 
-#include <charconv>
 #include <cstdlib>
 #include <filesystem>
 
 #include "native_player/Log.h"
-
-std::optional<CoreEndpoint> parseServer(const std::string &hostPort) {
-  const auto colon = hostPort.rfind(':');
-  if (colon == std::string::npos || colon == 0)
-    return std::nullopt;
-  uint16_t port = 0;
-  const char *end = hostPort.data() + hostPort.size();
-  const auto parsed = std::from_chars(hostPort.data() + colon + 1, end, port);
-  if (parsed.ec != std::errc() || parsed.ptr != end || port == 0)
-    return std::nullopt;
-  return CoreEndpoint{hostPort, hostPort.substr(0, colon), port, hostPort};
-}
 
 void setupLogging(const std::string &component, std::string logFile,
                   bool daemon) {

@@ -2,12 +2,12 @@ set(renderer_tests ${KALINKA_RENDERER_DIR}/tests)
 
 add_executable(kalinka-transcoder-tests
   AudioEncoder_test.cpp
+  ControlSession_test.cpp
   PcmConverter_test.cpp
   SmbInputNode_test.cpp
   StreamServer_test.cpp
   Transcode_test.cpp
   TranscodeRequest_test.cpp
-  TranscoderSession_test.cpp
   ${renderer_tests}/dsp/SigmaDelta.cpp
   ${renderer_tests}/dsp/Signals.cpp
   ${renderer_tests}/native_player/LocalHttpServer.cpp

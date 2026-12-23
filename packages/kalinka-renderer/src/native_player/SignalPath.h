@@ -56,7 +56,16 @@ struct SignalPath {
 namespace signal_step {
 /// Integer or float PCM in @p from, converted exactly to 64-bit float, for
 /// @p purpose when the step has one of its own to name.
-SignalStep toFloat(const StreamAudioFormat &from, std::string_view purpose = {});
+SignalStep toFloat(const StreamAudioFormat &from,
+                   std::string_view purpose = {});
+/// The one channel of a mono source on both speakers.
+SignalStep monoOnBoth();
+/// DSD raised by the linear @p gain towards the level of PCM.
+SignalStep dsdGain(double gain);
+/// 64-bit float dithered and rounded to @p bits, in samples @p room bits wide.
+std::array<SignalStep, 2> toInteger(unsigned bits, unsigned room);
+/// Samples of @p bits in containers of @p room, more than they need.
+SignalStep zeroPadding(unsigned bits, unsigned room);
 /// Integer samples of @p from moved unchanged into the container of @p to;
 /// nothing when the container is the same.
 std::optional<SignalStep> container(const StreamAudioFormat &from,

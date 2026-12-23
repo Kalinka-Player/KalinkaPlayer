@@ -17,17 +17,28 @@ bool usableId(std::string_view id) {
 }
 } // namespace
 
-std::expected<void, std::string>
-TranscodeStore::open(const std::string &id, TranscodeRequest request) {
+TranscodeStore::~TranscodeStore() {
+  for (const auto &[id, transcode] : open_)
+    transcode->end();
+}
+
+std::expected<std::shared_ptr<OpenTranscode>, Refusal>
+TranscodeStore::open(const std::string &id, TranscodeRequest request,
+                     OpenTranscode::OnFailed onFailed) {
+  using enum Refusal::Reason;
   if (!usableId(id))
-    return std::unexpected("Unusable transcode id");
+    return std::unexpected(Refusal{Unsupported, "Unusable stream id"});
   std::lock_guard lock(mutex);
   if (open_.contains(id))
-    return std::unexpected("This transcode is already open");
-  if (open_.size() >= kMaxOpen)
-    return std::unexpected("Too many transcodes are open");
-  open_.emplace(id, std::make_shared<OpenTranscode>(std::move(request)));
-  return {};
+    return std::unexpected(Refusal{Unsupported, "This stream is already open"});
+  auto slot = open_.size() < kMaxOpen ? limit.take() : nullptr;
+  if (!slot)
+    return std::unexpected(Refusal{Busy, "Too many streams are open"});
+  return open_
+      .emplace(id, std::make_shared<OpenTranscode>(std::move(request), limit,
+                                                   std::move(slot),
+                                                   std::move(onFailed)))
+      .first->second;
 }
 
 void TranscodeStore::close(const std::string &id) {
@@ -38,21 +49,10 @@ void TranscodeStore::close(const std::string &id) {
       closed = std::move(open_.extract(at).mapped());
   }
   if (closed)
-    closed->ended.request_stop();
+    closed->end();
 }
 
-void TranscodeStore::clear() {
-  decltype(open_) closed;
-  {
-    std::lock_guard lock(mutex);
-    closed.swap(open_);
-  }
-  for (const auto &[id, transcode] : closed)
-    transcode->ended.request_stop();
-}
-
-std::shared_ptr<const OpenTranscode>
-TranscodeStore::find(std::string_view id) const {
+std::shared_ptr<OpenTranscode> TranscodeStore::find(std::string_view id) const {
   std::lock_guard lock(mutex);
   const auto at = open_.find(id);
   return at == open_.end() ? nullptr : at->second;

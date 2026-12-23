@@ -28,6 +28,7 @@ from kalinka_plugin_sdk.inputmodule import (
 )
 from kalinka_server.config_model import KalinkaConfig
 from kalinka_server.playqueue import PlayQueueImpl
+from kalinka_server.audio_proto import audio_pb2
 from kalinka_server.renderer_proto import renderer_pb2 as pb
 from kalinka_server.renderer_registry import RendererRegistry
 from kalinka_server.renderer_sessions import SessionPool
@@ -168,7 +169,7 @@ async def test_disc_boundaries_only_go_to_a_renderer_that_honours_them(
     state = await queue.get_playback_state()
     assert (state.mime_type, state.audio_codec) == ("audio/flac", "flac")
     assert native.start_offset_ms == 0
-    assert native.frame_range == pb.FrameRange(
+    assert native.frame_range == audio_pb2.FrameRange(
         start_frame=45864, end_frame=107604, sample_rate_hz=44100
     )
 

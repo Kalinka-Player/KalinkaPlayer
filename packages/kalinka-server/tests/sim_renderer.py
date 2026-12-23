@@ -20,6 +20,7 @@ from typing import Optional
 from kalinka_plugin_sdk.direct_playback import OutputCapabilities
 from kalinka_server.media_formats import PlayableFormats
 from kalinka_server.renderer_capabilities import DspCapabilities, RendererCapabilities
+from kalinka_server.audio_proto import audio_pb2
 from kalinka_server.renderer_proto import renderer_pb2 as pb
 from kalinka_server.renderer_registry import RendererRegistry
 from kalinka_server.renderer_sessions import SessionPool
@@ -34,9 +35,9 @@ DURATION_MS = 300000
 _NOW_UNIX_MS = 1700000000000
 
 
-def dsd_conversion() -> pb.SignalPath:
+def dsd_conversion() -> audio_pb2.SignalPath:
     """The signal path a renderer converting DSD64 to PCM reports."""
-    path = pb.SignalPath(latency_ms=0.3)
+    path = audio_pb2.SignalPath(latency_ms=0.3)
     path.steps.add(
         kind="dsd_to_pcm",
         name="DSD to PCM",
@@ -122,7 +123,7 @@ class SimRenderer:
         self.metering_spectrum = False
         # Rides on every state that knows the format; None plays a renderer
         # that leaves the samples as decoded, or predates signal paths.
-        self.signal_path: Optional[pb.SignalPath] = None
+        self.signal_path: Optional[audio_pb2.SignalPath] = None
         self._message_id = 0
         # The address this renderer reached the server on, as the ws handler
         # records it; content URLs are minted against it.
@@ -417,7 +418,7 @@ class SimRenderer:
         changed.at_unix_ms = _NOW_UNIX_MS
         self._send(StateChange.SOURCE, changed)
 
-    def _fill_format(self, out: pb.AudioFormat) -> None:
+    def _fill_format(self, out: audio_pb2.AudioFormat) -> None:
         out.sample_rate_hz = SAMPLE_RATE
         out.channels = CHANNELS
         out.bits_per_sample = BITS_PER_SAMPLE

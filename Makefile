@@ -135,8 +135,6 @@ renderer-bin:
 renderer-clean:
 	@rm -rf $(RENDERER_BUILD) $(RENDERER_DIR)/build-release $(RENDERER_DIR)/build-rpm
 
-## Platform-specific renderer packages: stripped Release binary + systemd
-## unit. Build on (a container of) the distro you target.
 ## --- Transcoder (packages/kalinka-transcoder) ---------------------------------
 ## Builds the renderer's audio graph again, without ALSA, in its own directory.
 TRANSCODER_DIR := packages/kalinka-transcoder
@@ -148,6 +146,8 @@ transcoder-build:
 transcoder-clean:
 	@rm -rf $(TRANSCODER_DIR)/build
 
+## Platform-specific renderer packages: stripped Release binary + systemd
+## unit. Build on (a container of) the distro you target.
 renderer-deb:
 	@cd $(RENDERER_DIR) && ./scripts/build_deb.sh
 
@@ -156,12 +156,22 @@ renderer-rpm:
 
 ## Regenerate the committed Python protobuf bindings (needs grpcio-tools in
 ## the venv: pip install grpcio-tools).
+## protoc imports by the path of the .proto file, which is no package here, so
+## the generated files move and their import of the shared messages with them.
+PROTO_OUT := packages/kalinka-server/src/kalinka_server
+
 proto: require-venv
-	@$(PY) -m grpc_tools.protoc \
-		-I $(RENDERER_DIR)/proto/kalinka/renderer/v1 \
-		--python_out=packages/kalinka-server/src/kalinka_server/renderer_proto \
-		$(RENDERER_DIR)/proto/kalinka/renderer/v1/renderer.proto
-	@echo "Regenerated kalinka_server/renderer_proto/renderer_pb2.py"
+	@set -e; out="$$(mktemp -d)"; trap 'rm -r "$$out"' EXIT; \
+	$(PY) -m grpc_tools.protoc \
+		-I $(RENDERER_DIR)/proto -I $(TRANSCODER_DIR)/proto --python_out="$$out" \
+		kalinka/audio/v1/audio.proto kalinka/renderer/v1/renderer.proto \
+		kalinka/transcoder/v1/transcoder.proto; \
+	for name in audio renderer transcoder; do \
+		sed 's/^from kalinka\.audio\.v1 import/from ..audio_proto import/' \
+			"$$out/kalinka/$$name/v1/$${name}_pb2.py" \
+			>"$(PROTO_OUT)/$${name}_proto/$${name}_pb2.py"; \
+	done
+	@echo "Regenerated kalinka_server/{audio,renderer,transcoder}_proto"
 ## -----------------------------------------------------------------------------
 
 ## Remove Python bytecode caches and egg-info directories
@@ -391,7 +401,7 @@ help:
 	@echo "  transcoder-clean  Remove the transcoder's build directory"
 	@echo "  renderer-deb      Build the renderer deb package for this distro and architecture"
 	@echo "  renderer-rpm      Build the renderer rpm package for this Fedora release and architecture"
-	@echo "  proto             Regenerate the server's Python renderer-protocol bindings (needs grpcio-tools)"
+	@echo "  proto             Regenerate the server's Python protocol bindings (needs grpcio-tools)"
 	@echo "  venv-env          Create the venv (if missing) with the wheel-build toolchain"
 	@echo "  build-env         venv-env plus the editable SDK (what the deb builds need)"
 	@echo "  kalinka-server-deb  Build kalinka-server deb package"

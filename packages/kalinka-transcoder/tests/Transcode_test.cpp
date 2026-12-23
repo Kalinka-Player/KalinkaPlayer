@@ -196,9 +196,42 @@ TEST(Transcode, AStopCutsAWaitShort) {
       {
         Transcode transcode(request, stop.get_token());
         Bytes out;
-        while (transcode.next(out)) {
+        while (transcode.next(out, {})) {
         }
       },
       Transcode::Cancelled);
   EXPECT_LT(std::chrono::steady_clock::now() - began, 5s);
+}
+
+TEST(Transcode, DescribesWhatItReadsAndPutsOut) {
+  auto request = fileRequest(testFile("tone440.flac"), FormatFlac);
+  request.startOffsetMs = 500;
+  const Transcode untouched(request, {});
+  const auto whole = decodeFlac(testFile("tone440.flac")).info;
+  EXPECT_EQ(untouched.description().source, whole.format);
+  EXPECT_EQ(untouched.description().durationMs, *whole.durationMs() - 500);
+  EXPECT_TRUE(untouched.description().path.steps.empty());
+
+  request.output.sampleRate = 48000;
+  request.output.bits = 24;
+  const Transcode converted(request, {});
+  EXPECT_EQ(converted.description().output.sampleRate, 48000u);
+  EXPECT_EQ(converted.description().output.bits, 24u);
+  EXPECT_FALSE(converted.description().path.steps.empty());
+}
+
+TEST(Transcode, DescribesDsdByItsConversion) {
+  ScratchDir dir;
+  const std::vector<double> silence(2822400 / 4);
+  const auto bits = harness::SigmaDelta(7, 64).modulate(silence);
+  const Transcode run(
+      fileRequest(dir.write("a.dsf",
+                            harness::dsfFile(std::vector{bits, bits}, 2822400)),
+                  FormatDsd),
+      {});
+  const auto &steps = run.description().path.steps;
+  EXPECT_EQ(run.description().source.dsdSampleRate, 2822400u);
+  ASSERT_GE(steps.size(), 2u);
+  EXPECT_EQ(steps[0].kind, "dsd_to_pcm");
+  EXPECT_EQ(steps.back().kind, "integer");
 }

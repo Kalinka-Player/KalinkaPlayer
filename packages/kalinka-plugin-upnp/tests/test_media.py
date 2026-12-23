@@ -12,8 +12,8 @@ from kalinka_plugin_upnp.media import (
     sink_protocol_info,
 )
 
-NATIVE_PLAYER = Path(__file__).resolve().parents[2].joinpath(
-    "kalinka-renderer", "src", "player", "NativePlayer.cpp"
+AUDIO_FORMAT = Path(__file__).resolve().parents[2].joinpath(
+    "kalinka-renderer", "src", "native_player", "AudioFormat.cpp"
 )
 DSD_TYPES = [
     "audio/x-dsf",
@@ -37,10 +37,8 @@ DIDL = """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"
 
 @pytest.fixture(scope="module")
 def format_of():
-    """The body of the renderer's formatOf, which picks a decoder per source."""
-    source = NATIVE_PLAYER.read_text()
-    start = source.index("AudioFormat formatOf(")
-    return source[start : source.index("\n}\n", start)]
+    """The renderer's source that picks a decoder per source."""
+    return AUDIO_FORMAT.read_text()
 
 
 @pytest.fixture(scope="module")
