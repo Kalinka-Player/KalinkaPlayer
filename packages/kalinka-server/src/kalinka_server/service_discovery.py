@@ -4,8 +4,8 @@ import logging
 from dataclasses import dataclass
 
 from .config_model import KalinkaConfig
+from .envelope_link import MIN_PROTOCOL_VERSION as RENDERER_PROTOCOL_VERSION
 from .netutils import get_interface_ip_mappings
-from .renderer_ws_handler import MIN_PROTOCOL_VERSION as RENDERER_PROTOCOL_VERSION
 from .server_identity import get_server_id
 from .version import get_version, get_rest_api_version
 
