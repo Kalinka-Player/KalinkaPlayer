@@ -1,0 +1,68 @@
+#pragma once
+
+#include "AudioEncoder.h"
+#include "PcmConverter.h"
+#include "StreamNodes.h"
+#include "TranscodeRequest.h"
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <stop_token>
+#include <vector>
+
+class DspStage;
+
+/**
+ * @brief One run of a track through an audio graph of its own, from its source
+ * to encoded bytes.
+ *
+ * It shares nothing with any other: its input, decoder and their threads are
+ * its own and end with it. Running a request again gives the same bytes.
+ * @note Not thread-safe; it belongs to the thread that pulls the bytes.
+ */
+class Transcode {
+public:
+  /**
+   * @brief Opens the source and waits for its format.
+   * @throws std::runtime_error when it cannot be read, decoded or converted.
+   * @throws Cancelled once @p stop is requested.
+   */
+  Transcode(const TranscodeRequest &request, std::stop_token stop);
+  ~Transcode();
+
+  Transcode(const Transcode &) = delete;
+  Transcode &operator=(const Transcode &) = delete;
+
+  /**
+   * @brief Appends the next stretch of the stream to @p out, waiting for it.
+   * @return Whether there is more. A source that ends mid-block may add
+   * nothing and still have more.
+   * @throws As the constructor does. What came before stays valid.
+   */
+  bool next(std::vector<uint8_t> &out);
+
+  /// Thrown out of a wait that the stop token cut short.
+  struct Cancelled {};
+
+private:
+  const std::stop_token stop;
+  StreamNodes source;
+  std::shared_ptr<DspStage> dsd;
+  std::shared_ptr<AudioGraphOutputNode> decoded;
+  std::optional<PcmConverter> converter;
+  std::unique_ptr<AudioEncoder> encoder;
+  size_t frameBytes = 0;
+  std::vector<uint8_t> pcm;
+  std::vector<int32_t> samples;
+
+  /// Waits for @p bytes, or fewer at the end.
+  /// @return The bytes held; 0 once the stream has ended.
+  size_t await(size_t bytes);
+  /// The format of what is held, which await() has made certain of.
+  StreamInfo heldFormat() const;
+  /// The frames @p source has left from the request's start on; none when its
+  /// length is unknown or only estimated.
+  static std::optional<uint64_t> framesLeft(const TranscodeRequest &request,
+                                            const StreamInfo &source);
+};

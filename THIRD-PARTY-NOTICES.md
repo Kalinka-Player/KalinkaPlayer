@@ -32,9 +32,13 @@ The supervisor binary includes the Go runtime and standard library, `golang.org/
 
 The native renderer builds the partitioned FIR filter with PFFFT v1.3.0. The renderer packages include its FFTPACK licence. [PFFFT](https://github.com/marton78/pffft), [licence text](packages/kalinka-renderer/third_party/PFFFT-LICENSE.txt).
 
+## libsmb2
+
+The transcoder reads network shares with libsmb2 7.0.0, which it downloads when it is built and links statically. [libsmb2](https://github.com/sahlberg/libsmb2), LGPL-2.1-or-later.
+
 ## Linked by the renderer (C++)
 
-These are system libraries resolved at build time; the Debian and RPM packages depend on the distribution's own builds rather than shipping copies. The Flatpak takes FLAC, Vorbis, libxml2, ALSA, libcurl, OpenSSL and Highway from its Freedesktop runtime and ships its own builds of the rest, with their licences under `/app/share/licenses/`.
+The transcoder links them too, except ALSA. These are system libraries resolved at build time; the Debian and RPM packages depend on the distribution's own builds rather than shipping copies. The Flatpak takes FLAC, Vorbis, libxml2, ALSA, libcurl, OpenSSL and Highway from its Freedesktop runtime and ships its own builds of the rest, with their licences under `/app/share/licenses/`.
 
 | Component | License |
 |---|---|

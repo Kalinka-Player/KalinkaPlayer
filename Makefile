@@ -1,6 +1,6 @@
 ## KalinkaPlayer Development Makefile
 
-.PHONY: supervisor-build supervisor-test supervisor-deb clean test test-playqueue test-plugin-template test-app-platforms e2e-test system-test system-test-large install-test bench-sdd lint help venv-env require-venv kalinka-server-deb kalinka-server-rpm kalinka-plugins-deb build-all-deb copy-debs build-env dev-setup dev-run renderer-build renderer-bin renderer-clean renderer-deb renderer-rpm proto image-rpi234 image-rpi5 image-rpi234-display image-rpi5-display image-rpi1-renderer image-amd64 image-test
+.PHONY: supervisor-build supervisor-test supervisor-deb clean test test-playqueue test-plugin-template test-app-platforms e2e-test system-test system-test-large install-test bench-sdd lint help venv-env require-venv kalinka-server-deb kalinka-server-rpm kalinka-plugins-deb build-all-deb copy-debs build-env dev-setup dev-run renderer-build renderer-bin renderer-clean renderer-deb renderer-rpm transcoder-build transcoder-clean proto image-rpi234 image-rpi5 image-rpi234-display image-rpi5-display image-rpi1-renderer image-amd64 image-test
 
 ## --- Local-from-source dev environment (no root, no systemd) ------------------
 ## Everything lands in a per-user fakeroot under $(KALINKA_PREFIX) instead of the
@@ -137,6 +137,17 @@ renderer-clean:
 
 ## Platform-specific renderer packages: stripped Release binary + systemd
 ## unit. Build on (a container of) the distro you target.
+## --- Transcoder (packages/kalinka-transcoder) ---------------------------------
+## Builds the renderer's audio graph again, without ALSA, in its own directory.
+TRANSCODER_DIR := packages/kalinka-transcoder
+
+transcoder-build:
+	@cmake -S $(TRANSCODER_DIR) -B $(TRANSCODER_DIR)/build
+	@cmake --build $(TRANSCODER_DIR)/build -j $(RENDERER_JOBS)
+
+transcoder-clean:
+	@rm -rf $(TRANSCODER_DIR)/build
+
 renderer-deb:
 	@cd $(RENDERER_DIR) && ./scripts/build_deb.sh
 
@@ -375,7 +386,9 @@ help:
 	@echo ""
 	@echo "  renderer-build    Build the renderer (C++), and its tests when GoogleTest and GoogleMock are installed"
 	@echo "  renderer-bin      Build only the renderer binary, without its tests"
+	@echo "  transcoder-build  Build the transcoder (C++), and its tests when GoogleTest is installed"
 	@echo "  renderer-clean    Remove the renderer's build directories"
+	@echo "  transcoder-clean  Remove the transcoder's build directory"
 	@echo "  renderer-deb      Build the renderer deb package for this distro and architecture"
 	@echo "  renderer-rpm      Build the renderer rpm package for this Fedora release and architecture"
 	@echo "  proto             Regenerate the server's Python renderer-protocol bindings (needs grpcio-tools)"

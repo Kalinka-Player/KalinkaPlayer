@@ -1,0 +1,204 @@
+#include "Transcode.h"
+
+#include "DashTestData.h"
+#include "LocalHttpServer.h"
+#include "SigmaDelta.h"
+#include "Signals.h"
+#include "TestAudio.h"
+
+#include <thread>
+
+using namespace std::chrono_literals;
+
+namespace {
+constexpr size_t kWavHeader = 44;
+
+uint32_t wavDataSize(const Bytes &wav) {
+  uint32_t size;
+  std::memcpy(&size, wav.data() + kWavHeader - 4, 4);
+  return size;
+}
+} // namespace
+
+TEST(Transcode, FlacToFlacKeepsEverySample) {
+  const auto source = decodeFlac(testFile("tone440.flac"));
+  const auto out = decodeFlac(
+      transcodeAll(fileRequest(testFile("tone440.flac"), FormatFlac)));
+
+  EXPECT_EQ(out.info.format, source.info.format);
+  EXPECT_EQ(out.info.streamSize, source.info.streamSize);
+  EXPECT_EQ(out.pcm, source.pcm);
+}
+
+TEST(Transcode, EveryRunGivesTheSameBytes) {
+  auto request = fileRequest(testData("ladder.mp3"), FormatMpeg);
+  request.output.sampleRate = 32000;
+  request.output.bits = 16;
+  EXPECT_EQ(transcodeAll(request), transcodeAll(request));
+}
+
+TEST(Transcode, StatesTheLengthOfWhatItPutsOut) {
+  for (const auto &[name, format] : {std::pair{"ladder.flac", FormatFlac},
+                                     {"ladder.mp3", FormatMpeg},
+                                     {"ladder.ogg", FormatVorbis},
+                                     {"ladder.mpc", FormatMusepack}}) {
+    SCOPED_TRACE(name);
+    auto request = fileRequest(testData(name), format);
+    request.output.sampleRate = 48000;
+    for (const size_t offset : {0, 1000}) {
+      SCOPED_TRACE(offset);
+      request.startOffsetMs = offset;
+      const auto out = decodeFlac(transcodeAll(request));
+      EXPECT_EQ(out.info.format.sampleRate, 48000u);
+      const auto frames =
+          out.pcm.size() / 2 / sampleSize(out.info.format.sampleFormat);
+      EXPECT_GT(frames, 0u);
+      EXPECT_NEAR(double(out.info.streamSize), double(frames), 2);
+    }
+  }
+}
+
+TEST(Transcode, StatesTheExactLengthOfConvertedDsd) {
+  ScratchDir dir;
+  for (const unsigned rate : {2822400u, 3072000u}) {
+    const std::vector<double> silence(rate / 2);
+    const auto bits = harness::SigmaDelta(7, 64).modulate(silence);
+    auto request = fileRequest(
+        dir.write("a.dsf", harness::dsfFile(std::vector{bits, bits}, rate)),
+        FormatDsd);
+    request.output.codec = OutputCodec::Wav;
+    for (const unsigned wanted : {11025u, 44100u, 88200u})
+      for (const size_t offset : {0, 333}) {
+        SCOPED_TRACE(std::to_string(rate) + " to " + std::to_string(wanted) +
+                     " from " + std::to_string(offset));
+        request.output.sampleRate = wanted;
+        request.startOffsetMs = offset;
+        const auto wav = transcodeAll(request);
+        EXPECT_EQ(wavDataSize(wav), wav.size() - kWavHeader);
+      }
+  }
+}
+
+TEST(Transcode, LeavesALengthItsDecoderOnlyEstimatesUnstated) {
+  auto request = fileRequest(testData("aac/tones.aac"), FormatAdts);
+  EXPECT_EQ(decodeFlac(transcodeAll(request)).info.streamSize, 0u);
+
+  request.output.codec = OutputCodec::Wav;
+  const auto wav = transcodeAll(request);
+  EXPECT_EQ(wavDataSize(wav), 0xffffffffu);
+
+  ScratchDir dir;
+  auto again = fileRequest(dir.write("open.wav", wav), FormatWav);
+  EXPECT_EQ(decodeFlac(transcodeAll(again)).pcm,
+            Bytes(wav.begin() + kWavHeader, wav.end()));
+}
+
+TEST(Transcode, AMonoTrackPlaysOnTheRenderersOwnFlacDecoder) {
+  auto request = fileRequest(testData("mono.ogg"), FormatVorbis);
+  const auto flac = decodeFlac(transcodeAll(request));
+  EXPECT_EQ(flac.info.format.channels, 1u);
+
+  request.output.codec = OutputCodec::Wav;
+  const auto wav = transcodeAll(request);
+  EXPECT_EQ(flac.pcm, Bytes(wav.begin() + kWavHeader, wav.end()));
+}
+
+TEST(Transcode, StartsAtAnOffsetAndStopsAtARange) {
+  const auto whole = decodeFlac(testFile("tone440.flac"));
+  const size_t frame =
+      whole.info.format.channels * sampleSize(whole.info.format.sampleFormat);
+  const auto rate = whole.info.format.sampleRate;
+
+  auto request = fileRequest(testFile("tone440.flac"), FormatFlac);
+  request.startOffsetMs = 500;
+  EXPECT_EQ(decodeFlac(transcodeAll(request)).pcm,
+            Bytes(whole.pcm.begin() + long(rate / 2 * frame), whole.pcm.end()));
+
+  request.startOffsetMs = 0;
+  request.range = FrameRange{1000, 9000, rate};
+  const auto cut = decodeFlac(transcodeAll(request));
+  EXPECT_EQ(cut.info.streamSize, 8000u);
+  EXPECT_EQ(cut.pcm, Bytes(whole.pcm.begin() + long(1000 * frame),
+                           whole.pcm.begin() + long(9000 * frame)));
+}
+
+TEST(Transcode, ReadsDashOverHttp) {
+  LocalHttpServer server(dashFixtures(24));
+  TranscodeRequest request;
+  request.uri = server.url("/manifest.mpd");
+  request.format = FormatDash;
+
+  const auto out = decodeFlac(transcodeAll(request));
+
+  EXPECT_EQ(out.info.format.sampleRate, 96000u);
+  EXPECT_EQ(out.pcm, rampPcm(24));
+}
+
+TEST(Transcode, ConvertsDsd) {
+  const unsigned rate = 2822400;
+  const auto bits = harness::SigmaDelta(7, 64).modulate(
+      harness::sine(1000, rate, rate / 2, 0.5));
+  ScratchDir dir;
+  const auto path =
+      dir.write("tone.dsf", harness::dsfFile(std::vector{bits, bits}, rate));
+
+  for (const auto wanted : {0u, 88200u, 48000u}) {
+    SCOPED_TRACE(wanted);
+    auto request = fileRequest(path, FormatDsd);
+    if (wanted)
+      request.output.sampleRate = wanted;
+    const auto out = decodeFlac(transcodeAll(request));
+    const auto expectedRate = wanted ? wanted : 176400u;
+    EXPECT_EQ(out.info.format.sampleRate, expectedRate);
+    EXPECT_EQ(out.info.format.bitsPerSample, 24u);
+    EXPECT_NEAR(double(out.pcm.size()) / 8, expectedRate / 2.0, 200);
+    int32_t peak = 0;
+    for (size_t i = 0; i + 4 <= out.pcm.size(); i += 4) {
+      int32_t sample;
+      std::memcpy(&sample, out.pcm.data() + i, 4);
+      peak = std::max(peak, sample);
+    }
+    EXPECT_GT(peak, 1 << 21);
+  }
+}
+
+TEST(Transcode, AnUnreadableSourceSaysSo) {
+  EXPECT_THROW(Transcode(fileRequest("/nonexistent.flac", FormatFlac), {}),
+               std::runtime_error);
+  ScratchDir dir;
+  const auto junk = dir.write("junk.flac", Bytes(5000, 0x55));
+  EXPECT_THROW(transcodeAll(fileRequest(junk, FormatFlac)), std::runtime_error);
+}
+
+TEST(Transcode, ASourceThatBreaksOffFailsRatherThanEnding) {
+  std::ifstream file(testFile("tone440.flac"), std::ios::binary);
+  Bytes flac{std::istreambuf_iterator<char>(file), {}};
+  std::fill(flac.begin() + long(flac.size() / 2), flac.end(), 0);
+  ScratchDir dir;
+  EXPECT_THROW(
+      transcodeAll(fileRequest(dir.write("cut.flac", flac), FormatFlac)),
+      std::runtime_error);
+}
+
+TEST(Transcode, AStopCutsAWaitShort) {
+  LocalHttpServer server(testFile("tone440.flac"));
+  TranscodeRequest request;
+  request.uri = server.url("/stall");
+  request.format = FormatFlac;
+  std::stop_source stop;
+  std::jthread later([&] {
+    std::this_thread::sleep_for(200ms);
+    stop.request_stop();
+  });
+  const auto began = std::chrono::steady_clock::now();
+
+  EXPECT_THROW(
+      {
+        Transcode transcode(request, stop.get_token());
+        Bytes out;
+        while (transcode.next(out)) {
+        }
+      },
+      Transcode::Cancelled);
+  EXPECT_LT(std::chrono::steady_clock::now() - began, 5s);
+}

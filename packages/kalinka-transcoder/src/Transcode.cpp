@@ -1,0 +1,150 @@
+#include "Transcode.h"
+
+#include "SmbInputNode.h"
+#include "dsp/DspStage.h"
+#include "dsp/dsd/DsdGainSetting.h"
+#include "dsp/dsd/DsdPcmRate.h"
+#include "dsp/dsd/DsdToPcmProcessor.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <stdexcept>
+
+namespace {
+constexpr StreamId kStream = 1;
+constexpr size_t kBlockFrames = 4096;
+constexpr unsigned kComputedBits = 24;
+constexpr unsigned kMaxFlacBits = 24;
+
+InputFactory inputFor(const TranscodeRequest &request) {
+  return [credentials = request.smb, other = fileOrHttpInput({})](
+             StreamId id, const std::string &url,
+             AudioFormat format) -> std::shared_ptr<AudioGraphOutputNode> {
+    if (url.starts_with("smb://"))
+      return std::make_shared<SmbInputNode>(id, url, credentials);
+    return other(id, url, format);
+  };
+}
+
+StreamAudioFormat dsdToConvert(unsigned rate, unsigned channels) {
+  return {rate / 8, channels, 1, DSD_RAW, rate};
+}
+
+/// The multiple of the DSD family's base rate that lands on @p wanted with no
+/// further resampling, if one does.
+std::optional<unsigned> directMultiple(unsigned dsdRate,
+                                       std::optional<unsigned> wanted) {
+  const auto base = dsdBaseRate(dsdRate);
+  for (const unsigned multiple : {1u, 2u, 4u, 8u})
+    if (wanted == base * multiple)
+      return multiple;
+  return std::nullopt;
+}
+
+PcmFormat outputFormat(const TranscodeOutput &wanted,
+                       const StreamAudioFormat &decoded) {
+  unsigned bits = isFloat(decoded.sampleFormat)
+                      ? kComputedBits
+                      : unsigned(sampleBits(decoded.sampleFormat));
+  if (wanted.codec == OutputCodec::Flac)
+    bits = std::min(bits, kMaxFlacBits);
+  return {wanted.sampleRate.value_or(decoded.sampleRate),
+          wanted.channels.value_or(decoded.channels),
+          wanted.bits.value_or(bits)};
+}
+} // namespace
+
+Transcode::Transcode(const TranscodeRequest &request, std::stop_token stop)
+    : stop(std::move(stop)),
+      source(kStream, request.uri, {}, dsdToConvert, request.format,
+             request.startOffsetMs, request.range, inputFor(request)),
+      decoded(source.output()) {
+  await(1);
+  double gain = 1.0;
+  const auto original = heldFormat();
+  auto frames = framesLeft(request, original);
+  if (const auto &format = original.format; isDsd(format.sampleFormat)) {
+    dsd = std::make_shared<DspStage>(std::make_shared<DsdToPcmProcessor>(
+        std::vector<StreamAudioFormat>{},
+        directMultiple(format.dsdSampleRate, request.output.sampleRate)));
+    dsd->connectTo(source.output());
+    decoded = dsd;
+    gain = std::pow(10.0, dsdGainDb("safe") / 20.0);
+    await(1);
+  }
+  const auto info = heldFormat();
+  if (isDsd(info.format.sampleFormat))
+    throw std::runtime_error("Unsupported DSD rate");
+  if (frames && dsd)
+    *frames /= original.format.sampleRate / info.format.sampleRate;
+  frameBytes = sampleSize(info.format.sampleFormat) * info.format.channels;
+
+  const auto output = outputFormat(request.output, info.format);
+  converter.emplace(info.format, output, gain);
+  if (frames)
+    frames = converter->framesFor(*frames);
+  encoder = makeEncoder(request.output.codec, output, frames);
+}
+
+Transcode::~Transcode() {
+  if (dsd)
+    dsd->disconnect(source.output());
+}
+
+bool Transcode::next(std::vector<uint8_t> &out) {
+  samples.clear();
+  auto held = await(kBlockFrames * frameBytes);
+  held -= held % frameBytes;
+  if (!held) {
+    converter->finish(samples);
+    encoder->encode(samples, out);
+    encoder->finish(out);
+    return false;
+  }
+  pcm.resize(std::min(held, kBlockFrames * frameBytes));
+  const auto got = decoded->read(pcm.data(), pcm.size());
+  converter->process(std::span(pcm).first(got), samples);
+  encoder->encode(samples, out);
+  return true;
+}
+
+size_t Transcode::await(size_t bytes) {
+  for (;;) {
+    const auto held = decoded->waitForData(stop, bytes);
+    if (stop.stop_requested())
+      throw Cancelled{};
+    if (held)
+      return held;
+    const auto state = decoded->getState();
+    switch (state.state) {
+    case AudioGraphNodeState::FINISHED:
+      return 0;
+    case AudioGraphNodeState::ERROR:
+      throw std::runtime_error(state.error ? state.error->message
+                                           : "The source failed");
+    case AudioGraphNodeState::STOPPED:
+      throw std::runtime_error("The source stopped");
+    default:
+      break;
+    }
+  }
+}
+
+std::optional<uint64_t> Transcode::framesLeft(const TranscodeRequest &request,
+                                              const StreamInfo &source) {
+  if (!source.streamSize || source.sizeEstimated)
+    return std::nullopt;
+  const auto start =
+      uint64_t(request.startOffsetMs) * source.format.sampleRate / 1000;
+  return source.streamSize - std::min<uint64_t>(start, source.streamSize);
+}
+
+StreamInfo Transcode::heldFormat() const {
+  const auto state = decoded->getState();
+  if (state.error)
+    throw std::runtime_error(state.error->message);
+  if (!state.streamInfo)
+    throw std::runtime_error("The source holds no audio");
+  return *state.streamInfo;
+}
