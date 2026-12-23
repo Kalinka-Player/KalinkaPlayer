@@ -12,6 +12,10 @@ inline constexpr char DSD_DIRECT_ERROR[] =
 inline constexpr char DSD_FIXED_VOLUME_ERROR[] =
     "DSD needs Volume control set to Fixed output, with the card's mixer at "
     "100%";
+/// Follows a refusal of native DSD where the output takes the PCM rate DoP
+/// needs. Only the listener can tell whether the DAC decodes it.
+inline constexpr char DSD_TRY_DOP[] =
+    ". If your DAC supports DoP, set DSD output to DoP";
 /// Why DSD is refused on an output that is not the card itself.
 inline constexpr char DSD_SHARED_OUTPUT_ERROR[] =
     "DSD needs an output device marked (direct)";

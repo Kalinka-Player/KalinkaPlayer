@@ -106,7 +106,9 @@ transport. Packing preserves the original bits and rate. For example, DSD64
 uses a 176.4 kHz DoP carrier; DSD128 needs 352.8 kHz and DSD256 needs 705.6 kHz.
 DoP needs at least 24 significant carrier bits. A compatible PCM carrier does
 not establish that the DAC understands DoP: select DoP only for a DAC that
-does. Automatic never assumes DoP support. Under Native DSD or DoP, a rate or
+does. Automatic never assumes DoP support. Some DACs offer native DSD only
+through their Windows driver and take only DoP on Linux; where native DSD is
+refused but the DoP carrier rate is supported, the error suggests DoP. Under Native DSD or DoP, a rate or
 layout the DAC does not take is a playback error, with no fallback to PCM.
 DST-compressed DFF, SACD ISOs and multichannel playback are not supported.
 
