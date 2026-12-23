@@ -239,6 +239,7 @@ html { --contents-top: 140px; scroll-padding-top: var(--contents-top); }
 .hero-title { align-items: center; padding: 0; gap: 17px; }
 .hero-title h2,.topic h2 { color: var(--text); font: 500 clamp(36px,4vw,48px)/1.12 var(--serif); letter-spacing: -1px; margin: 0; overflow-wrap: anywhere; outline: none; }
 .topic p, #hero-sub { color: var(--copy); font: 400 18px/1.65 var(--sans); margin: 18px 0 0; }
+#page-description { white-space: pre-line; }
 #hero-sub { gap: 0 .78em; }
 #hero-sub span + span::before { content: "·"; margin-right: .78em; color: var(--text-secondary); }
 .pill { border-radius: 999px; background: var(--surface-overlay); font: 400 14px/1.35 var(--sans); text-transform: none; letter-spacing: 0; padding: 4px 10px; gap: 7px; margin-top: 6px; }
@@ -312,7 +313,7 @@ h3 { margin: 0; font: 500 17px/1.5 var(--sans); }
 .guide-pages .button, .guide-pages #backups .button { border-radius: 999px; }
 .guide-pages .button.neutral { background: transparent; border-color: #555; }
 .guide-pages .button.neutral:hover { background: var(--surface-elevated); }
-.backup-info { border-top: 1px solid var(--border); margin-top: 24px; }
+.backup-info { border-top: 1px solid var(--border); margin-top: 24px; padding-top: 18px; }
 .backup-info strong, .backup-info code { color: var(--text); }
 .backup-info p:last-child { margin: 0; }
 
@@ -374,7 +375,7 @@ h3 { margin: 0; font: 500 17px/1.5 var(--sans); }
 .bar-fill.indefinite { width: 35%; animation: slide 1.4s var(--ease) infinite; }
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
 .log {
-  width: 100%; max-height: 40vh; overflow: auto; margin: 20px 0 0; padding: 14px 16px;
+  width: 100%; height: 40vh; overflow: auto; scrollbar-gutter: stable; margin: 20px 0 0; padding: 14px 16px;
   text-align: left; white-space: pre-wrap; overflow-wrap: anywhere;
   font: 12px/1.55 var(--mono); color: var(--text-secondary);
   background: var(--surface-base); border: 1px solid var(--border); border-radius: 12px;
@@ -560,6 +561,27 @@ html:has(.sheet[open]) { overflow: hidden; }
   .guide-pages .system-info .fact { grid-template-columns: minmax(0, 42%) minmax(0, 1fr); gap: 12px; font-size: 15px; padding-block: 11px; }
   .system-info .fact dd { text-align: right; }
 }
+[data-views="updates"] .button { flex: none; }
+.os-buttons { flex: none; display: flex; gap: 10px; }
+#os-checked { font-size: 14px; color: var(--text-secondary); }
+#os-details summary { cursor: pointer; font-weight: 500; }
+#os-packages { list-style: none; margin: 12px 0; padding: 0; }
+#os-packages li {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px;
+  padding: 10px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere;
+}
+#os-packages small { color: var(--online-text); margin-left: 8px; }
+#os-packages code { font: 14px/1.6 var(--mono); color: var(--copy); }
+#os-changelogs { display: flex; flex-wrap: wrap; gap: 6px 14px; overflow-wrap: anywhere; }
+#os-changelogs small { flex-basis: 100%; color: var(--copy); }
+#os-changelogs a { color: var(--highlight); text-decoration: underline; }
+#os-check-log, #cleanup-log { margin: 0 0 14px; padding: 8px 0; color: var(--copy); font-size: 14px; }
+#progress-restart, #progress-cleanup { margin-top: 18px; }
+#os-cleanup { margin-top: 22px; }
+#cleanup-log { margin-bottom: 0; }
+#progress { overflow-y: auto; }
+#progress .progress { margin: auto; }
+#os-schedule, #cleanup-schedule { margin: -6px 0 0; color: var(--copy); line-height: 1.65; }
 #wifi-enable-status:empty { display: none; }
 #wifi-enable-status { margin: -6px 0 18px; }
 button.switch-line { width: 100%; color: inherit; background: none; border-width: 1px 0 0; }

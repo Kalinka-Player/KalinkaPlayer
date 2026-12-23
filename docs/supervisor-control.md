@@ -6,6 +6,7 @@
 - see how the streamer is doing;
 - restart Core;
 - reboot the streamer or power it off;
+- check for OS updates daily, install them manually or automatically and read the APT log
 - reinstall Kalinka;
 - remove a plugin package, so a plugin that breaks Core can go without Core's help;
 - on a Raspberry Pi, set the streamer up for its sound card, such as a DAC HAT;
@@ -57,6 +58,8 @@ links to progress or logs when available.
 - **Player software** shows installed player components and lets you reinstall
   Kalinka. **Plugins** lists plugins separately and lets you remove a plugin
   package. Both operations ask for confirmation and show progress.
+- **System updates** lets you [update the operating system](#system-updates),
+  review packages and logs, clean up unused dependencies and turn on automatic updates.
 - **Backup & restore** lets you [download or restore an encrypted backup](backup.md)
   and explains how to save the recovery key. It appears on streamers with
   the backup worker and a supported boot partition.
@@ -114,7 +117,9 @@ reach it and what they can make it do:
   timedated checks it again. `set_ipv4` accepts IPv4 addresses for one
   connection that is up, or for an Ethernet interface with nothing up, and
   changes nothing else in its profile. `forget_network` deletes the saved
-  profiles of one Wi-Fi network, never the one in use.
+  profiles of one Wi-Fi network, never the one in use. Any trusted LAN
+  client can request OS updates and cleanup or enable automatic installation, restart and cleanup. Clients
+  cannot supply repositories, package lists, a release or APT options.
 - **No lockout by a wrong address.** A new fixed address is only tried, and
   kept once a client has reached the streamer at it; otherwise the streamer
   goes back to its saved settings by itself. See
@@ -163,7 +168,7 @@ ordinary HTML forms without a preflight.
  "protocol": 1, "min_protocol": 1,
  "server_id": "ee4d496c-3f6c-4388-a02e-f6a2f17829cd",
  "renderer_id": "5c0ffee0-1d2e-4a3b-8c4d-5e6f7a8b9c0d",
- "actions": ["restart_core", "reboot", "poweroff", "reinstall", "set_soundcard", "remove_plugin", "set_timezone", "set_ipv4", "forget_network"],
+ "actions": ["restart_core", "reboot", "poweroff", "reinstall", "set_soundcard", "remove_plugin", "set_timezone", "set_ipv4", "forget_network", "check_os_updates", "update_os", "set_os_updates", "preview_os_cleanup", "cleanup_os", "set_os_cleanup"],
  "poweroff_timer": true,
  "poweroff_schedule": true}
 ```
@@ -232,6 +237,9 @@ invokes systemd.
 | GET, HEAD | `/v1/status` | The status object below |
 | GET, HEAD | `/v1/dashboard` | The dashboard object below |
 | GET, HEAD | `/v1/reinstall/log` | The last 64 KiB of the last reinstall's output, as text; empty if none has run |
+| GET, HEAD | `/v1/os-check/log` | The last 64 KiB of output from the current or last check |
+| GET, HEAD | `/v1/os-cleanup/log` | The last 64 KiB of the current or most recent package review or cleanup |
+| GET, HEAD | `/v1/os-update/log` | The last 64 KiB of APT and dpkg output for the current or last OS update |
 | GET, HEAD | `/v1/plugin-removal/log` | The same for the last plugin removal |
 | GET, HEAD | `/v1/soundcard` | The sound card object below |
 | GET, HEAD | `/v1/timezones` | `{"timezones": ["Africa/Abidjan", …, "UTC"]}`, the zones to choose from for `set_timezone`, on a streamer that offers it |
@@ -243,6 +251,12 @@ invokes systemd.
 | GET, HEAD | `/v1/power-off` | Current power state and sleep-timer countdown |
 | POST | `/v1/actions/schedule_poweroff` | Set or replace a sleep timer; body: `{"server_id":"…","minutes":30}` |
 | POST | `/v1/actions/cancel_poweroff` | Cancel the sleep timer; body: `{"server_id":"…"}` |
+| POST | `/v1/actions/check_os_updates` | 202 `{"action": "check_os_updates"}` when systemd accepts the check |
+| POST | `/v1/actions/update_os` | Add the reviewed `os_check.plan_id` as `plan_id` alongside the identity. Returns 202 `{"action": "update_os"}` when systemd accepts the job |
+| POST | `/v1/actions/preview_os_cleanup` | 202 when systemd accepts the review. No packages are removed |
+| POST | `/v1/actions/cleanup_os` | Add the reviewed `plan_id` to the identity. Returns 202 when systemd accepts the removal job |
+| POST | `/v1/actions/set_os_cleanup` | Add a boolean `enabled` to the identity to set automatic cleanup after updates. Returns 202 with `action` and `enabled` |
+| POST | `/v1/actions/set_os_updates` | Add `"enabled": true` or `false` to the identity. Returns 202 with `action` and the saved `enabled` value |
 | POST | `/v1/actions/reinstall` | 202 `{"action": "reinstall"}` once the reinstall has been queued |
 | POST | `/v1/actions/remove_plugin` | 202 `{"action": "remove_plugin", "package": "..."}` once the removal has been queued; the body also names the `package` |
 | POST | `/v1/actions/set_soundcard` | 202 `{"action": "set_soundcard", "reboot": true}` once the card is set up; when `reboot` is true, the streamer then restarts |
@@ -281,6 +295,9 @@ and failed shutdowns are retried on the next five-second tick.
 ```json
 {"core": "active", "core_port": 8000, "upgrading": false,
  "setup": "running", "radio_problems": {"bluetooth": "radio_blocked"}, "pending": null,
+ "os_check": {"state": "idle", "finished_at": null},
+ "os_cleanup": {"state": "idle", "finished_at": null, "automatic": false, "pending": false},
+ "os_update": {"state": "idle", "finished_at": null, "automatic": false, "reboot_required": false, "restart_pending": false},
  "reinstall": {"state": "failed", "finished_at": "2026-10-07T09:30:00Z"},
  "plugin_removal": {"state": "succeeded", "package": "kalinka-plugin-qobuz",
                     "finished_at": "2026-10-12T15:02:00Z"},
@@ -294,6 +311,18 @@ and failed shutdowns are retried on the next five-second tick.
 | `setup` | Nearby setup: `running`, `waiting` or `off` |
 | `radio_problems` | Each radio, `bluetooth` or `wifi`, whose last attempt to come on failed, with `radio_blocked`, `radio_hard_blocked`, `no_adapter` or `unavailable`, until it next works; empty while nearby setup is off. See [the supervisor](supervisor.md#network-setup-over-the-temporary-hotspot) |
 | `pending` | `reboot` or `poweroff` once accepted, otherwise `null` |
+| `os_cleanup.state`, `os_cleanup.finished_at` | Same fields as an update, for the most recent review or cleanup |
+| `os_cleanup.automatic`, `os_cleanup.pending` | Whether post-update cleanup is enabled and whether an installation has scheduled one |
+| `os_cleanup.packages`, `os_cleanup.plan_id` | After a review, the package names with versions and architectures and the identifier needed to confirm that exact list |
+| `os_check.state`, `os_check.finished_at` | As for `os_update`, for the package check |
+| `os_check.packages` | After a successful check, the available packages with `name`, `installed` (`-` for new dependencies), `candidate`, `arch` and `security`. An empty array means no updates. A missing or null list requires a new check before installation |
+| `os_check.plan_id` | Identifier for the exact package list to approve when updates are available |
+| `os_check.changelogs` | Optional map from source package names to changelogs or the Debian package tracker |
+| `os_update.state` | `idle`, `running`, `succeeded` or `failed`. A refused package plan counts as a failure |
+| `os_update.finished_at` | When the last OS update finished, or `null` while running or before the first run |
+| `os_update.automatic` | Whether automatic installation and restart are enabled |
+| `os_update.reboot_required` | Whether Supervisor has installed packages since boot or the system has created `/run/reboot-required` |
+| `os_update.restart_pending` | Whether a successful automatic install is waiting for a restart |
 | `reinstall.state` | `running`, `succeeded`, `failed`, or `idle` if none has run |
 | `reinstall.finished_at` | When the last reinstall ended, or `null` |
 | `plugin_removal.state` | The same for the last plugin removal |
@@ -368,6 +397,98 @@ The reinstall runs as long as it needs; apt and source builds on a Pi have no
 safe bound. While it runs, `upgrading` is true and every other action waits.
 
 **`remove_plugin`** writes the package name to `/var/lib/kalinka-supervisor/plugin-removal-request`, a file only root reads, and starts `kalinka-plugin-removal.service`, which ships with the supervisor package. The unit's script checks the name again, that dpkg lists the package as installed, and that apt's simulation would remove nothing else, since removing a package the server depends on would take the server with it. It then stops Core, runs `apt-get remove`, and starts Core again with `--no-block`, failure or not, so the streamer is never left silent. The plugin's own prerm uninstalls it from Core's environment; its settings in Core's configuration stay. Output goes to `/var/log/kalinka-supervisor/plugin-removal.log` and the result to `/var/lib/kalinka-supervisor/plugin-removal-result`, which `plugin_removal` reports. While the unit runs, `upgrading` is true and every other action waits. The unit does not wait for a Wi-Fi join, as a restart of Core does not. A streamer without Core offers no `remove_plugin`.
+
+## System updates
+
+Open **Maintenance → System updates** on port 8001. Supervisor checks daily
+at 06:00 in the streamer's time zone, after Kalinka's automatic update
+window. A streamer that missed the check catches up later that day when
+Supervisor and its control API are running. Choose **Check** to refresh the
+list at any time. Checks do not install packages or restart the streamer.
+
+**View packages** shows the installed and proposed versions, new dependencies
+and security updates identified by the security repository. Under **Package changes**, open a
+source package's changelog where available. For Debian security updates,
+select the matching version on the Debian package tracker. The
+**Update** button appears only when a successful check finds packages.
+Confirm to start installing them. Keep the power on. Package updates can
+interrupt playback or network access. Follow the live APT log or return to
+**Show progress** or **Show log**. After a manual update, choose **Restart
+streamer** and confirm, or dismiss the log and use the restart reminder later.
+
+**Install updates and restart automatically** is off by default. Turning it
+on allows a successful check to start an installation between 06:00 and
+07:00. A busy streamer retries during that hour. Supervisor makes at most
+one scheduled installation attempt per day. When it actually installs
+packages and verifies the result, Supervisor restarts the streamer. A busy
+streamer can defer the restart for up to 30 minutes after completion outside
+the window, then until the next window. Turning the option off cancels a
+pending automatic restart. The setting persists in
+`/var/lib/kalinka-supervisor/os-update-nightly` independently of Kalinka's
+own upgrade settings.
+
+Both paths queue `kalinka-os-check.service` and `kalinka-os-update.service`
+through the same Supervisor checks. During either job, `upgrading` is true
+and other package jobs, backups, restarts and shutdowns through Supervisor
+wait. The jobs log to `os-check.log` and `os-update.log` in
+`/var/log/kalinka-supervisor`. The dashboard shows the last 64 KiB of each
+log. Repository URLs are redacted.
+
+### Cleaning up unused packages
+
+Choose **Clean up** even when there are no updates. APT lists automatically
+installed dependencies it no longer needs. Review the names and versions,
+then choose **Remove packages** and confirm. Dismiss the list to keep them.
+Software installed outside APT may still rely on those packages.
+
+**Clean up after system updates** is a separate switch, off by default.
+When enabled, every successful manual or automatic OS installation with
+package changes records the current Linux boot ID. Cleanup runs once after
+a different boot, once the installed Kalinka server and renderer services
+are active and other maintenance finishes. When the server is installed,
+its API must also answer on this device. Automatic cleanup waits out Kalinka’s
+03:00 to 06:00 upgrade window. Turning the switch off cancels
+a pending cleanup. Checks, failed updates, restarting Supervisor and enabling
+the switch alone never trigger removal. No extra restart is requested.
+
+`kalinka-os-cleanup.service` simulates `apt-get autoremove` before removal
+and rejects manually installed packages, protected system packages,
+Kalinka packages and unexpected changes. For kernel packages it verifies
+the running kernel, checks for a newer unbooted kernel of the same flavour
+and retains the previous version. If it cannot establish a safe fallback,
+cleanup stops. Both paths reject cleanup while a restart is required.
+An APT hook checks the actual removals under the package lock against the
+simulation. Review **Show log** for any failure before retrying manually.
+
+### What stops an update
+
+- A failed package index refresh, an unknown OS release, incomplete dpkg
+  work or broken package dependencies stop the job before installation.
+- APT sources must use the installed codename, such as `trixie`, or its
+  updates, security or backports suites. The helper checks the downloaded
+  codenames and APT trust status too. It refuses rolling names like `stable`,
+  mixed releases and unrecognised origins. It recognises Debian, Debian
+  Backports, Ubuntu, Raspbian, Raspberry Pi Foundation and DietPi, including
+  DietPi's shared `all` hardware packages. A plan that selects a backport
+  stops the update.
+- The helper simulates `apt-get upgrade --with-new-pkgs --no-remove`.
+  It allows new dependencies such as kernel packages. It rejects removals,
+  changes to any `kalinka*` package, a major change to `base-files`, or
+  a Python interpreter major or minor version change that could invalidate
+  Core's virtual environment.
+- Installation repeats the simulation and compares it with the saved package
+  list. If anything changed, run **Check** again to review the new list.
+- Before dpkg unpacks anything, an [APT pre-install hook](https://manpages.debian.org/trixie/apt/apt.conf.5.en.html#HOW_APT_CALLS_DPKG(1))
+  checks the actual packages, versions and architectures against the
+  simulation. A changed plan, a downgrade or an unreadable plan stops the
+  job. The helper checks dpkg and APT dependencies again after installation.
+
+Check **Show log** for the reason an update stopped and for packages APT
+held back. These checks cannot predict a driver regression or a failing
+package script. There is no automatic rollback once installation starts.
+For a new major release, [back up the streamer](backup.md), save the recovery
+key separately, flash a compatible image and restore. Supervisor has no
+in-place release upgrade or override.
 
 ## Backup and recovery
 
@@ -700,10 +821,14 @@ Every error has Core's shape, `{"detail": {"code": "...", "message": "..."}}`:
 | 409 | `wrong_server` | `server_id` or `renderer_id` is missing, or does not name this streamer |
 | 409 | `busy` | Another action or a sound card helper is still running, or, for `set_soundcard`, the boot hook is still waiting to apply its card |
 | 409 | `shutting_down` | A reboot or power-off has been accepted |
-| 409 | `upgrade_in_progress` | `kalinka-reinstall.service`, `kalinka-plugin-removal.service`, `kalinka-upgrade.service` or `kalinka-renderer-upgrade.service` is running, stopping or queued |
+| 409 | `restart_required` | Restart the streamer before reviewing or removing unused packages |
+| 409 | `update_plan_changed` | The update list changed. Review it again before confirming |
+| 409 | `cleanup_plan_changed` | Review unused packages again and confirm the new plan |
+| 409 | `no_os_updates` | No validated packages are available to install. Run a new check |
+| 409 | `upgrade_in_progress` | `kalinka-os-check.service`, `kalinka-os-update.service`, `kalinka-os-cleanup.service`, `kalinka-reinstall.service`, `kalinka-plugin-removal.service`, `kalinka-plugins.service`, `kalinka-restart.service`, `kalinka-upgrade.service` or `kalinka-renderer-upgrade.service` is running, stopping or queued |
 | 400 | `invalid_package` | `remove_plugin` named something other than a `kalinka-plugin-*` package, or named the SDK |
 | 409 | `not_installed` | `remove_plugin` named a package dpkg does not list as installed |
-| 409 | `network_change_in_progress` | Reboot, power-off, reinstall, a sound card change, an address change or forgetting a network while nearby setup is joining a network or rolling one back, or while an address change waits to be kept |
+| 409 | `network_change_in_progress` | Reboot, power-off, OS check or update, reinstall, a sound card change, an address change or forgetting a network while nearby setup is joining a network or rolling one back, or while an address change waits to be kept |
 | 409 | `no_connection` | `set_ipv4` named an interface with no connection that can change |
 | 409 | `network_in_use` | `forget_network` named the network the streamer is connected to |
 | 404 | `unknown_network` | `forget_network` named a network the streamer has not saved |
@@ -714,7 +839,7 @@ Every error has Core's shape, `{"detail": {"code": "...", "message": "..."}}`:
 | 422 | `unknown_soundcard` | A sound card this streamer does not offer |
 | 422 | `invalid_address`, `invalid_gateway`, `invalid_dns` | That part of a fixed address breaks the rules in [Fixed addresses](#fixed-addresses) |
 | 429 | `too_soon` | A `restart_core` within 15 s of one that succeeded; `Retry-After` says when |
-| 500 | `log_unreadable` | The reinstall or removal log exists but could not be read |
+| 500 | `log_unreadable` | The requested job log exists but could not be read |
 | 500 | `soundcard_failed` | The sound card helper failed; the supervisor's journal has its output |
 | 503 | `unavailable` | systemd or timedated did not answer, or refused |
 | 503 | `network_unavailable` | NetworkManager did not answer, or the change could not be recorded |
@@ -725,7 +850,7 @@ installation. A wedged one needs SSH or a power cycle. Core itself starting
 does **not** block a reboot or a reinstall, because a `bootstrap.sh` stuck
 installing packages is one of the main reasons to use either.
 
-Reboot, power-off, reinstall, a sound card change and an address change wait
+Reboot, power-off, OS check or update, reinstall, a sound card change and an address change wait
 for a Wi-Fi join or rollback, or an address change, to finish. A restart of Core and a time zone change do not, as
 they leave the network alone.
 
@@ -808,6 +933,12 @@ should follow the same steps:
    - **`reboot`:** wait for `/info` to answer again.
    - **`reinstall`:** poll `/v1/status` until `reinstall.state` leaves
      `running`, showing `/v1/reinstall/log` meanwhile.
+   - For **`check_os_updates`**, follow `os_check.state` and `/v1/os-check/log`.
+     Offer installation when `os_check.packages` has at least one entry. Send
+     the `plan_id` from that same response when confirming the update.
+   - For **`preview_os_cleanup`** and **`cleanup_os`**, follow `os_cleanup.state` and
+     `/v1/os-cleanup/log`. Present the preview list for confirmation before removal.
+   - For **`update_os`**, follow `os_update.state` and `/v1/os-update/log`.
    - **`remove_plugin`:** the same with `plugin_removal.state` and
      `/v1/plugin-removal/log`, then wait for `core` to be `active` again.
    - **`poweroff`:** there is nothing to wait for.
@@ -854,6 +985,7 @@ belongs in that change's threat model.
   - plugin removal: the package rules, the request file, the unit and its script against simulated apt, dpkg and systemctl;
   - the host and origin rules;
   - the systemd calls against a fake bus;
+  - the OS update schedule, package plan, APT hook, unit, API and log
   - the reinstall record and unit;
   - the sound card: the catalog against the overlays the images ship,
     detection against staged streamers and a fake I2C bus, and the packaged

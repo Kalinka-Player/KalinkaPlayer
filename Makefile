@@ -325,7 +325,7 @@ supervisor-build:
 	@GO="$(GO)" packages/kalinka-supervisor/build.sh
 
 supervisor-test:
-	@cd packages/kalinka-supervisor && "$(GO)" test -race ./... && "$(GO)" vet ./... && bash tests/test_soundcard.sh && bash tests/test_dietpi_conf.sh
+	@cd packages/kalinka-supervisor && "$(GO)" test -race ./... && "$(GO)" vet ./... && bash tests/test_soundcard.sh && bash tests/test_dietpi_conf.sh && bash tests/test_os_cleanup.sh
 
 supervisor-deb:
 	@GO="$(GO)" packages/kalinka-supervisor/build-deb.sh

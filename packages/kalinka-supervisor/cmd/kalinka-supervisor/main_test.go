@@ -276,6 +276,9 @@ func TestHTTPSetupRunsWithoutBluetooth(t *testing.T) {
 type restartingSystemd struct{ restarts int }
 
 func (s *restartingSystemd) RestartCore(context.Context) error { s.restarts++; return nil }
+func (s *restartingSystemd) CleanupOS(context.Context) error   { return nil }
+func (s *restartingSystemd) CheckOS(context.Context) error     { return nil }
+func (s *restartingSystemd) UpdateOS(context.Context) error    { return nil }
 func (s *restartingSystemd) Reinstall(context.Context) error   { return nil }
 func (s *restartingSystemd) RemovePlugin(context.Context) error {
 	return nil

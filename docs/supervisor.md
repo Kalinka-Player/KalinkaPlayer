@@ -3,7 +3,8 @@
 `kalinka-supervisor` replaces the experimental Python provisioning service.
 It provides nearby streamer setup and a LAN [control page and API](supervisor-control.md)
 on port 8001. They show how the streamer is doing, and restart Core, reboot or
-power off the streamer, reinstall Kalinka, remove a plugin package, set a
+power off the streamer, [update the operating system](supervisor-control.md#system-updates),
+reinstall Kalinka, remove a plugin package, set a
 Raspberry Pi up for its sound card, or set the streamer's time zone. It runs independently
 of Core, its Python interpreter, its virtual environment and its plugins.
 Core still owns its HTTP API, mDNS, its identity and the existing OOBE. Nearby
@@ -326,6 +327,16 @@ it does not authorize future destructive recovery. Disable both
 `KALINKA_BLE_SETUP` and `KALINKA_WIFI_AP_SETUP` to turn nearby setup off.
 
 ## Package updates today
+
+For security fixes and other updates to the installed OS release, open
+**Maintenance → System updates** in Supervisor. [System updates](supervisor-control.md#system-updates)
+covers daily checks, the package list and changelogs, manual installation
+with a restart prompt, optional automatic installation with restart and
+live APT logs. The scheduled jobs run in `kalinka-os-check.service` and
+`kalinka-os-update.service` after Kalinka's automatic update window.
+[Package cleanup](supervisor-control.md#cleaning-up-unused-packages)
+can be started manually or scheduled after the next successful update and
+restart. The Supervisor package includes the helpers and depends on APT.
 
 On an existing Debian-based installation, **Manage this streamer** (`base_config.server.manage_box`), on the **Streamer** tab of **Settings** with Expert on, opts into Supervisor. It is absent from the simple Server section. **Apply** saves the preference and restarts Kalinka, not the operating system. When enabled it installs Supervisor only if missing; when disabled it removes that package, preserving networking dependencies and persistent setup data. Internet access and a published Supervisor release for amd64 or arm64 are required to install.
 

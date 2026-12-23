@@ -39,7 +39,7 @@ var outcomes = map[string]struct {
 	status  int
 	message string
 }{
-	"invalid_request":        {http.StatusBadRequest, "The request body must be a JSON object with only the streamer's identity and, for set_soundcard, a sound card name, for remove_plugin, a package name, for set_timezone, a time zone name, for schedule_poweroff, minutes of 30, 60 or 90, for set_ipv4, an interface and a method of auto or manual, for confirm_ipv4, its token, or, for forget_network, an ssid"},
+	"invalid_request":        {http.StatusBadRequest, "The request body must be a JSON object with only the streamer's identity and, for set_soundcard, a sound card name, for remove_plugin, a package name, for set_timezone, a time zone name, for set_os_updates or set_os_cleanup, a boolean enabled, for update_os or cleanup_os, the reviewed plan_id, for schedule_poweroff, minutes of 30, 60 or 90, for set_ipv4, an interface and a method of auto or manual, for confirm_ipv4, its token, or, for forget_network, an ssid"},
 	"invalid_address":        {http.StatusUnprocessableEntity, "The address must be a host on a network of /8 to /30, neither the network's own address nor its broadcast address"},
 	"invalid_gateway":        {http.StatusUnprocessableEntity, "The gateway must be another host on the address's network"},
 	"invalid_dns":            {http.StatusUnprocessableEntity, "Give up to three different IPv4 addresses of name servers"},
@@ -73,6 +73,10 @@ var outcomes = map[string]struct {
 	"unsupported_media_type": {http.StatusUnsupportedMediaType, "The request body must be application/json"},
 	CodeBusy:                 {http.StatusConflict, "Another action is in progress"},
 	CodeShuttingDown:         {http.StatusConflict, "The streamer is already restarting or powering off"},
+	CodeRestartFirst:         {http.StatusConflict, "Restart the streamer before cleaning up packages."},
+	CodeUpdatePlan:           {http.StatusConflict, "Available updates changed. Review the packages again before installing."},
+	CodeCleanupPlan:          {http.StatusConflict, "Review unused packages again before removing them."},
+	CodeNoUpdates:            {http.StatusConflict, "Check for available system updates before installing."},
 	CodeUpgrade:              {http.StatusConflict, "An upgrade is installing packages; try again when it finishes"},
 	CodeNetworkChange:        {http.StatusConflict, "The streamer's network is changing; try again when that finishes"},
 	CodeTooSoon:              {http.StatusTooManyRequests, "Core was restarted moments ago"},
@@ -135,6 +139,7 @@ type HandlerConfig struct {
 	Setup      func() string
 	Dashboard  func(context.Context) any
 	Reinstalls Record
+	OSUpdates  *OSUpdates
 	Removals   PluginRemovals
 	// WiFiPowerSaving is nil where NetworkManager does not run the network.
 	WiFiPowerSaving WiFiPowerSaving
@@ -265,6 +270,14 @@ func (h *handler) route(path string) (route, bool) {
 		}}, true
 	case path == "/v1/dashboard":
 		return route{http.MethodGet, h.dashboard}, true
+	case path == "/v1/os-cleanup/log" && h.cfg.OSUpdates != nil:
+		return route{http.MethodGet, func(w http.ResponseWriter, _ *http.Request) string {
+			return serveLog(w, h.cfg.OSUpdates.Cleanup.Record)
+		}}, true
+	case path == "/v1/os-check/log" && h.cfg.OSUpdates != nil:
+		return route{http.MethodGet, func(w http.ResponseWriter, _ *http.Request) string { return serveLog(w, h.cfg.OSUpdates.Check) }}, true
+	case path == "/v1/os-update/log" && h.cfg.OSUpdates != nil:
+		return route{http.MethodGet, func(w http.ResponseWriter, _ *http.Request) string { return serveLog(w, h.cfg.OSUpdates.Record) }}, true
 	case path == "/v1/reinstall/log":
 		return route{http.MethodGet, func(w http.ResponseWriter, _ *http.Request) string { return serveLog(w, h.cfg.Reinstalls) }}, true
 	case path == "/v1/plugin-removal/log":
@@ -303,6 +316,8 @@ func (h *handler) route(path string) (route, bool) {
 func (h *handler) actions() []Action {
 	return slices.DeleteFunc(slices.Clone(Supported), func(a Action) bool {
 		switch a {
+		case CheckOS, UpdateOS, SetOSUpdates, PreviewCleanup, CleanupOS, SetCleanup:
+			return h.cfg.OSUpdates == nil
 		case SetSoundcard:
 			return h.cfg.Soundcards == nil || !h.cfg.Soundcards.Supported()
 		case SetTimezone:
@@ -381,10 +396,37 @@ func (h *handler) status(w http.ResponseWriter, r *http.Request) string {
 	}
 	removal := outcomeJSON(s.PluginRemoval)
 	removal["package"] = nullable(s.RemovedPackage)
-	reply(w, http.StatusOK, map[string]any{
+	body := map[string]any{
 		"core": s.Core, "core_port": h.cfg.CorePort(), "upgrading": s.Upgrading, "setup": h.cfg.Setup(), "radio_problems": h.radioProblems(), "pending": pending,
 		"reinstall": outcomeJSON(s.Reinstall), "plugin_removal": removal, "timezone": h.currentTimezone(),
-	}, false)
+	}
+	if updates := h.cfg.OSUpdates; updates != nil {
+		check := outcomeJSON(s.OSCheck)
+		if s.OSCheck.State == "succeeded" && s.OSUpdate.State != "running" {
+			id, packages := updates.plan()
+			check["packages"] = packages
+			if len(packages) > 0 {
+				check["plan_id"] = id
+				check["changelogs"] = updates.changelogs(packages)
+			}
+		}
+		body["os_check"] = check
+		update := outcomeJSON(s.OSUpdate)
+		update["automatic"] = updates.automatic()
+		update["reboot_required"] = updates.rebootRequired()
+		update["restart_pending"] = updates.autoRestart()
+		body["os_update"] = update
+		cleanup := outcomeJSON(s.OSCleanup)
+		cleanup["automatic"] = updates.Cleanup.enabled()
+		cleanup["pending"] = updates.cleanupPending()
+		if s.OSCleanup.State == "succeeded" {
+			if id, packages := updates.Cleanup.plan(); packages != nil {
+				cleanup["plan_id"], cleanup["packages"] = id, packages
+			}
+		}
+		body["os_cleanup"] = cleanup
+	}
+	reply(w, http.StatusOK, body, false)
 	return ""
 }
 
@@ -472,6 +514,24 @@ func (h *handler) act(w http.ResponseWriter, r *http.Request, a Action) string {
 			return fail(w, "invalid_request")
 		}
 		id, req.Package = body.identity, *body.Package
+	} else if a == CleanupOS || a == UpdateOS {
+		var body struct {
+			identity
+			PlanID string `json:"plan_id"`
+		}
+		if !decode(w, r, &body) || body.PlanID == "" {
+			return fail(w, "invalid_request")
+		}
+		id, req.PlanID = body.identity, body.PlanID
+	} else if a == SetOSUpdates || a == SetCleanup {
+		var body struct {
+			identity
+			Enabled *bool `json:"enabled"`
+		}
+		if !decode(w, r, &body) || body.Enabled == nil {
+			return fail(w, "invalid_request")
+		}
+		id, req.Enabled = body.identity, *body.Enabled
 	} else if a == SetTimezone {
 		var body timezoneBody
 		if !decode(w, r, &body) || body.Timezone == nil || !timezone.ValidName(*body.Timezone) {
@@ -510,7 +570,7 @@ func (h *handler) act(w http.ResponseWriter, r *http.Request, a Action) string {
 	}
 	running, stopRunning := context.WithTimeout(context.Background(), limit)
 	defer stopRunning()
-	// A reinstall or removal only queues its unit here; the work runs, and reports, from there.
+	// Package jobs run to completion in their own units once queued.
 	target, err := op.Run(running)
 	if err != nil {
 		return refusal(w, err)
@@ -521,6 +581,9 @@ func (h *handler) act(w http.ResponseWriter, r *http.Request, a Action) string {
 	}
 	if a == RemovePlugin {
 		answer["package"] = req.Package
+	}
+	if a == SetOSUpdates || a == SetCleanup {
+		answer["enabled"] = req.Enabled
 	}
 	if a == SetTimezone {
 		answer["timezone"] = req.Timezone

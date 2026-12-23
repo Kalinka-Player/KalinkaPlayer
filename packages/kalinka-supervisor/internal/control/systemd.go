@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 
 	"github.com/godbus/dbus/v5"
 	"kalinka/supervisor/internal/coreconf"
@@ -25,6 +26,13 @@ var errReply = errors.New("unexpected systemd reply")
 // ReinstallUnit runs the published installer in reinstall mode; the supervisor package ships it.
 const ReinstallUnit = "kalinka-reinstall.service"
 
+// OSCheckUnit refreshes indexes and publishes a validated plan without installing it.
+const OSCheckUnit = "kalinka-os-check.service"
+
+// OSUpdateUnit installs same-release host updates, independently of Core.
+const OSUpdateUnit = "kalinka-os-update.service"
+const OSCleanupUnit = "kalinka-os-cleanup.service"
+
 // PluginRemovalUnit removes the plugin package named in the supervisor's request file; the supervisor package ships it.
 const PluginRemovalUnit = "kalinka-plugin-removal.service"
 
@@ -35,7 +43,10 @@ const KioskUnit = "kalinka-kiosk.service"
 const RendererUnit = "kalinka-renderer.service"
 
 // UpgradeUnits install or remove packages; restarting or shutting down under them can leave a broken installation.
-var UpgradeUnits = []string{ReinstallUnit, PluginRemovalUnit, "kalinka-upgrade.service", "kalinka-renderer-upgrade.service", "kalinka-restart.service"}
+var UpgradeUnits = []string{
+	ReinstallUnit, PluginRemovalUnit, OSCheckUnit, OSUpdateUnit, OSCleanupUnit,
+	"kalinka-upgrade.service", "kalinka-renderer-upgrade.service", "kalinka-restart.service", "kalinka-plugins.service",
+}
 
 // Target is a systemd shutdown target.
 type Target string
@@ -67,6 +78,10 @@ type Systemd interface {
 	RestartCore(context.Context) error
 	// Reinstall queues ReinstallUnit and returns without waiting for it to finish.
 	Reinstall(context.Context) error
+	CheckOS(context.Context) error
+	// UpdateOS queues OSUpdateUnit without waiting for APT.
+	UpdateOS(context.Context) error
+	CleanupOS(context.Context) error
 	// RemovePlugin queues PluginRemovalUnit, which reads the package to remove from the request file.
 	RemovePlugin(context.Context) error
 	// RestartKiosk restarts KioskUnit if it runs, and does nothing on a box without it.
@@ -116,6 +131,18 @@ func (s *SystemdBus) CheckTarget(ctx context.Context, t Target) error {
 
 func (s *SystemdBus) Reinstall(ctx context.Context) error {
 	return s.start(ctx, ReinstallUnit)
+}
+
+func (s *SystemdBus) CheckOS(ctx context.Context) error {
+	return s.start(ctx, OSCheckUnit)
+}
+
+func (s *SystemdBus) CleanupOS(ctx context.Context) error {
+	return s.start(ctx, OSCleanupUnit)
+}
+
+func (s *SystemdBus) UpdateOS(ctx context.Context) error {
+	return s.start(ctx, OSUpdateUnit)
 }
 
 func (s *SystemdBus) RemovePlugin(ctx context.Context) error {
@@ -200,7 +227,7 @@ func property(ctx context.Context, bus dbusx.Bus, path dbus.ObjectPath, name str
 }
 
 // Simulated logs each operation instead of performing it, for test runs and unprivileged development.
-type Simulated struct{}
+type Simulated struct{ OSUpdates *OSUpdates }
 
 func (Simulated) RestartCore(context.Context) error {
 	slog.Info("Simulated Core restart")
@@ -209,6 +236,33 @@ func (Simulated) RestartCore(context.Context) error {
 func (Simulated) Reinstall(context.Context) error {
 	slog.Info("Simulated reinstall")
 	return nil
+}
+func (s Simulated) CheckOS(context.Context) error {
+	u := s.OSUpdates
+	if err := os.WriteFile(u.planFile, []byte("example 1.0 1.1 arm64 security\n"), 0600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(u.Check.LogFile, []byte("Preview only. One example security update is available.\n"), 0600); err != nil {
+		return err
+	}
+	return os.WriteFile(u.Check.ResultFile, []byte("success\n"), 0600)
+}
+func (s Simulated) CleanupOS(context.Context) error {
+	return s.OSUpdates.Cleanup.simulate()
+}
+
+func (s Simulated) UpdateOS(context.Context) error {
+	slog.Info("Simulated OS update")
+	if err := os.WriteFile(s.OSUpdates.planFile, nil, 0600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(s.OSUpdates.LogFile, []byte("Preview only. No system packages changed.\n"), 0600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(s.OSUpdates.updatedFile, []byte("manual\n"), 0600); err != nil {
+		return err
+	}
+	return os.WriteFile(s.OSUpdates.ResultFile, []byte("success\n"), 0600)
 }
 func (Simulated) RemovePlugin(context.Context) error {
 	slog.Info("Simulated plugin removal")

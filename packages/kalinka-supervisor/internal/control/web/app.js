@@ -20,8 +20,12 @@ const UNIT_NAMES = {
   "kalinka-supervisor.service": "Supervisor",
   "kalinka-kiosk.service": "Kiosk",
   "kalinka-kiosk-cec.service": "Kiosk CEC",
+  "kalinka-plugins.service": "Plugin installation or removal",
   "kalinka-upgrade.service": "Upgrade",
   "kalinka-renderer-upgrade.service": "Renderer upgrade",
+  "kalinka-os-check.service": "System update check",
+  "kalinka-os-cleanup.service": "Package cleanup",
+  "kalinka-os-update.service": "System update",
   "kalinka-reinstall.service": "Reinstall",
   "kalinka-soundcard.service": "Sound card",
   "kalinka-soundcard-apply.service": "Sound card setup",
@@ -77,6 +81,25 @@ const ACTIONS = {
     body: "The player shuts down safely. To start it again, unplug it and plug it back in.",
     go: "Power off",
     follow: followPowerOff,
+  },
+  preview_os_cleanup: { follow: followCleanup },
+  cleanup_os: {
+    icon: "i-reinstall",
+    danger: true,
+    title: "Remove the listed packages?",
+    body: "APT will recheck the list before removal. Software installed outside APT may still use these packages.",
+    go: "Remove packages",
+    follow: followCleanup,
+  },
+  check_os_updates: {
+    follow: followOSCheck,
+  },
+  update_os: {
+    icon: "i-reinstall",
+    title: "Update the operating system?",
+    body: "The streamer will verify and install the listed packages. Playback and network access may stop briefly. Keep the power on. You can choose when to restart.",
+    go: "Update now",
+    follow: followOSUpdate,
   },
   reinstall: {
     icon: "i-reinstall",
@@ -215,7 +238,7 @@ async function changeWiFi() {
 
 async function getLog(unit) {
   const response = await fetch(`/v1/${unit}/log`, { cache: "no-store" });
-  return response.ok ? response.text() : "";
+  return response.ok ? response.text() : "The log could not be read.";
 }
 
 // The streamer's identity, so an address that now leads to another streamer acts on nothing.
@@ -272,14 +295,36 @@ function renderNotices() {
     list.append(notice("wait", "Kalinka is being reinstalled.", { label: "Show progress", onClick: () => followReinstall(null) }));
   } else if (removal.state === "running") {
     list.append(notice("wait", `${removing} is being removed.`, { label: "Show progress", onClick: () => followRemoval(null, { package: removal.package || "" }) }));
+  } else if (s.os_update?.state === "running") {
+    list.append(notice("wait", "The operating system is updating.", { label: "Show progress", onClick: showOSLog }));
+  } else if (s.os_cleanup?.state === "running") {
+    list.append(notice("wait", "Package cleanup is in progress.", { label: "Show progress", onClick: showCleanupLog }));
+  } else if (s.os_check?.state === "running") {
+    list.append(notice("wait", "Checking for system updates.", { label: "Show progress", onClick: showOSCheckLog }));
   } else if (s.upgrading) {
     list.append(notice("wait", "Packages are being installed. The controls wait until that finishes."));
   }
   if (s.reinstall.state === "failed") {
-    list.append(notice("error", `The last reinstall failed${finishedAt(s.reinstall)}.`, { label: "Show log", onClick: () => showFailedLog("reinstall", "The last reinstall failed", "Reinstall again once the cause is fixed.") }));
+    list.append(notice("error", `The last reinstall failed${finishedAt(s.reinstall)}.`, { label: "Show log", onClick: () => showUnitLog("reinstall", "The last reinstall failed", "Reinstall again once the cause is fixed.") }));
   }
   if (removal.state === "failed") {
-    list.append(notice("error", `Removing ${removing} failed${finishedAt(removal)}.`, { label: "Show log", onClick: () => showFailedLog("plugin-removal", "The plugin was not removed", "Try again once the cause is fixed.") }));
+    list.append(notice("error", `Removing ${removing} failed${finishedAt(removal)}.`, { label: "Show log", onClick: () => showUnitLog("plugin-removal", "The plugin was not removed", "Try again once the cause is fixed.") }));
+  }
+  if (s.os_cleanup?.state === "failed") {
+    list.append(notice("error", `Package cleanup stopped${finishedAt(s.os_cleanup)}.`, { label: "Show log", onClick: showCleanupLog }));
+  }
+  if (s.os_check?.state === "failed") {
+    list.append(notice("error", `The system update check failed${finishedAt(s.os_check)}.`, { label: "Show log", onClick: showOSCheckLog }));
+  }
+  if (s.os_update?.state === "failed") {
+    list.append(notice("error", `The system update stopped${finishedAt(s.os_update)}.`, { label: "Show log", onClick: showOSLog }));
+  }
+  if (s.os_update?.reboot_required && !s.upgrading && !s.pending) {
+    if (s.os_update.restart_pending) {
+      list.append(notice("wait", "System updates installed. The streamer will restart automatically."));
+    } else {
+      list.append(notice("wait", "Restart the streamer to finish applying system updates.", { label: "Restart", onClick: () => confirmAction("reboot") }));
+    }
   }
   if (s.core === "failed") {
     list.append(notice("error", "Kalinka's server stopped after an error. Restarting it often helps; if it keeps failing, reinstall or remove the plugin that broke it."));
@@ -306,6 +351,7 @@ function renderStatus() {
   byId("network-setup").hidden = open.hidden;
   if (status) open.href = `${location.protocol}//${location.hostname}:${status.core_port}/`;
   renderNotices();
+  renderOSUpdates();
   renderConnection();
   renderAddresses();
   lockActions();
@@ -324,9 +370,11 @@ function lockActions() {
     button.disabled = locked() || !info || estimating;
   }
   for (const button of document.querySelectorAll("[data-action]")) {
-    const offered = info && info.actions.includes(button.dataset.action);
-    button.disabled = locked() || !offered;
-    button.hidden = info != null && !offered;
+    const available = button.dataset.action !== "update_os" || status?.os_check?.packages?.length > 0;
+    const offered = available && info && info.actions.includes(button.dataset.action);
+    const waitForRestart = button.dataset.action === "preview_os_cleanup" && status?.os_update?.reboot_required;
+    button.disabled = locked() || !offered || waitForRestart;
+    button.hidden = !available || (info != null && !offered);
     if (button.dataset.action === "reinstall") byId("reinstall-hint").hidden = !offered;
   }
 }
@@ -349,6 +397,7 @@ function versions(id, items, label) {
 function renderView() {
   const sections = byId("sections");
   sections.querySelector('[href="#plugins"]').hidden = !serverInstalled() && !byId("plugins").children.length;
+  sections.querySelector('[href="#updates"]').hidden = !info?.actions.includes("update_os");
   const links = [...sections.querySelectorAll("a")];
   const aliases = { "wifi-powersave": "network", soundcard: "audio", "backup-restore": "backups" };
   const fragment = location.hash.slice(1);
@@ -886,7 +935,9 @@ function renderDashboard(d) {
   host.replaceChildren();
   fact(host, "Hostname", h.hostname);
   fact(host, "Model", h.model);
-  fact(host, "Operating system", h.dietpi ? `DietPi ${h.dietpi} · ${h.os}` : h.os);
+  const os = h.dietpi ? `DietPi ${h.dietpi} · ${h.os}` : h.os;
+  fact(host, "Operating system", os);
+  byId("os-name").textContent = os || "Operating system";
   fact(host, "Kernel", h.kernel);
   fact(host, "Processors", h.cpus ? String(h.cpus) : "");
   fact(host, "Uptime", h.uptime_seconds ? duration(h.uptime_seconds) : "");
@@ -1200,6 +1251,9 @@ function showProgress({ title, body, log = false }) {
   const fill = byId("progress-fill");
   fill.className = "bar-fill indefinite";
   fill.style.width = "";
+  byId("progress-restart").hidden = true;
+  byId("progress-cleanup").hidden = true;
+  byId("progress-log").textContent = "";
   byId("progress-log").hidden = !log;
   byId("progress").hidden = false;
   document.querySelector(".page").inert = true;
@@ -1229,8 +1283,10 @@ function hideProgress() {
 
 function showLogText(text, fallback) {
   const pre = byId("progress-log");
+  const content = text || fallback;
+  if (pre.textContent === content) return;
   const following = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24;
-  pre.textContent = text || fallback;
+  pre.textContent = content;
   if (following) pre.scrollTop = pre.scrollHeight;
 }
 
@@ -1341,6 +1397,198 @@ async function followPowerOff() {
   }
 }
 
+let savingSchedule = false;
+
+let shownOSPackages = "";
+
+function renderOSPackages(packages, links) {
+  const key = JSON.stringify([packages, links]);
+  if (shownOSPackages === key) return;
+  shownOSPackages = key;
+  byId("os-details").hidden = !packages.length;
+  const list = byId("os-packages");
+  list.replaceChildren();
+  for (const pkg of packages) {
+    const row = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = pkg.name;
+    if (pkg.security) {
+      const label = document.createElement("small");
+      label.textContent = "Security";
+      name.append(label);
+    }
+    const versions = document.createElement("code");
+    const from = pkg.installed === "-" ? "New" : pkg.installed;
+    versions.textContent = `${from} → ${pkg.candidate} (${pkg.arch})`;
+    row.append(name, versions);
+    list.append(row);
+  }
+  const changelogs = byId("os-changelogs");
+  changelogs.replaceChildren();
+  if (!links || !Object.keys(links).length) return;
+  changelogs.append("Package changes");
+  for (const [name, href] of Object.entries(links)) {
+    const link = document.createElement("a");
+    link.href = href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = name;
+    changelogs.append(link);
+  }
+  if (Object.values(links).some(href => href.startsWith("https://tracker.debian.org/"))) {
+    const hint = document.createElement("small");
+    hint.textContent = "On Debian’s tracker, open the matching version to read the changes.";
+    changelogs.append(hint);
+  }
+}
+
+function renderOSUpdates() {
+  const update = status?.os_update;
+  const check = status?.os_check;
+  const toggle = byId("os-nightly");
+  toggle.disabled = savingSchedule || locked() || !update || !info?.actions.includes("set_os_updates");
+  if (!update || !check) return;
+  if (!savingSchedule) toggle.checked = update.automatic;
+  renderCleanup(status.os_cleanup);
+  const packages = check.packages || [];
+  const count = packages.length;
+  const security = packages.filter(p => p.security).length;
+  let summary = "Check for available system updates.";
+  if (update.state === "running") summary = "Installing updates…";
+  else if (check.state === "running") summary = "Checking for updates…";
+  else if (check.state === "failed") summary = "Check failed. Review the log and try again.";
+  else if (count) {
+    summary = `${count} update${count === 1 ? "" : "s"} available`;
+    if (security) summary += ` · ${security} security update${security === 1 ? "" : "s"}`;
+  } else if (check.packages) summary = "No updates available.";
+  byId("os-available").textContent = summary;
+  byId("os-checked").textContent = check.finished_at ? "Last checked" + finishedAt(check) : "";
+  byId("os-check").className = count ? "button neutral" : "button accent";
+  byId("os-check-log").hidden = check.state === "idle";
+  byId("os-check-log").textContent = check.state === "running" ? "Show progress" : "Show check log";
+  renderOSPackages(packages, check.changelogs);
+  const labels = { running: "In progress", succeeded: "Completed", failed: "Stopped" };
+  byId("os-last").hidden = update.state === "idle";
+  byId("os-result").textContent = (labels[update.state] || "") + finishedAt(update);
+  byId("os-log").textContent = update.state === "running" ? "Show progress" : "Show log";
+}
+
+function renderCleanup(cleanup) {
+  const toggle = byId("cleanup-auto");
+  toggle.disabled = savingSchedule || locked() || !cleanup || !info?.actions.includes("set_os_cleanup");
+  if (!cleanup) return;
+  if (!savingSchedule) toggle.checked = cleanup.automatic;
+  let message = "Review unused dependencies and old kernels before removing them.";
+  if (cleanup.state === "running") message = "Checking or removing unused packages…";
+  else if (cleanup.pending) message = status.os_update.reboot_required
+    ? "Automatic cleanup will run after the streamer restarts."
+    : "Waiting for Kalinka to start before cleanup.";
+  else if (status.os_update.reboot_required) message = "Restart the streamer before cleaning up packages.";
+  else if (cleanup.state === "failed") message = "Cleanup stopped. Check the log for details.";
+  else if (cleanup.packages) message = cleanup.packages.length
+    ? `${cleanup.packages.length} unused package${cleanup.packages.length === 1 ? "" : "s"} found${finishedAt(cleanup)}.`
+    : "No unused packages found" + finishedAt(cleanup) + ".";
+  else if (cleanup.state === "succeeded") message = "Cleanup completed" + finishedAt(cleanup) + ".";
+  byId("cleanup-result").textContent = message;
+  byId("cleanup-log").hidden = cleanup.state === "idle";
+  byId("cleanup-log").textContent = cleanup.state === "running" ? "Show progress" : "Show log";
+}
+
+function showCleanupLog() {
+  const result = status.os_cleanup;
+  if (result.state === "running") return followCleanup(status);
+  const ok = result.state === "succeeded";
+  showUnitLog("os-cleanup", ok ? "Package cleanup log" : "Package cleanup stopped", "APT output from the last review or cleanup.", ok);
+}
+
+async function followCleanup(before, request) {
+  const token = ++flow;
+  showProgress({
+    title: request?.action === "preview_os_cleanup" ? "Checking unused packages" : "Package cleanup",
+    body: "Checking dependencies and kernel versions. Keep the streamer powered on.",
+    log: true,
+  });
+  const result = await followUnit(token, "os-cleanup", before.os_cleanup.finished_at, "Waiting for APT…", {
+    ok: { title: "Cleanup complete", body: "See the APT log below." },
+    failed: { title: "Cleanup stopped", body: "Review the APT log below before trying again." },
+  });
+  const cleanup = result?.os_cleanup;
+  if (!cleanup?.packages) return;
+  const count = cleanup.packages.length;
+  finishProgress({
+    ok: true,
+    title: count ? `Review ${count} unused package${count === 1 ? "" : "s"}` : "No unused packages found",
+    body: count ? "APT lists these packages as unused. Review the list before removing anything." : "Nothing to remove.",
+  });
+  if (!count) return;
+  byId("progress-log").textContent = cleanup.packages.join("\n");
+  byId("progress-log").scrollTop = 0;
+  const button = byId("progress-cleanup");
+  button.hidden = false;
+  button.onclick = () => {
+    hideProgress();
+    confirmAction("cleanup_os", { plan_id: cleanup.plan_id });
+  };
+}
+
+async function changeSchedule(event) {
+  const toggle = event.currentTarget;
+  const action = toggle.id === "cleanup-auto" ? "set_os_cleanup" : "set_os_updates";
+  savingSchedule = true;
+  renderOSUpdates();
+  try {
+    await post(action, { enabled: toggle.checked });
+  } catch (e) {
+    toast(e.message);
+  }
+  savingSchedule = false;
+  await refreshStatus();
+}
+
+function showOSCheckLog() {
+  const check = status.os_check;
+  if (check.state === "running") return followOSCheck(status);
+  const ok = check.state === "succeeded";
+  showUnitLog("os-check", ok ? "System update check completed" : "System update check failed", "APT output from the last check.", ok);
+}
+
+async function followOSCheck(before) {
+  const token = ++flow;
+  showProgress({ title: "Checking for system updates", body: "Refreshing package lists and verifying the upgrade plan…", log: true });
+  const result = await followUnit(token, "os-check", before.os_check.finished_at, "Waiting for APT…", {
+    ok: { title: "Check completed", body: "See the available updates on the System updates page." },
+    failed: { title: "Check failed", body: "Review the APT log before trying again." },
+  });
+  if (result?.os_check.state === "succeeded") hideProgress();
+}
+
+function showOSLog() {
+  const update = status.os_update;
+  if (update.state === "running") return followOSUpdate(status);
+  const ok = update.state === "succeeded";
+  showUnitLog("os-update", ok ? "System update completed" : "System update stopped", "APT output from the last run.", ok);
+}
+
+async function followOSUpdate(before) {
+  const token = ++flow;
+  showProgress({
+    title: "Updating the operating system",
+    body: "Keep the streamer powered on. You can close this window and check progress later.",
+    log: true,
+  });
+  const result = await followUnit(token, "os-update", before.os_update.finished_at, "Waiting for APT…", {
+    ok: { title: "System update completed", body: "See the APT log below for installed and held packages." },
+    failed: { title: "System update stopped", body: "Check the APT log below before trying again." },
+  });
+  if (result?.os_update.state === "succeeded" && result.os_update.reboot_required) {
+    byId("progress-body").textContent = result.os_update.restart_pending
+      ? "The streamer will restart automatically."
+      : "Restart the streamer now or later to finish applying updates.";
+    byId("progress-restart").hidden = result.os_update.restart_pending;
+  }
+  refreshDashboard();
+}
+
 async function followReinstall(before) {
   const token = ++flow;
   const previous = (before || status || { reinstall: {} }).reinstall.finished_at;
@@ -1372,38 +1620,48 @@ async function followRemoval(before, result) {
   refreshDashboard();
 }
 
-// Polls until the unit's outcome changes from what it was before the action, showing its log meanwhile.
+// Reading the log is cheap. A status request queries every maintenance unit over D-Bus.
 async function followUnit(token, unit, previous, waiting, ends) {
   const field = unit.replace("-", "_");
   let seenRunning = false;
+  let nextStatus = 0;
   while (token === flow) {
     try {
-      const [s, log] = await Promise.all([getJSON("/v1/status"), getLog(unit)]);
+      let s;
+      if (performance.now() >= nextStatus) {
+        nextStatus = performance.now() + 2000;
+        s = await getJSON("/v1/status");
+        if (token !== flow) return;
+      }
+      const log = await getLog(unit);
       if (token !== flow) return;
-      status = s;
       showLogText(log, waiting);
-      const r = s[field];
-      if (r.state === "running") {
-        seenRunning = true;
-      } else if (r.state !== "idle" && (seenRunning || r.finished_at !== previous)) {
-        finishProgress({ ok: r.state === "succeeded", ...(r.state === "succeeded" ? ends.ok : ends.failed) });
-        return;
+      if (s) {
+        status = s;
+        const r = s[field];
+        if (r.state === "running") {
+          seenRunning = true;
+        } else if (r.state !== "idle" && (seenRunning || r.finished_at !== previous)) {
+          finishProgress({ ok: r.state === "succeeded", ...(r.state === "succeeded" ? ends.ok : ends.failed) });
+          return s;
+        }
       }
     } catch (_) {
       // The supervisor itself may restart while packages install.
     }
-    await sleep(2000);
+    await sleep(document.hidden ? 2000 : 400);
   }
 }
 
-async function showFailedLog(unit, title, advice) {
-  ++flow;
+async function showUnitLog(unit, title, advice, ok = false) {
+  const token = ++flow;
   showProgress({ title, body: "", log: true });
-  finishProgress({ ok: false, title, body: `Its output is below. ${advice}` });
+  finishProgress({ ok, title, body: advice });
   try {
-    showLogText(await getLog(unit), "No output was recorded.");
+    const log = await getLog(unit);
+    if (token === flow) showLogText(log, "No output was recorded.");
   } catch (_) {
-    showLogText("", "The log could not be read.");
+    if (token === flow) showLogText("", "The log could not be read.");
   }
 }
 
@@ -1695,9 +1953,16 @@ function init() {
         byId("power").open = false;
         byId("power").querySelector("summary").focus();
       }
-      confirmAction(button.dataset.action);
+      if (["check_os_updates", "preview_os_cleanup"].includes(button.dataset.action)) start(button.dataset.action);
+      else if (button.dataset.action === "update_os") confirmAction("update_os", { plan_id: status.os_check.plan_id });
+      else confirmAction(button.dataset.action);
     });
   }
+  byId("os-check-log").addEventListener("click", showOSCheckLog);
+  byId("os-log").addEventListener("click", showOSLog);
+  byId("os-nightly").addEventListener("change", changeSchedule);
+  byId("cleanup-auto").addEventListener("change", changeSchedule);
+  byId("cleanup-log").addEventListener("click", showCleanupLog);
   byId("wifi-enable").addEventListener("change", changeWiFi);
   byId("soundcard-select").addEventListener("change", renderStatus);
   byId("soundcard-apply").addEventListener("click", () =>
@@ -1711,6 +1976,10 @@ function init() {
     if (e.target !== dialog) return;
     const rect = dialog.getBoundingClientRect();
     if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) dialog.close();
+  });
+  byId("progress-restart").addEventListener("click", () => {
+    hideProgress();
+    confirmAction("reboot");
   });
   byId("progress-dismiss").addEventListener("click", hideProgress);
   getJSON("/info")

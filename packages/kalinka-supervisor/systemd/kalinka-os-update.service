@@ -1,0 +1,13 @@
+[Unit]
+Description=Update packages within the installed OS release
+After=network-online.target
+Before=kalinka-upgrade.service kalinka-renderer-upgrade.service kalinka-restart.service kalinka-plugins.service kalinka-reinstall.service kalinka-plugin-removal.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=infinity
+StateDirectory=kalinka-supervisor
+StateDirectoryMode=0700
+LogsDirectory=kalinka-supervisor
+ExecStart=/bin/sh -c ': >/var/log/kalinka-supervisor/os-update.log; exec /usr/lib/kalinka-supervisor/os-update.sh --install >>/var/log/kalinka-supervisor/os-update.log 2>&1'
+ExecStopPost=/bin/sh -c 'echo "$SERVICE_RESULT" > /var/lib/kalinka-supervisor/os-update-result'

@@ -38,6 +38,18 @@ func (f *fakeSystemd) Reinstall(context.Context) error {
 	f.record("reinstall")
 	return f.actErr
 }
+func (f *fakeSystemd) CheckOS(context.Context) error {
+	f.record("check OS")
+	return f.actErr
+}
+func (f *fakeSystemd) CleanupOS(context.Context) error {
+	f.record("cleanup OS")
+	return f.actErr
+}
+func (f *fakeSystemd) UpdateOS(context.Context) error {
+	f.record("update OS")
+	return f.actErr
+}
 func (f *fakeSystemd) RemovePlugin(context.Context) error {
 	f.record("remove plugin")
 	return f.actErr
@@ -117,7 +129,7 @@ func newController(s *fakeSystemd, network NetworkActivity) (*Controller, *clock
 		panic(err)
 	}
 	return NewController(Config{
-		Systemd: s, Network: network, Removals: NewPluginRemovals(dir),
+		Systemd: s, Network: network, Removals: NewPluginRemovals(dir), OSUpdates: NewOSUpdates(dir, false),
 		Installed: func(string) bool { return true }, Soundcards: &fakeApplier{}, Timezone: &fakeTimedated{}, Now: c.Now,
 	}), c
 }
@@ -179,6 +191,7 @@ func TestActionsReachSystemd(t *testing.T) {
 		{Reboot, []string{"check reboot.target", "shutdown reboot.target"}},
 		{PowerOff, []string{"check poweroff.target", "shutdown poweroff.target"}},
 		{Reinstall, []string{"reinstall"}},
+		{CheckOS, []string{"check OS"}},
 		{RemovePlugin, []string{"remove plugin"}},
 		{SetTimezone, []string{"restart kiosk"}},
 	} {
@@ -229,7 +242,7 @@ func TestCoreStartingDoesNotBlockShutdown(t *testing.T) {
 }
 
 func TestNetworkChangeBlocksAllButRestart(t *testing.T) {
-	for _, a := range []Action{Reboot, PowerOff, Reinstall, SetSoundcard, SetIPv4, ForgetNetwork} {
+	for _, a := range []Action{Reboot, PowerOff, Reinstall, CheckOS, UpdateOS, PreviewCleanup, CleanupOS, SetSoundcard, SetIPv4, ForgetNetwork} {
 		c, _ := newController(&fakeSystemd{}, fakeNetwork(true))
 		if got := code(perform(c, a)); got != CodeNetworkChange {
 			t.Fatalf("%s: %q", a, got)
@@ -421,7 +434,7 @@ func TestStatus(t *testing.T) {
 	s := &fakeSystemd{units: map[string]UnitState{CoreUnit: {Active: "failed"}, "kalinka-upgrade.service": {Active: "activating"}}}
 	c, _ := newController(s, nil)
 	st, err := c.Status(context.Background())
-	if err != nil || st != (Status{Core: "failed", Upgrading: true, Reinstall: Outcome{State: "idle"}, PluginRemoval: Outcome{State: "idle"}}) {
+	if err != nil || st != (Status{Core: "failed", Upgrading: true, Reinstall: Outcome{State: "idle"}, OSCheck: Outcome{State: "idle"}, OSCleanup: Outcome{State: "idle"}, OSUpdate: Outcome{State: "idle"}, PluginRemoval: Outcome{State: "idle"}}) {
 		t.Fatalf("status = %+v, %v", st, err)
 	}
 }
