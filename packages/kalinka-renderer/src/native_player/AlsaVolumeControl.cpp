@@ -50,12 +50,25 @@ bool reachesTheCardItself(const std::string &pcm) {
          inspectHdmiRoute(pcm).access == DeviceAccess::Exclusive;
 }
 
-bool playbackVolumeAmong(const std::string &element,
-                         const std::vector<std::string> &controls) {
-  return std::ranges::any_of(controls, [&element](const std::string &control) {
-    return control == element + " Playback Volume" ||
-           control == element + " Volume";
-  });
+bool setsHeardVolume(const std::string &element, unsigned index,
+                     const std::vector<CardControl> &controls,
+                     bool softwareHeard) {
+  const CardControl *primary = nullptr;
+  // The order in which ALSA picks the control an element's level is read from.
+  for (const char *suffix : {" Playback Volume", " Volume", ""}) {
+    const auto control =
+        std::ranges::find_if(controls, [&](const CardControl &candidate) {
+          return candidate.name == element + suffix && candidate.index == index;
+        });
+    if (control == controls.end())
+      continue;
+    // ALSA writes each of them, and gives up at the first that refuses.
+    if (!control->writable)
+      return false;
+    if (primary == nullptr)
+      primary = &*control;
+  }
+  return primary == nullptr || softwareHeard || !primary->software;
 }
 
 namespace {
@@ -87,11 +100,7 @@ std::string deriveMixerCard(const std::string &pcm) {
   return pcm.empty() ? "default" : pcm;
 }
 
-bool soundServerCard(snd_mixer_t *mixer, const std::string &card) {
-  snd_hctl_t *hctl = nullptr;
-  if (snd_mixer_get_hctl(mixer, card.c_str(), &hctl) < 0) {
-    return false;
-  }
+bool soundServerCard(snd_hctl_t *hctl) {
   snd_ctl_t *ctl = snd_hctl_ctl(hctl);
   snd_ctl_card_info_t *info = nullptr;
   snd_ctl_card_info_alloca(&info);
@@ -99,23 +108,21 @@ bool soundServerCard(snd_mixer_t *mixer, const std::string &card) {
          isSoundServerMixer(snd_ctl_type(ctl), snd_ctl_card_info_get_id(info));
 }
 
-// Controls software added to the card, softvol's among them.
-std::vector<std::string> userControls(snd_mixer_t *mixer,
-                                      const std::string &card) {
-  std::vector<std::string> names;
-  snd_hctl_t *hctl = nullptr;
-  if (snd_mixer_get_hctl(mixer, card.c_str(), &hctl) < 0) {
-    return names;
-  }
+std::vector<CardControl> mixerControls(snd_hctl_t *hctl) {
+  std::vector<CardControl> controls;
   snd_ctl_elem_info_t *info = nullptr;
   snd_ctl_elem_info_alloca(&info);
   for (snd_hctl_elem_t *e = snd_hctl_first_elem(hctl); e != nullptr;
        e = snd_hctl_elem_next(e)) {
-    if (snd_hctl_elem_info(e, info) >= 0 && snd_ctl_elem_info_is_user(info)) {
-      names.emplace_back(snd_hctl_elem_get_name(e));
+    if (snd_hctl_elem_get_interface(e) == SND_CTL_ELEM_IFACE_MIXER &&
+        snd_hctl_elem_info(e, info) >= 0) {
+      controls.push_back({snd_hctl_elem_get_name(e),
+                          snd_hctl_elem_get_index(e),
+                          snd_ctl_elem_info_is_writable(info) != 0,
+                          snd_ctl_elem_info_is_user(info) != 0});
     }
   }
-  return names;
+  return controls;
 }
 
 // Preference order when no explicit control name is configured.
@@ -182,7 +189,10 @@ bool AlsaVolumeControl::openMixer(const std::string &deviceName,
     mixer_ = nullptr;
     return false;
   }
-  if ((err = snd_mixer_attach(mixer_, card.c_str())) < 0) {
+  // Kept rather than looked up by name: ALSA files an alias under its target.
+  snd_hctl_t *hctl = nullptr;
+  if ((err = snd_hctl_open(&hctl, card.c_str(), 0)) < 0 ||
+      (err = snd_mixer_attach_hctl(mixer_, hctl)) < 0) {
     spdlog::info("ALSA volume: cannot attach mixer for card '{}': {}", card,
                  snd_strerror(err));
     return false;
@@ -198,12 +208,13 @@ bool AlsaVolumeControl::openMixer(const std::string &deviceName,
   }
 
   // A softvol control can outlive the route that used it.
-  const std::vector<std::string> unheard =
-      reachesTheCardItself(deviceName) ? userControls(mixer_, card)
-                                       : std::vector<std::string>();
-  auto usable = [&unheard](snd_mixer_elem_t *e) {
+  const bool softwareHeard = !reachesTheCardItself(deviceName);
+  const auto controls = mixerControls(hctl);
+  auto usable = [&](snd_mixer_elem_t *e) {
     return snd_mixer_selem_has_playback_volume(e) &&
-           !playbackVolumeAmong(snd_mixer_selem_get_name(e), unheard);
+           setsHeardVolume(snd_mixer_selem_get_name(e),
+                           snd_mixer_selem_get_index(e), controls,
+                           softwareHeard);
   };
 
   snd_mixer_selem_id_t *sid = nullptr;
@@ -251,7 +262,7 @@ bool AlsaVolumeControl::openMixer(const std::string &deviceName,
     return false;
   }
 
-  soundServer_ = soundServerCard(mixer_, card);
+  soundServer_ = soundServerCard(hctl);
   spdlog::info("ALSA volume: using mixer control '{}' on '{}' (raw {}..{}{})",
                snd_mixer_selem_get_name(elem_), card, rawMin_, rawMax_,
                soundServer_ ? ", sound server" : "");

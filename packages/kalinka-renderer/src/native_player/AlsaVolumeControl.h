@@ -40,10 +40,23 @@ bool isSoundServerMixer(snd_ctl_type_t type, const std::string &cardId);
 /// no software volume stage such as softvol sits in front of.
 bool reachesTheCardItself(const std::string &pcm);
 
-/// Whether the simple mixer element @p element sets its playback volume
-/// through one of the card controls named in @p controls.
-bool playbackVolumeAmong(const std::string &element,
-                         const std::vector<std::string> &controls);
+/// One of a card's raw controls, as far as picking a volume needs it.
+struct CardControl {
+  std::string name;
+  unsigned index = 0;
+  bool writable = true;
+  /// Added to the card by software, softvol for one, not by its driver.
+  bool software = false;
+};
+
+/// Whether the simple mixer element @p element, numbered @p index, sets a
+/// volume that is heard. ALSA offers any integer control as one, a read-only
+/// sample rate included.
+/// @param controls The card's own controls, which the element stands for.
+/// @param softwareHeard Whether a software control's volume reaches the output.
+bool setsHeardVolume(const std::string &element, unsigned index,
+                     const std::vector<CardControl> &controls,
+                     bool softwareHeard);
 
 /// Percent-based snapshot of the active volume backend.
 ///
