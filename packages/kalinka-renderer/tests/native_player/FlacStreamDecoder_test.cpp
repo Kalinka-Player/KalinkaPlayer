@@ -3,6 +3,9 @@
 #include "FileInputNode.h"
 #include "FlacStreamDecoder.h"
 
+#include <FLAC++/encoder.h>
+
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -115,6 +118,41 @@ TEST_F(FlacStreamDecoderTest, InvalidCueRangeFailsBeforeOutput) {
     EXPECT_TRUE(container_test::drain(track).empty());
     EXPECT_EQ(track.getState().state, AudioGraphNodeState::ERROR);
   }
+}
+
+TEST_F(FlacStreamDecoderTest, PlaysMonoSampleForSample) {
+  const auto path = std::filesystem::temp_directory_path() /
+                    ("kalinka-mono-" + std::to_string(getpid()) + ".flac");
+  for (const unsigned bits : {16u, 24u}) {
+    SCOPED_TRACE(bits);
+    std::vector<int32_t> samples(9001);
+    for (size_t i = 0; i < samples.size(); ++i)
+      samples[i] = int32_t(uint32_t(i * 2654435761u)) >> (32 - bits);
+    FLAC::Encoder::File encoder;
+    encoder.set_channels(1);
+    encoder.set_bits_per_sample(bits);
+    encoder.set_sample_rate(48000);
+    ASSERT_EQ(encoder.init(path.string()), FLAC__STREAM_ENCODER_INIT_STATUS_OK);
+    ASSERT_TRUE(encoder.process_interleaved(samples.data(), samples.size()));
+    ASSERT_TRUE(encoder.finish());
+
+    FlacStreamDecoder decoder(1, bufferSize);
+    decoder.connectTo(std::make_shared<FileInputNode>(1, path.string()));
+    const auto pcm = container_test::drain(decoder);
+
+    const auto info = decoder.getState().streamInfo;
+    ASSERT_TRUE(info);
+    EXPECT_EQ(info->format.channels, 1u);
+    EXPECT_EQ(info->streamSize, samples.size());
+    const size_t width = bits == 16 ? 2 : 4;
+    ASSERT_EQ(pcm.size(), samples.size() * width);
+    for (size_t i = 0; i < samples.size(); ++i) {
+      uint32_t got = 0;
+      std::memcpy(&got, pcm.data() + i * width, width);
+      ASSERT_EQ(got, uint32_t(samples[i]) & ((1u << bits) - 1)) << i;
+    }
+  }
+  std::filesystem::remove(path);
 }
 
 TEST_F(FlacStreamDecoderTest, connectTo) {

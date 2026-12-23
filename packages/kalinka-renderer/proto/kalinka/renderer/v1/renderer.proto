@@ -1,6 +1,8 @@
 // Kalinka renderer protocol, version 2.
 //
-// One Envelope per binary WebSocket message on ws://<core>/renderer/ws.
+// One Envelope per binary WebSocket message on ws://<core>/renderer/ws, and on
+// ws://<core>/transcoder/ws for a transcoder, which shares the handshake and
+// carries only the Transcode* messages after it.
 // This file carries the registration handshake (Hello -> Welcome), the
 // playback-session lifecycle, playback commands, state reporting, renderer
 // configuration, what the renderer can play, and Goodbye. Reserved numbers are
@@ -23,8 +25,8 @@ message Envelope {
   // and on CommandRejected, which carry their own session_id.
   string session_id = 2;
 
-  // message_id of the request this answers. Set on the config replies, which
-  // are the only request/response traffic in the protocol.
+  // message_id of the request this answers. Set on the config, upgrade and
+  // transcode replies, the only request/response traffic in the protocol.
   uint64 in_reply_to = 3;
 
   oneof payload {
@@ -44,6 +46,8 @@ message Envelope {
     UpgradeResult upgrade_result = 1017;
     PlaybackEvent playback_event = 1018;
     Levels levels = 1019;
+    // transcoder -> core
+    TranscodeOpenResult transcode_open_result = 1020;
     // core -> renderer: 2000-2999
     Welcome welcome = 2000;
     Command command = 2001;
@@ -52,6 +56,9 @@ message Envelope {
     ConfigRequest config_request = 2005;
     ConfigUpdate config_update = 2006;
     Upgrade upgrade = 2007;
+    // core -> transcoder
+    TranscodeOpen transcode_open = 2008;
+    TranscodeClose transcode_close = 2009;
     // either direction
     Goodbye goodbye = 3000;
   }
@@ -76,6 +83,7 @@ enum RendererKind {
   RENDERER_KIND_UNSPECIFIED = 0;
   RENDERER_KIND_NATIVE = 1;
   RENDERER_KIND_WEB = 2;
+  RENDERER_KIND_TRANSCODER = 3;
 }
 
 // Ordinals are protocol constants and never mirror the native enums — native
@@ -309,6 +317,9 @@ message Hello {
   // some other way (flatpak, from source), which a Core must not offer to
   // upgrade.
   bool upgrade_supported = 13;
+
+  // Set by a transcoder, and only by one.
+  TranscoderInfo transcoder = 14;
 }
 
 // What the renderer can play right now, stated whole every time: in Hello, then
@@ -822,4 +833,66 @@ message Goodbye {
   }
   Reason reason = 1;
   string detail = 2;
+}
+
+// ============================================================================
+// Transcoding. A transcoder runs on the Core's own machine, plays nothing and
+// owns no session: the Core opens a transcode, and whoever is given its URL
+// reads the track from it over HTTP. Every transcode ends with the connection
+// that opened it.
+// ============================================================================
+
+message TranscoderInfo {
+  // Where its HTTP server listens, on 127.0.0.1 only.
+  uint32 stream_port = 1;
+  // The sources it reads: "http", "https", "file", "smb".
+  repeated string uri_schemes = 2;
+  // What TranscodeOutput.media_type may ask for.
+  repeated string output_media_types = 3;
+}
+
+message TranscodeOpen {
+  // Minted by the Core, 16 to 64 characters of A-Z a-z 0-9 _ -. Knowing it is
+  // all it takes to read the stream, so it must not be guessable.
+  string transcode_id = 1;
+  // source_token is ignored. Beyond a renderer's schemes, the uri may be
+  // smb://host[:port]/share/path. The path of a file:// or smb:// uri is taken
+  // as it is, never percent-decoded, and a uri never carries credentials.
+  Source source = 2;
+  // For an smb:// source; unset reads the share as a guest.
+  SmbCredentials smb = 3;
+  TranscodeOutput output = 4;
+}
+
+// Never logged, by either side.
+message SmbCredentials {
+  string username = 1;
+  string password = 2;
+  string domain = 3;
+}
+
+// Zero leaves a property as the source has it.
+message TranscodeOutput {
+  string media_type = 1;       // "audio/flac", "audio/wav"
+  uint32 sample_rate_hz = 2;   // DSD unset: four times its family's base rate
+  uint32 channels = 3;         // 1 mixes down, 2 plays mono on both
+  // 16 or 24, and 32 for WAV. Unset: the source's own, at most 24 for FLAC;
+  // 24 for DSD and for what decodes to floating point.
+  uint32 bits_per_sample = 4;
+}
+
+// Whether the request was taken. The source itself is opened only as the
+// stream is read: a GET of one that cannot be read answers 502.
+message TranscodeOpenResult {
+  bool accepted = 1;
+  // "/stream/<transcode_id>", on TranscoderInfo.stream_port. Each GET runs the
+  // track from the start anew, in chunks and without ranges, and gives the
+  // same bytes every time.
+  string stream_path = 2;
+  string detail = 3;  // why not, when refused
+}
+
+// Ends the transcode and cuts off whoever is reading it.
+message TranscodeClose {
+  string transcode_id = 1;
 }

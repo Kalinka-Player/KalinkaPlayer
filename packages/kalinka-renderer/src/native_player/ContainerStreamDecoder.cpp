@@ -20,7 +20,7 @@ StreamInfo ContainerStreamDecoder::open() {
   if (length && length < dataOffset + header.audioBytes)
     throw std::runtime_error("Truncated " + format->name() + " audio data");
   // Probe without moving to any other part of the file.
-  setSeekable(reposition(dataOffset));
+  setSeekable(reposition(dataOffset) && !header.openEnded);
   return header.info;
 }
 

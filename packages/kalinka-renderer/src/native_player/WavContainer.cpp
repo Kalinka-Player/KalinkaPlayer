@@ -9,10 +9,12 @@ using container::MAX_HEADER_BYTES;
 using container::number;
 using container::require;
 using container::tagged;
+constexpr uint64_t OPEN_ENDED = 0xffffffff;
 } // namespace
 
 ContainerFormat::Header WavContainer::parseHeader(ByteReader &source) {
   nextFrame = 0;
+  openEnded = false;
   std::array<uint8_t, 12> header;
   source.readExact(header.data(), header.size());
   require(tagged(header.data(), "RIFF") && tagged(header.data() + 8, "WAVE"),
@@ -26,6 +28,11 @@ ContainerFormat::Header WavContainer::parseHeader(ByteReader &source) {
     std::array<uint8_t, 8> chunk;
     source.readExact(chunk.data(), chunk.size());
     const uint64_t size = number(chunk.data() + 4, 4);
+    if (tagged(chunk.data(), "data") && size == OPEN_ENDED) {
+      require(haveFormat, "WAV data precedes its format");
+      openEnded = true;
+      return {.info = {format, StreamType::FRAMES}, .openEnded = true};
+    }
     require(size <= end - source.position(), "Invalid WAV chunk size");
     if (tagged(chunk.data(), "data")) {
       require(haveFormat, "WAV data precedes its format");
@@ -104,11 +111,17 @@ uint64_t WavContainer::seek(uint64_t frame) {
 }
 
 std::vector<uint8_t> WavContainer::nextBlock(ByteReader &source) {
-  const auto count = std::min<uint64_t>(4096, frames - nextFrame);
+  uint64_t count =
+      openEnded ? 4096 : std::min<uint64_t>(4096, frames - nextFrame);
+  std::vector<uint8_t> raw(count * sourceFrameBytes);
+  if (openEnded) {
+    count = source.readSome(raw.data(), raw.size()) / sourceFrameBytes;
+    raw.resize(count * sourceFrameBytes);
+  } else {
+    source.readExact(raw.data(), raw.size());
+  }
   if (!count)
     return {};
-  std::vector<uint8_t> raw(count * sourceFrameBytes);
-  source.readExact(raw.data(), raw.size());
   nextFrame += count;
   const auto sourceWidth = containerBits / 8;
   const auto validWidth = format.bitsPerSample / 8;

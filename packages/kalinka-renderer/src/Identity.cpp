@@ -25,14 +25,14 @@ std::string generateUuid() {
 
 namespace {
 
-fs::path identityFile() {
+fs::path identityFile(const std::string &component) {
   const char *prefix = std::getenv("KALINKA_PREFIX");
   return fs::path(prefix && *prefix ? prefix : "/") /
-         "var/lib/kalinka-renderer/renderer_id";
+         "var/lib" / ("kalinka-" + component) / (component + "_id");
 }
 
-std::string loadOrCreateRendererId() {
-  const fs::path file = identityFile();
+std::string loadOrCreateId(const std::string &component) {
+  const fs::path file = identityFile(component);
   std::error_code ec;
 
   std::ifstream in(file);
@@ -52,15 +52,15 @@ std::string loadOrCreateRendererId() {
     fs::rename(tmp, file, ec);
   }
   if (!out || ec) {
-    spdlog::warn("Could not persist renderer id at {}; using ephemeral id",
-                 file.string());
+    spdlog::warn("Could not persist {} id at {}; using ephemeral id",
+                 component, file.string());
   }
   return id;
 }
 
 }  // namespace
 
-Identity Identity::load() {
+Identity Identity::load(const std::string &component) {
   std::ifstream in("/etc/machine-id");
   std::string machineId;
   in >> machineId;
@@ -69,5 +69,5 @@ Identity Identity::load() {
       machineId == std::string(32, '0')) {
     machineId.clear();
   }
-  return Identity{loadOrCreateRendererId(), generateUuid(), machineId};
+  return Identity{loadOrCreateId(component), generateUuid(), machineId};
 }

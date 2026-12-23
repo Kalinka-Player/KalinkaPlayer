@@ -32,6 +32,9 @@ private:
   void readExact(void *dest, size_t bytes) override {
     SourceStreamDecoder::readExact(dest, bytes);
   }
+  size_t readSome(void *dest, size_t bytes) override {
+    return SourceStreamDecoder::readSome(dest, bytes);
+  }
   uint64_t position() const override { return sourcePosition(); }
   std::string name() const override { return format->name(); }
   void forget() override { dataOffset = 0; }

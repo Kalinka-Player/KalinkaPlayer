@@ -3,6 +3,7 @@
 #include "AudioPlayer.h"
 #include "Config.h"
 #include "StateMonitor.h"
+#include "StreamNodes.h"
 #include "StreamState.h"
 
 
@@ -493,18 +494,18 @@ TEST(AudioPlayerBuffering, DsdHasItsOwnNetworkBufferAndAsksForHalfOfIt) {
   const Config config = {{"input.http.buffer_size", "768000"},
                          {"input.http.chunk_size", "384000"},
                          {"input.http.dsd_buffer_size", "8192000"}};
-  const auto dsd = AudioPlayer::httpBuffering(config, FormatDsd);
+  const auto dsd = httpBuffering(config, FormatDsd);
   EXPECT_EQ(dsd.buffer, 8192000u);
   EXPECT_EQ(dsd.request, 4096000u);
-  const auto flac = AudioPlayer::httpBuffering(config, FormatFlac);
+  const auto flac = httpBuffering(config, FormatFlac);
   EXPECT_EQ(flac.buffer, 768000u);
   EXPECT_EQ(flac.request, 384000u);
-  const auto live = AudioPlayer::httpBuffering(config, FormatLivePcm);
+  const auto live = httpBuffering(config, FormatLivePcm);
   EXPECT_EQ(live.request, 0u) << "a live source is one open-ended request";
 }
 
 TEST(AudioPlayerBuffering, DsdAsksForTwoMegabytesUnlessToldOtherwise) {
-  const auto dsd = AudioPlayer::httpBuffering({}, FormatDsd);
+  const auto dsd = httpBuffering({}, FormatDsd);
   EXPECT_EQ(dsd.buffer, 4096000u);
   EXPECT_EQ(dsd.request, 2048000u);
 }

@@ -168,6 +168,28 @@ TEST(WavDecoder, PlaysOddSizedAudioWithoutItsPadByte) {
   EXPECT_EQ(decoder.getState().state, AudioGraphNodeState::FINISHED);
 }
 
+TEST(WavDecoder, AnOpenEndedFilePlaysUntilItsSourceEnds) {
+  for (const unsigned frames : {0u, 3u, 4096u, 9001u})
+    for (const size_t torn : {0u, 5u}) {
+      SCOPED_TRACE(std::to_string(frames) + " and " + std::to_string(torn));
+      auto bytes = wav_test::file(24, 96000, 2, frames);
+      bytes.resize(bytes.size() - 12); // The LIST chunk after the audio.
+      const auto dataSize = bytes.size() - frames * 6 - 4;
+      std::fill_n(bytes.begin() + 4, 4, 0xff);
+      std::fill_n(bytes.begin() + long(dataSize), 4, 0xff);
+      bytes.resize(bytes.size() + torn, 0x55);
+      ContainerStreamDecoder decoder(1, wav(), 1024);
+      decoder.connectTo(std::make_shared<BytesInput>(bytes));
+
+      EXPECT_EQ(drain(decoder), expected(frames));
+      const auto state = decoder.getState();
+      EXPECT_EQ(state.state, AudioGraphNodeState::FINISHED);
+      ASSERT_TRUE(state.streamInfo);
+      EXPECT_EQ(state.streamInfo->streamSize, 0u);
+      EXPECT_EQ(decoder.seekTo(0), size_t(-1));
+    }
+}
+
 TEST(WavDecoder, EmptyAudioFinishes) {
   ContainerStreamDecoder empty(1, wav(), 1024);
   empty.connectTo(

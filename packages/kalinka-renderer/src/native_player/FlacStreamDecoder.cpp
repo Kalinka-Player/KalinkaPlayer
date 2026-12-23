@@ -43,8 +43,8 @@ StreamInfo FlacStreamDecoder::open() {
   if (!flacInfo) {
     throw std::runtime_error("FLAC stream info is missing");
   }
-  if (flacInfo->channels != 2) {
-    throw std::runtime_error("FLAC decoder supports stereo audio");
+  if (flacInfo->channels > 2) {
+    throw std::runtime_error("FLAC decoder supports mono and stereo audio");
   }
   const auto format = bitsToFormat(flacInfo->bits_per_sample);
   // Probe without moving: libFLAC has read exactly up to here. Without a
@@ -94,14 +94,18 @@ void FlacStreamDecoder::seekSource(uint64_t frame) {
 FlacStreamDecoder::write_callback(const ::FLAC__Frame *frame,
                                   const FLAC__int32 *const buffer[]) {
   try {
-    if (frame->header.channels != 2) {
-      throw std::runtime_error("FLAC decoder supports stereo audio");
+    const auto &header = frame->header;
+    if (header.channels != flacInfo->channels) {
+      throw std::runtime_error("FLAC channel count changed during playback");
     }
-    const auto format = bitsToFormat(frame->header.bits_per_sample);
-    const auto blockSize = frame->header.blocksize;
-    const auto bytes = sampleSize(format) * blockSize * frame->header.channels;
-    converted.resize(bytes);
-    convertToFormat(converted.data(), buffer, blockSize, format);
+    const auto format = bitsToFormat(header.bits_per_sample);
+    if (header.channels == 1) {
+      interleave({header.sample_rate, 1, header.bits_per_sample, format},
+                 buffer, header.blocksize, converted);
+    } else {
+      converted.resize(sampleSize(format) * header.blocksize * 2);
+      convertToFormat(converted.data(), buffer, header.blocksize, format);
+    }
     return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
   } catch (...) {
     keepCallbackFailure();

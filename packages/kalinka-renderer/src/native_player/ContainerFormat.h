@@ -23,6 +23,12 @@ class ByteReader {
 public:
   virtual ~ByteReader() = default;
   virtual void readExact(void *dest, size_t bytes) = 0;
+  /// Reads up to `bytes`, fewer only where the source ends. A reader that
+  /// cannot tell its end from a failure throws there, as readExact() does.
+  virtual size_t readSome(void *dest, size_t bytes) {
+    readExact(dest, bytes);
+    return bytes;
+  }
   /// Bytes read so far, which is where the next read starts.
   virtual uint64_t position() const = 0;
   /// Reads and discards `bytes`, in bounded memory however many.
@@ -55,6 +61,8 @@ public:
     /// How much of the source the audio occupies after the header, so a
     /// source known to be shorter is refused before anything plays.
     uint64_t audioBytes = 0;
+    /// The header states no length: the audio runs until the source ends.
+    bool openEnded = false;
   };
   virtual ~ContainerFormat() = default;
   /// Names the format in errors, as in "WAV start offset is past the end".
