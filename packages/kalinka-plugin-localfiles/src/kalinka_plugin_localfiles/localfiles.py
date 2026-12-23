@@ -46,6 +46,8 @@ from kalinka_plugin_sdk.datamodel import (
     CatalogRole,
     FavoriteIds,
     Genre,
+    LetterIndex,
+    LetterStart,
     Owner,
 )
 from kalinka_plugin_sdk.filters import (
@@ -193,6 +195,7 @@ class _LibrarySection:
     content_type: PreviewContentType
     filters: List[FilterSpec]
     shelf: _Shelf = _Shelf.ALL
+    letter_index: bool = False
 
 
 LIBRARY_SECTIONS = (
@@ -203,6 +206,7 @@ LIBRARY_SECTIONS = (
         noun="artists",
         content_type=PreviewContentType.ARTIST,
         filters=ARTIST_SHELF_FILTERS,
+        letter_index=True,
     ),
     _LibrarySection(
         kind="album",
@@ -211,6 +215,7 @@ LIBRARY_SECTIONS = (
         noun="albums",
         content_type=PreviewContentType.ALBUM,
         filters=ALBUM_SHELF_FILTERS,
+        letter_index=True,
     ),
     _LibrarySection(
         kind="track",
@@ -219,6 +224,7 @@ LIBRARY_SECTIONS = (
         noun="tracks",
         content_type=PreviewContentType.TRACK,
         filters=TRACK_SHELF_FILTERS,
+        letter_index=True,
     ),
     _LibrarySection(
         kind="playlist",
@@ -234,7 +240,10 @@ SECTION_BY_ENDPOINT = {section.endpoint: section for section in LIBRARY_SECTIONS
 TYPE_VALUES = tuple(section.kind for section in LIBRARY_SECTIONS)
 RECENT_SECTIONS = tuple(
     replace(
-        SECTION_BY_ENDPOINT[f"{kind}s"], endpoint=f"recent-{kind}s", shelf=_Shelf.RECENT
+        SECTION_BY_ENDPOINT[f"{kind}s"],
+        endpoint=f"recent-{kind}s",
+        shelf=_Shelf.RECENT,
+        letter_index=False,
     )
     for kind in RECENT_KINDS
 )
@@ -243,6 +252,7 @@ FAVOURITE_SECTIONS = tuple(
         SECTION_BY_ENDPOINT[f"{kind}s"],
         endpoint=f"favourite-{kind}s",
         shelf=_Shelf.FAVOURITES,
+        letter_index=False,
     )
     for kind in ("track", "album", "artist", "playlist")
 )
@@ -433,6 +443,13 @@ def _concatenated_pages(
     else:
         tail, tail_total = [], second(0, 0)[1]
     return head, tail, head_total + tail_total
+
+
+def _shown_letter(folded: str) -> str:
+    """The capital of a folded character, unless that is another letter's: a
+    dotless i, sorted apart from i, stays as it is."""
+    capital = folded.title()
+    return capital if fold_for_match(capital) == folded else folded
 
 
 def artist_display_name(name: Optional[str]) -> str:
@@ -761,8 +778,6 @@ class LocalFilesInputModule(InputModule):
             )
         if endpoint == LIBRARY_ENDPOINT:
             return self._browse_library(kinds, offset, limit, listing)
-        if endpoint == "albums":
-            return self._browse_albums(offset, limit, listing)
         if endpoint == FAVOURITES_ENDPOINT:
             return self._browse_favourites(kinds, offset, limit, listing)
         section = SECTION_BY_ENDPOINT.get(endpoint)
@@ -831,6 +846,7 @@ class LocalFilesInputModule(InputModule):
                     card_size=CardSize.SMALL,
                 ),
                 role=CatalogRole.LIBRARY,
+                letter_index=section.letter_index,
             ),
         )
 
@@ -1009,24 +1025,13 @@ class LocalFilesInputModule(InputModule):
     def _browse_kind(
         self, kind: str, offset: int, limit: int, filter: Optional[ListingFilter] = None
     ) -> BrowseItemList:
-        """One kind of the library, alphabetically by its displayed name."""
+        """One kind of the library, alphabetically by its displayed name, the
+        loose-track group ahead of the albums."""
         rows, total = self.db_manager.list_kind(
             kind, offset, limit, filter, alphabetical=True
         )
         items = [self._create_kind_browse_item(kind, row) for row in rows]
         return BrowseItemList(offset=offset, limit=limit, total=total, items=items)
-
-    def _browse_albums(
-        self, offset: int, limit: int, filter: ListingFilter
-    ) -> BrowseItemList:
-        """Singles first as one group, then albums; pagination includes the group."""
-        rows, total = self.db_manager.list_albums(offset, limit, filter)
-        return BrowseItemList(
-            offset=offset,
-            limit=limit,
-            total=total,
-            items=[self._create_album_browse_item(row) for row in rows],
-        )
 
     def _browse_library(
         self,
@@ -1611,6 +1616,24 @@ class LocalFilesInputModule(InputModule):
     def _require_library(self) -> None:
         if not self.db_manager.is_good():
             raise SourceUnavailableError(f"{self.display_name()} is not ready yet")
+
+    async def letter_index(
+        self, catalog_id: EntityId, filter: Optional[FilterQuery] = None
+    ) -> Optional[LetterIndex]:
+        """Where each letter starts in Albums, Artists or Tracks."""
+        section = SECTION_BY_ENDPOINT.get(catalog_id.id)
+        if section is None or not section.letter_index:
+            return None
+        listing = _listing_filter(or_unfiltered(filter), section.filters)
+        self._require_library()
+        counts = await self._reads.run(
+            self.db_manager.count_letters, section.kind, listing
+        )
+        letters, total = [], 0
+        for letter, count in counts:
+            letters.append(LetterStart(letter=_shown_letter(letter), offset=total))
+            total += count
+        return LetterIndex(total=total, letters=letters)
 
     async def list_filter_values(
         self,

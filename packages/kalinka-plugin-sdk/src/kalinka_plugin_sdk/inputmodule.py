@@ -20,6 +20,7 @@ from .datamodel import (
     Track,
     BrowseItemList,
     FavoriteIds,
+    LetterIndex,
     EmptyList,
     Preview,
 )
@@ -672,6 +673,33 @@ class InputModule(Protocol):
         class docstring's latency contract).
         """
         ...
+
+    async def letter_index(
+        self, catalog_id: EntityId, filter: Optional[FilterQuery] = None
+    ) -> Optional[LetterIndex]:
+        """
+        SDK 3.30. Where each letter starts in one of this module's catalogs,
+        for a client to jump through a long listing without paging to it.
+
+        Asked of a catalog that declares ``Catalog.letter_index``. Its offsets
+        must be those :meth:`browse` lists the items at under the same filter.
+
+        Args:
+            catalog_id (EntityId): The catalog to index.
+            filter (FilterQuery, optional): What the listing is narrowed to,
+                as :meth:`browse` takes it.
+
+        Returns:
+            Optional[LetterIndex]: The index; None, the default, for a catalog
+            that has none.
+
+        Raises:
+            UnsupportedFilter: As :meth:`browse` raises it.
+
+        Must complete within the server's per-call timeout (see the
+        class docstring's latency contract).
+        """
+        return None
 
     async def get(self, entity_id: EntityId) -> BrowseItem:
         """

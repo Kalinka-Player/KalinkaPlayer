@@ -410,7 +410,15 @@ def get_version() -> str:
 # card going or coming back. `name` is empty until the renderer has seen the
 # card. Null where the renderer's output names no card, as ALSA's default does,
 # and from a renderer that predates it.
-REST_API_VERSION = "0.31"
+# 0.32: a catalog listed by name may carry `letter_index` true, and GET
+# /browse/{id}/index[?filter=] then says where each letter starts in it:
+# {total, letters: [{letter, offset}]}, only letters in use, in listing order,
+# the offsets being those /browse/{id} takes under the same filter. `letter`
+# is one character without accents, a capital where it has one, digits each
+# their own; it is empty for what is listed ahead of the letters. A `total`
+# other than a page's says the listing has changed since. 404 for a listing
+# without an index. localfiles has one for its albums, artists and tracks.
+REST_API_VERSION = "0.32"
 
 
 def get_rest_api_version() -> str:

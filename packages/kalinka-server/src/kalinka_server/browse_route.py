@@ -7,12 +7,18 @@ never as a listing that looks filtered but is not.
 """
 
 import logging
-from typing import Callable, Optional
+from contextlib import contextmanager
+from typing import Callable, Iterator, Optional
 
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import ValidationError
 
-from kalinka_plugin_sdk.datamodel import BrowseItemList, EntityId, EntityType
+from kalinka_plugin_sdk.datamodel import (
+    BrowseItemList,
+    EntityId,
+    EntityType,
+    LetterIndex,
+)
 from kalinka_plugin_sdk.filters import FilterQuery, FilterValueList, UnsupportedFilter
 
 from .browse_source import BrowseSource
@@ -42,6 +48,28 @@ def _parse_filter(raw: Optional[str]) -> FilterQuery:
         raise HTTPException(
             status_code=422, detail={"field": field, "reason": reason}
         )
+
+
+@contextmanager
+def _source_errors_answered(doing: str) -> Iterator[None]:
+    """Turns what a source raises into the response a client is due: 422 for a
+    filter it refused, 503 while it is away, 500 for a failure of its own,
+    logged as an error ``doing``."""
+    try:
+        yield
+    except HTTPException:
+        raise
+    except UnsupportedFilter as e:
+        raise HTTPException(
+            status_code=422, detail={"field": e.field, "reason": e.reason}
+        )
+    except SOURCE_UNAVAILABLE as e:
+        # An unplugged drive or an unreachable share, as content answers it.
+        raise source_unavailable(e)
+    except Exception as e:
+        # repr, not str: httpx timeout exceptions stringify to "".
+        logger.error(f"Error {doing}: {e!r}")
+        raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}")
 
 
 def register_browse_routes(
@@ -75,28 +103,30 @@ def register_browse_routes(
         entity_id = parse_entity_id(id)
         query = _parse_filter(filter)
 
-        try:
+        with _source_errors_answered(f"browsing entity {id}"):
             input_module = resolve_module(entity_id)
             result = await input_module.browse(
                 entity_id, offset=offset, limit=limit, filter=query
             )
             decorate(result)
             return result.model_dump(exclude_unset=True)
-        except HTTPException:
-            raise
-        except UnsupportedFilter as e:
-            raise HTTPException(
-                status_code=422, detail={"field": e.field, "reason": e.reason}
+
+    @app.get("/browse/{id}/index")
+    async def letter_index(id: str, filter: Optional[str] = Query(None)) -> LetterIndex:
+        """Where each letter starts in a catalog listed by name, narrowed by
+        the filter its listing is."""
+        entity_id = parse_entity_id(id)
+        query = _parse_filter(filter)
+
+        with _source_errors_answered(f"indexing {id}"):
+            index = (
+                await resolve_module(entity_id).letter_index(entity_id, filter=query)
+                if entity_id.type is EntityType.CATALOG
+                else None
             )
-        except SOURCE_UNAVAILABLE as e:
-            # An unplugged drive or an unreachable share, as content answers it.
-            raise source_unavailable(e)
-        except Exception as e:
-            # repr, not str: httpx timeout exceptions stringify to "".
-            logger.error(f"Error browsing entity {id}: {e!r}")
-            raise HTTPException(
-                status_code=500, detail=f"Internal server error: {str(e)}"
-            )
+        if index is None:
+            raise HTTPException(status_code=404, detail="This listing has no letter index")
+        return index
 
     @app.get("/get/{entity_id}")
     async def entity_get(entity_id: str):
@@ -133,21 +163,8 @@ def register_browse_routes(
                 status_code=422, detail={"field": "id", "reason": "not a catalog"}
             )
 
-        try:
+        with _source_errors_answered(f"listing {field} values for {id}"):
             input_module = resolve_module(entity_id)
             return await input_module.list_filter_values(
                 entity_id, field, offset=offset, limit=limit, q=q
-            )
-        except HTTPException:
-            raise
-        except UnsupportedFilter as e:
-            raise HTTPException(
-                status_code=422, detail={"field": e.field, "reason": e.reason}
-            )
-        except SOURCE_UNAVAILABLE as e:
-            raise source_unavailable(e)
-        except Exception as e:
-            logger.error(f"Error listing {field} values for {id}: {e!r}")
-            raise HTTPException(
-                status_code=500, detail=f"Internal server error: {str(e)}"
             )

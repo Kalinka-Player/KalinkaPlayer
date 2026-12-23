@@ -493,6 +493,9 @@ class Catalog(BaseModel):
         play_individually (bool): SDK 3.23. Activating a track plays only that
             track instead of queuing its neighbours in this listing. Useful
             for endless radio stations. Explicit queue actions are unchanged.
+        letter_index (bool): SDK 3.30. It is listed by name, and
+            :meth:`~kalinka_plugin_sdk.inputmodule.InputModule.letter_index`
+            says where in it each letter starts.
     """
 
     id: EntityId
@@ -506,6 +509,7 @@ class Catalog(BaseModel):
     live: bool = False
     on_storage: bool = False
     play_individually: bool = False
+    letter_index: bool = False
 
 
 class MatchTier(str, Enum):
@@ -690,6 +694,39 @@ class BrowseItemList(BaseModel):
     limit: int
     total: int
     items: List[BrowseItem]
+
+
+class LetterStart(BaseModel):
+    """
+    SDK 3.30. Where one letter starts in a listing.
+
+    Attributes:
+        letter (str): The character the names are sorted under, as a client
+            shows it: accents dropped, in its capital form. A digit or any
+            other character names sort by is a letter of its own. Empty for
+            what is listed ahead of the letters: a pinned entry, or names
+            with nothing to sort by.
+        offset (int): Position in the listing of the first item under it, as
+            ``browse`` counts ``offset``.
+    """
+
+    letter: str
+    offset: int
+
+
+class LetterIndex(BaseModel):
+    """
+    SDK 3.30. Where each letter starts in a listing sorted by name.
+
+    Attributes:
+        total (int): How many items the listing held when it was indexed. A
+            page reporting another ``total`` is of a listing changed since.
+        letters (List[LetterStart]): Only letters something is listed under,
+            in listing order. Each runs up to the next one's offset.
+    """
+
+    total: int
+    letters: List[LetterStart]
 
 
 def EmptyList(offset, limit) -> BrowseItemList:
