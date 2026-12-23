@@ -1802,7 +1802,7 @@ async def test_a_queued_operation_is_checked_again_when_its_turn_comes(live_box)
     live_box.installed["kalinka-plugin-other"] = "1.0.0"
 
     live_box.helper_says("ok", "installing_environment")
-    await _until(lambda: ops.queue() == [])
+    await _until(lambda: update["id"] in [r["id"] for r in ops.results()])
 
     assert live_box.triggers == 1
     assert ops.results()[-1]["id"] == update["id"]
@@ -1816,7 +1816,7 @@ async def test_a_queued_operation_that_no_longer_applies_fails_on_its_own(live_b
     live_box.supported = False
 
     live_box.helper_says("ok", "installing_environment")
-    await _until(lambda: ops.queue() == [])
+    await _until(lambda: install["id"] in [r["id"] for r in ops.results()])
 
     result = ops.results()[-1]
     assert (result["id"], result["status"]) == (install["id"], "failed")
