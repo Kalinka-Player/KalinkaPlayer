@@ -254,6 +254,51 @@ _LISTED_KINDS: Dict[str, _KindQuery] = {
 }
 
 
+@dataclass(frozen=True)
+class _NamedListing:
+    """A kind listed by name. The order and the letters indexing it are read
+    from one description, so an index's offsets are the listing's own.
+
+    ``name`` is SQL for what a row is sorted by, once folded; ``pinned`` for
+    whether it is listed ahead of every name; ``listed`` for whether it is
+    listed at all.
+    """
+
+    query: _KindQuery
+    name: str
+    pinned: str = "0"
+    listed: str = "1"
+
+    @property
+    def order(self) -> str:
+        return f"NOT ({self.pinned}), fold({self.name})"
+
+    @property
+    def letter(self) -> str:
+        """SQL for the first character of what a row is sorted by, empty where
+        there is none. An ASCII letter or digit folds to itself in lower case,
+        which spares most names the call to ``fold``."""
+        return (
+            f"CASE WHEN {self.pinned} THEN ''"
+            f" WHEN {self.name} GLOB '[0-9A-Za-z]*' THEN lower(substr({self.name}, 1, 1))"
+            f" ELSE substr(fold({self.name}), 1, 1) END"
+        )
+
+
+_NAMED_LISTINGS: Dict[str, _NamedListing] = {
+    "track": _NamedListing(_LISTED_KINDS["track"], "t.title"),
+    # The loose-track group first while it holds any, then named albums.
+    "album": _NamedListing(
+        _LISTED_KINDS["album"],
+        "a.title",
+        pinned="a.id = 'unknown_album'",
+        listed=LISTED_ALBUM,
+    ),
+    "artist": _NamedListing(_LISTED_KINDS["artist"], "ar.name"),
+    "playlist": _NamedListing(_LISTED_KINDS["playlist"], "p.name"),
+}
+
+
 def _id_now(kind: str, id_sql: str) -> str:
     """SQL for the id the item of ``kind`` that ``id_sql`` names has now: the
     same id while the library holds it, else the one its alias leads to, as
@@ -1478,25 +1523,48 @@ class LocalFilesInputModuleDb:
         alphabetical: bool = False,
     ) -> Tuple[List[Dict], int]:
         """A filtered kind, newest updated first unless alphabetical is requested."""
+        if alphabetical:
+            named = _NAMED_LISTINGS[kind]
+            return self._list_kind(
+                named.query, offset, limit, filter, named.order, named.listed
+            )
         query = _LISTED_KINDS[kind]
-        order = f"fold({query.text_fields[0].expression})" if alphabetical else f"{query.ts_expr} DESC"
-        return self._list_kind(query, offset, limit, filter, order)
+        return self._list_kind(query, offset, limit, filter, f"{query.ts_expr} DESC")
 
-    def list_albums(
-        self,
-        offset: int = 0,
-        limit: int = 50,
-        filter: Optional[ListingFilter] = None,
-    ) -> Tuple[List[Dict], int]:
-        """The loose-track umbrella first when populated, then named albums A–Z."""
-        return self._list_kind(
-            KINDS["album"],
-            offset,
-            limit,
-            filter,
-            "CASE WHEN a.id = 'unknown_album' THEN 0 ELSE 1 END, fold(a.title)",
-            LISTED_ALBUM,
+    def count_letters(
+        self, kind: str, filter: Optional[ListingFilter] = None
+    ) -> List[Tuple[str, int]]:
+        """How many of ``kind`` the alphabetical :meth:`list_kind` lists under
+        each first character, in its order. The characters are folded; an
+        empty one counts what is listed ahead of them."""
+        named = _NAMED_LISTINGS[kind]
+        where, params = self._selection(named.query, filter, named.listed)
+        conn = self._get_connection()
+        try:
+            return [
+                (row["letter"], row["count"])
+                for row in conn.execute(
+                    f"SELECT {named.letter} AS letter, COUNT(*) AS count"
+                    f" FROM {named.query.source} WHERE {where}"
+                    " GROUP BY 1 ORDER BY 1",
+                    params,
+                )
+            ]
+        finally:
+            conn.close()
+
+    def _selection(
+        self, query: _KindQuery, filter: Optional[ListingFilter], predicate: str
+    ) -> Tuple[str, List[Any]]:
+        """WHERE clause for the rows of ``query`` that ``filter`` and
+        ``predicate`` leave."""
+        where, params = self._listing_where(
+            filter or ListingFilter(),
+            query.text_fields,
+            query.genre_predicate,
+            query.decade_predicate,
         )
+        return f"({where}) AND ({predicate})", params
 
     def _list_kind(
         self,
@@ -1508,13 +1576,7 @@ class LocalFilesInputModuleDb:
         predicate: str = "1",
     ) -> Tuple[List[Dict], int]:
         """Count and page the same selection, with stable ordering across pages."""
-        where, params = self._listing_where(
-            filter or ListingFilter(),
-            query.text_fields,
-            query.genre_predicate,
-            query.decade_predicate,
-        )
-        where = f"({where}) AND ({predicate})"
+        where, params = self._selection(query, filter, predicate)
         conn = self._get_connection()
         try:
             cursor = conn.cursor()

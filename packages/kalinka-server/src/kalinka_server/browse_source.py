@@ -23,6 +23,7 @@ from kalinka_plugin_sdk.datamodel import (
     Catalog,
     EntityId,
     EntityType,
+    LetterIndex,
     Preview,
 )
 from kalinka_plugin_sdk.filters import FilterQuery, FilterValueList
@@ -63,6 +64,10 @@ class BrowseSource(Protocol):
         limit: int = 50,
         q: str = "",
     ) -> FilterValueList: ...
+
+    async def letter_index(
+        self, catalog_id: EntityId, filter: Optional[FilterQuery] = None
+    ) -> Optional[LetterIndex]: ...
 
     async def playlist_user_list(
         self, offset: int = 0, limit: int = 25

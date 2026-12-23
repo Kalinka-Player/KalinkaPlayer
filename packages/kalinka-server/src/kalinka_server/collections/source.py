@@ -27,6 +27,7 @@ from kalinka_plugin_sdk.datamodel import (
     EmptyList,
     EntityId,
     EntityType,
+    LetterIndex,
     Owner,
     Playlist,
     Preview,
@@ -162,6 +163,11 @@ class CollectionsSource:
             total=total,
             items=await self._collection_items(rows),
         )
+
+    async def letter_index(
+        self, catalog_id: EntityId, filter: Optional[FilterQuery] = None
+    ) -> Optional[LetterIndex]:
+        return None
 
     async def list_filter_values(
         self,

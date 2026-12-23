@@ -12,6 +12,8 @@ from kalinka_plugin_sdk.datamodel import (
     BrowseItemList,
     EntityId,
     EntityType,
+    LetterIndex,
+    LetterStart,
 )
 from kalinka_plugin_sdk.filters import (
     FilterQuery,
@@ -34,6 +36,7 @@ class _FakeModule:
     def __init__(self):
         self.browsed = []
         self.asked = []
+        self.indexed = []
 
     async def browse(self, entity_id, offset=0, limit=50, filter=FilterQuery({})):
         filter.reject_undeclared(self.declared)
@@ -66,8 +69,22 @@ class _FakeModule:
         )
 
 
+    async def letter_index(self, catalog_id, filter=None):
+        filter.reject_undeclared(self.declared)
+        if catalog_id.id != "albums":
+            return None
+        self.indexed.append((catalog_id, filter))
+        return LetterIndex(
+            total=7,
+            letters=[LetterStart(letter="", offset=0), LetterStart(letter="Б", offset=4)],
+        )
+
+
 class _BrokenModule(_FakeModule):
     async def browse(self, *args, **kwargs):
+        raise RuntimeError("backend on fire")
+
+    async def letter_index(self, *args, **kwargs):
         raise RuntimeError("backend on fire")
 
 
@@ -181,12 +198,13 @@ def test_an_unknown_source_is_still_404(client):
     assert r.status_code == 404
 
 
-def test_a_module_failure_is_500_not_422():
+@pytest.mark.parametrize("path", [f"/browse/{CATALOG}", f"/browse/{CATALOG}/index"])
+def test_a_module_failure_is_500_not_422(path):
     app = FastAPI()
     register_browse_routes(
         app, lambda _: _BrokenModule(), EntityId.from_string, lambda o, l: None
     )
-    r = TestClient(app, raise_server_exceptions=False).get(f"/browse/{CATALOG}")
+    r = TestClient(app, raise_server_exceptions=False).get(path)
     assert r.status_code == 500
 
 
@@ -200,12 +218,16 @@ class _UnpluggedModule(_FakeModule):
     async def get(self, *args, **kwargs):
         raise SourceUnavailableError("The drive this is on is not connected")
 
+    async def letter_index(self, *args, **kwargs):
+        raise SourceUnavailableError("The drive this is on is not connected")
+
 
 @pytest.mark.parametrize(
     "path",
     [
         f"/browse/{CATALOG}",
         f"/browse/{CATALOG}/filter/genre/values",
+        f"/browse/{CATALOG}/index",
         f"/get/{CATALOG}",
     ],
 )
@@ -243,6 +265,30 @@ def test_values_for_a_field_that_was_never_offered_is_422(client):
 
     assert r.status_code == 422
     assert r.json()["detail"]["field"] == "year"
+
+
+def test_the_letter_index_is_of_the_filtered_listing(client, module):
+    r = client.get(f"/browse/{CATALOG}/index", params=_filter({"genre": {"any": ["jazz"]}}))
+
+    assert r.status_code == 200
+    assert r.json() == {
+        "total": 7,
+        "letters": [{"letter": "", "offset": 0}, {"letter": "Б", "offset": 4}],
+    }
+    catalog_id, filter = module.indexed[0]
+    assert (catalog_id.id, filter.values("genre").any) == ("albums", ["jazz"])
+
+
+@pytest.mark.parametrize("id", ["catalog:recent", "album:albums"])
+def test_a_listing_without_a_letter_index_is_404(client, module, id):
+    assert client.get(f"/browse/kalinka:testsource:{id}/index").status_code == 404
+    assert module.indexed == []
+
+
+@pytest.mark.parametrize("document", [{"year": {"gte": 1990}}, {"genre": {}}])
+def test_a_letter_index_refuses_the_filters_its_listing_does(client, document):
+    r = client.get(f"/browse/{CATALOG}/index", params=_filter(document))
+    assert r.status_code == 422
 
 
 def test_the_root_pages_as_asked(client):

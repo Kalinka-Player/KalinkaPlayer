@@ -281,6 +281,8 @@ def _row_scans(config, read):
         lambda db: db.list_kind(
             "track", filter=ListingFilter(genre_any=("rock",)), alphabetical=True
         ),
+        lambda db: db.count_letters("track"),
+        lambda db: db.count_letters("track", ListingFilter(genre_any=("rock",))),
         lambda db: db.get_library_listing(),
         lambda db: db.search_tracks("blue"),
         lambda db: db.list_subfolders("/music"),

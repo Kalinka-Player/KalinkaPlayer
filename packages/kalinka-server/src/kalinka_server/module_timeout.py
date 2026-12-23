@@ -47,6 +47,7 @@ _LIBRARY_READS = frozenset(
         "get_all",
         "get_favorite_ids",
         "get_track_info",
+        "letter_index",
         "list_favorite",
         "list_filter_values",
         "playlist_user_list",
