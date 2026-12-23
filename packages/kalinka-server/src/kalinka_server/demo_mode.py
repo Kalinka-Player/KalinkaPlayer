@@ -66,7 +66,7 @@ _READS = frozenset({"GET", "HEAD", "OPTIONS"})
 _WRITABLE_PATHS = frozenset({"/device/set_volume"})
 #: Queue routes that save a server setting.
 _SAVING_QUEUE_PATHS = frozenset({"/queue/keep_playing"})
-_RENDERER_SOCKET = "/renderer/ws"
+_REGISTERING_SOCKETS = frozenset({"/renderer/ws", "/transcoder/ws"})
 _POLICY_VIOLATION = 1008
 
 
@@ -115,7 +115,7 @@ class DemoReadOnlyGate:
             return
         if (
             scope["type"] == "websocket"
-            and scope["path"] == _RENDERER_SOCKET
+            and scope["path"] in _REGISTERING_SOCKETS
             and self._enabled()
         ):
             await send({"type": "websocket.close", "code": _POLICY_VIOLATION})

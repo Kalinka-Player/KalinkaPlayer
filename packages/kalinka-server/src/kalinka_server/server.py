@@ -128,6 +128,8 @@ from .device_ws_handler import (
 )
 from .renderer_link import RendererLink
 from .renderer_ws_handler import handle_renderer_connection
+from .transcoder_ws_handler import handle_transcoder_connection
+from .transcoders import TranscoderRegistry
 from .dsp_profiles import DspProfiles, RewImport
 from .renderer_config import RendererConfigService
 from .output_capabilities import OutputCapabilityTracker
@@ -631,6 +633,7 @@ async def create_app(
     app.state.renderer_sessions = renderer_sessions
     app.state.renderer_configs = renderer_configs
     app.state.renderer_upgrades = renderer_upgrades
+    app.state.transcoders = TranscoderRegistry()
 
     player_context = await setup(
         config,
@@ -1659,6 +1662,11 @@ async def create_app(
             renderer_upgrades,
             on_ready=local_renderer.ready,
         )
+
+    @app.websocket("/transcoder/ws")
+    async def transcoder_websocket_endpoint(websocket: WebSocket):
+        """WebSocket endpoint for transcoders on this machine (binary protobuf)."""
+        await handle_transcoder_connection(websocket, config, app.state.transcoders)
 
     def _volume_control_modules() -> List[str]:
         return volume_control_modules(modules.prepared_devices)
