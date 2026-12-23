@@ -1897,21 +1897,79 @@ TEST_F(NativePlayerStreamTest, ARebuildAfterAFailedOneReportsOneStop) {
   EXPECT_TRUE(stops().front().interrupted());
 }
 
-// The stop keeps a level jump out of the audio; played again, the track would
-// jump all the same.
-TEST_F(NativePlayerStreamTest, AVolumeModeChangeWhilePlayingIsAPlainStop) {
+// The level may move with the stage that sets it, so the track the Core plays
+// again starts under the ceiling.
+TEST_F(NativePlayerStreamTest, AVolumeModeChangeWhilePlayingInterruptsUnderTheCeiling) {
   ASSERT_TRUE(playHeld());
+  player_->setVolume(80);
 
   ASSERT_TRUE(player_->applyConfig("output.volume_mode", "software", error_))
       << error_;
 
   ASSERT_TRUE(runUntil([this] { return !stops().empty(); }));
   settle();
+  ASSERT_EQ(stops().size(), 1u);
+  EXPECT_TRUE(stops().front().interrupted());
+  renderer_pb::StateSnapshot snapshot;
+  player_->fillSnapshot(snapshot);
+  EXPECT_LE(snapshot.volume().current(), 30u);
+}
+
+// A rebuilt graph's software volume starts at full.
+TEST_F(NativePlayerStreamTest, ARebuildAfterAVolumeModeChangeKeepsItsLevel) {
+  ASSERT_TRUE(playHeld());
+  ASSERT_TRUE(player_->applyConfig("output.volume_mode", "software", error_))
+      << error_;
+  player_->setVolume(20);
+
+  ASSERT_TRUE(player_->applyConfig("output.latency_ms", "200", error_))
+      << error_;
+
+  renderer_pb::StateSnapshot snapshot;
+  player_->fillSnapshot(snapshot);
+  EXPECT_EQ(snapshot.volume().current(), 20u);
+  ASSERT_TRUE(runUntil([this] { return !stops().empty(); }));
+  settle();
+  EXPECT_TRUE(anyInterrupted());
+}
+
+TEST_F(NativePlayerStreamTest, ARefusedVolumeModeLeavesTheOldOneInForce) {
+  // No ceiling can be read from it, so none can be held to.
+  ASSERT_TRUE(player_->applyConfig("output.session_start_volume_ceiling_percent",
+                                   "500", error_));
+  ASSERT_TRUE(playHeld());
+
+  EXPECT_FALSE(player_->applyConfig("output.volume_mode", "software", error_));
+
+  renderer_pb::StateSnapshot snapshot;
+  player_->fillSnapshot(snapshot);
+  EXPECT_EQ(snapshot.volume().control_mode(), "auto");
+  ASSERT_TRUE(runUntil([this] { return !stops().empty(); }));
+  settle();
   EXPECT_FALSE(anyInterrupted());
 }
 
-// Whichever comes first in the update, the volume mode's plain stop wins.
-TEST_F(NativePlayerStreamTest, AVolumeModeChangeAfterARebuildIsAPlainStop) {
+// Full level waits for someone to press play, even after a rebuild.
+TEST_F(NativePlayerStreamTest, ChangingToFixedOutputIsAPlainStop) {
+  for (const bool rebuilt : {false, true}) {
+    SCOPED_TRACE(rebuilt);
+    ASSERT_TRUE(player_->applyConfig("output.volume_mode", "auto", error_));
+    ASSERT_TRUE(playHeld());
+
+    if (rebuilt) {
+      ASSERT_TRUE(player_->applyConfig("output.latency_ms", "200", error_))
+          << error_;
+    }
+    ASSERT_TRUE(player_->applyConfig("output.volume_mode", "fixed", error_))
+        << error_;
+
+    ASSERT_TRUE(runUntil([this] { return !stops().empty(); }));
+    settle();
+    EXPECT_FALSE(anyInterrupted());
+  }
+}
+
+TEST_F(NativePlayerStreamTest, AVolumeModeChangeAfterARebuildStaysInterrupted) {
   ASSERT_TRUE(playHeld());
 
   ASSERT_TRUE(player_->applyConfig("output.latency_ms", "200", error_))
@@ -1921,7 +1979,8 @@ TEST_F(NativePlayerStreamTest, AVolumeModeChangeAfterARebuildIsAPlainStop) {
 
   ASSERT_TRUE(runUntil([this] { return !stops().empty(); }));
   settle();
-  EXPECT_FALSE(anyInterrupted());
+  ASSERT_EQ(stops().size(), 1u);
+  EXPECT_TRUE(stops().front().interrupted());
 }
 
 TEST_F(NativePlayerStreamTest, ARebuildWithNothingOnAirIsAPlainStop) {

@@ -41,7 +41,7 @@ Sources: [NativePlayer.cpp](../packages/kalinka-renderer/src/player/NativePlayer
 | DSD: Automatic | Send native DSD when the DAC supports the track’s rate and the volume is Fixed output. Otherwise convert to PCM. Never DoP. |
 | DSD: Native | Send DSD directly to a compatible DAC. |
 | DSD: DoP | Send DSD wrapped in PCM. Choose only if the DAC supports DoP, as other DACs play it as noise. |
-| Connected device: Volume and power | The amplifier or receiver this renderer is connected to. Kalinka then controls its volume and power, and the renderer plays at full level from the next track. |
+| Connected device: Volume and power | The amplifier or receiver this renderer is connected to. Kalinka then controls its volume and power, and the renderer plays at full level. Changing this restarts the current track where it was. |
 | ReplayGain | Match loudness using ReplayGain tags, leaving untagged tracks as they are. Unavailable with Fixed output unless a connected device controls the volume. |
 | ReplayGain: Disabled | Do not adjust loudness. |
 | ReplayGain: Album level | Match loudness across albums while preserving volume differences within each album. |

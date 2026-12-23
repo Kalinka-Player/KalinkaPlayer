@@ -184,6 +184,12 @@ private:
   /// The volume mode in force: a session's fixed output, else the configured
   /// one as direct output allows it.
   std::string effectiveVolumeMode() const;
+  /// Bring the volume down to the session-start ceiling; false, with why,
+  /// when it cannot be held to it.
+  bool limitStartVolume(const std::string &mode, std::string &error);
+  /// Give a rebuilt graph, whose software volume starts at full, the level
+  /// @p before it; under the ceiling when another stage sets the level now.
+  void carryVolumeOver(const VolumeState &before);
   /// What @p configured means here: Automatic never falls back to software
   /// volume under direct output, but to Fixed output.
   std::string volumeModeFor(const std::string &configured) const;

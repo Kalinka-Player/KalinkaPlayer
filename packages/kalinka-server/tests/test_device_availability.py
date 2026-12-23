@@ -1,8 +1,9 @@
 """Delegated volume follows device availability without a renderer switch."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 from pydantic import Field
@@ -19,9 +20,13 @@ from kalinka_plugin_sdk.plugin import OutputDevicePlugin
 from kalinka_server import player_setup, server
 from kalinka_server.config_model import KalinkaConfig
 from kalinka_server.output_device_router import OutputDeviceRouter
+from kalinka_server.playqueue import PlayQueueImpl
+from kalinka_server.renderer_config import RendererConfigService
 from kalinka_server.renderer_prefs import RendererPreferences
 from kalinka_server.renderer_sessions import SessionVolumePolicy
+from kalinka_server.replaygain import ReplayGainController
 from tests.app_harness import isolate_app, running
+from tests.sim_renderer import SimRenderer
 
 
 class _Config(ModuleConfig):
@@ -217,6 +222,61 @@ async def test_config_disable_and_reenable_resync_before_returning(isolated):
             )
             assert response.status_code == 200, response.text
             assert _volume(app).supported is enabled
+
+
+async def test_a_changed_mapping_reopens_the_output(isolated, monkeypatch):
+    reopen = AsyncMock()
+    monkeypatch.setattr(PlayQueueImpl, "reopen_output", reopen)
+    app = await _app(isolated)
+    async with running(app) as client:
+        registry, sessions = app.state.renderer_registry, app.state.renderer_sessions
+        SimRenderer(registry, sessions, renderer_id="renderer").connect()
+        response = await client.put(
+            "/renderer/renderer/config",
+            json={"changes": {"core.output.device_module": ""}},
+        )
+
+    assert response.status_code == 200, response.text
+    reopen.assert_awaited_once_with("renderer")
+
+
+@pytest.mark.parametrize("mode, resumes", [("software", True), ("fixed", False)])
+async def test_a_track_silenced_for_a_volume_mode_resumes_below_full_level(
+    isolated, monkeypatch, mode, resumes
+):
+    """ReplayGain silences the track before the renderer hears of the mode, so
+    the renderer has no interruption of its own to report."""
+    halt, resume = AsyncMock(return_value=5000), AsyncMock()
+    monkeypatch.setattr(PlayQueueImpl, "halt_for_setting", halt)
+    monkeypatch.setattr(PlayQueueImpl, "resume_from", resume)
+
+    @asynccontextmanager
+    async def silencing(_self, _renderer_id, _mode, stop):
+        await stop()
+        yield
+
+    monkeypatch.setattr(ReplayGainController, "changing_volume_mode", silencing)
+    app = await _app(isolated)
+    async with running(app) as client:
+        renderer = SimRenderer(
+            app.state.renderer_registry,
+            app.state.renderer_sessions,
+            renderer_id="renderer",
+        )
+        monkeypatch.setattr(
+            RendererConfigService,
+            "update",
+            AsyncMock(return_value={"outcomes": []}),
+        )
+        renderer.connect()
+        response = await client.put(
+            "/renderer/renderer/config",
+            json={"changes": {"output.volume_mode": mode}},
+        )
+
+    assert response.status_code == 200, response.text
+    halt.assert_awaited_once_with("renderer")
+    assert resume.await_args_list == ([call(5000)] if resumes else [])
 
 
 async def test_health_probe_failure_can_recover(isolated, monkeypatch):

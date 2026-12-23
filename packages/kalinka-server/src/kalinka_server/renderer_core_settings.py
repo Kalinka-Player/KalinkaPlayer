@@ -66,6 +66,7 @@ def _enum_field(
     options: list[dict],
     read_only: bool,
     help_details: str = "",
+    apply: str = "instant",
 ) -> dict:
     if read_only:
         # The page shows a read-only field as its value, not as a chosen option.
@@ -82,7 +83,7 @@ def _enum_field(
         "value": value,
         "default": default,
         "options": options,
-        "apply": "instant",
+        "apply": apply,
         "read_only": read_only,
         "importance": "simple",
         "range": None,
@@ -98,12 +99,14 @@ class CoreRendererSettings:
         candidates: Candidates,
         on_changed: Optional[Callable[[], Awaitable[None]]] = None,
         get_config: Optional[Callable[[str], Awaitable[dict]]] = None,
+        reopen_output: Optional[Callable[[str], Awaitable[None]]] = None,
     ):
         self._prefs = prefs
         # (module id, label) of every module a renderer can be mapped to.
         self._candidates = candidates
         self._on_changed = on_changed
         self._get_config = get_config
+        self._reopen_output = reopen_output
 
     def owns(self, path: str) -> bool:
         return path in (DEVICE_MODULE_PATH, REPLAYGAIN_PATH)
@@ -141,11 +144,13 @@ class CoreRendererSettings:
                     "Volume and power",
                     "The amplifier or receiver this renderer is connected to. "
                     "Kalinka then controls its volume and power, and the renderer "
-                    "plays at full level from the next track.",
+                    "plays at full level. Changing this restarts the current track "
+                    "where it was.",
                     mapped,
                     RENDERER_ITSELF,
                     options,
                     read_only=not candidates and not mapped,
+                    apply="interrupts_playback",
                 )
             ],
         }
@@ -255,6 +260,9 @@ class CoreRendererSettings:
         )
         if self._on_changed is not None:
             await self._on_changed()
+        # A session keeps the volume policy it opened with.
+        if value != current and self._reopen_output is not None:
+            await self._reopen_output(renderer_id)
         return {"path": path, "applied": True, "value": value, "error": ""}
 
     def _replaygain_available(self, renderer_id: str, snapshot: dict) -> bool:

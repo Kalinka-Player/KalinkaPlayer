@@ -533,10 +533,11 @@ Report, with `Envelope.session_id` set:
   one `ConfigUpdate` applies, report one STOPPED, and when the graph held a
   source it was playing, preparing or paused on, set `interrupted` on it
   (§4.6). Kalinka's Core then plays a track that was playing or preparing
-  again from where it had reached; a paused one stays stopped. A setting that
-  stops playback without a rebuild, as `output.volume_mode` does to keep a
-  level jump out of the audio on air, reports a plain STOPPED: playing the
-  track again would bring the jump back.
+  again from where it had reached; a paused one stays stopped. A change of
+  `output.volume_mode` stops playback without a rebuild, to keep a level jump
+  out of the audio on air. It reports `interrupted` too, once the level is
+  under the session-start ceiling. A change to `fixed` reports a plain STOPPED
+  instead: full level waits for someone to press play.
 - Config paths and values are renderer-owned. Core renders and validates the
   schema, then passes selected values back verbatim; in particular, it does not
   interpret `output.volume_mode` when opening a session.

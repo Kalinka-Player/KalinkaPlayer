@@ -3,6 +3,7 @@ import logging
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Sequence
+from dataclasses import dataclass
 from typing import Callable, Optional
 
 from kalinka_serialized.serial_executor import interrupt
@@ -50,7 +51,7 @@ from kalinka_plugin_sdk.api import PlayQueueController, EventEmitter
 
 from .playback_arbiter import PlaybackArbiter
 from .playback_view import to_audio_info, to_play_id, to_state_name
-from .renderer_player import RendererPlayer
+from .renderer_player import PLAYING_STATES, RendererPlayer
 from .stream_state import (
     AudioGraphNodeState,
     StateMonitor,
@@ -60,7 +61,12 @@ from .stream_state import (
 )
 from .module_timeout import TRACK_SOURCE_TIMEOUT_S
 from .renderer_registry import RendererRegistry, RendererUnavailable
-from .renderer_sessions import CloseReason, SessionPool
+from .renderer_sessions import (
+    CloseReason,
+    RendererBusy,
+    SessionOpenFailed,
+    SessionPool,
+)
 from .repackaged_sources import RepackagedSources
 from .tasks import detach
 from .kept_format import as_kept
@@ -73,6 +79,15 @@ PREFETCH_TIME_MS = 5000
 
 # Above the module's own budget, so its timeout, which carries a reason, lands first.
 SOURCE_RETRIEVAL_TIMEOUT_S = TRACK_SOURCE_TIMEOUT_S + 2
+
+
+@dataclass(frozen=True)
+class ResumePoint:
+    """Where a setting cut the queue's playback short, and on which player."""
+
+    player: RendererPlayer
+    track: Track
+    position_ms: int
 
 
 def _metadata_of(tracks: Sequence[Track | TrackInfo]) -> list[Track]:
@@ -159,6 +174,8 @@ class PlayQueueImpl(PlayQueueController):
         self.prepared_tracks: OrderedDict = OrderedDict()
         # StreamId of the stream currently being played (popped from prepared_tracks on SOURCE_CHANGED)
         self.current_stream_id: Optional[int] = None
+        # Where the stream last sent to start at once begins in its track.
+        self._start_offset_ms = 0
         self._retry_attempted: bool = False
         # Set to True when SOURCE_CHANGED is expected from a retry, to avoid resetting _retry_attempted
         self._retry_pending: bool = False
@@ -444,6 +461,7 @@ class PlayQueueImpl(PlayQueueController):
         if entry is None:
             return
         track_source, self.current_stream_id = entry
+        self._start_offset_ms = 0
         self.current_track_id = index
         media = self._track_player.stream_image(self.current_stream_id) or track_source
         self.current_format = media.format
@@ -488,6 +506,7 @@ class PlayQueueImpl(PlayQueueController):
         stream_id = new_stream_id()
         self._track_player.append(stream_id, track_source)
         self.prepared_tracks[index] = (track_source, stream_id)
+        self._start_offset_ms = 0
 
         if self.current_stream_id is not None:
             self._track_player.remove(self.current_stream_id)
@@ -725,6 +744,109 @@ class PlayQueueImpl(PlayQueueController):
         logger.info("Playback moved to renderer %s", target)
         if resume_at is not None:
             await self._retry_current_track_async(resume_at)
+
+    @serialised
+    async def reopen_output(self, renderer_id: str) -> None:
+        """Carry on over a fresh session on the renderer the queue is on.
+
+        For a setting a session reads only as it opens. A track that was
+        playing picks up where it had reached; a paused one is left stopped,
+        as by any setting that interrupts playback.
+        """
+        if self._track_player.renderer_id == renderer_id:
+            await self._reopen(renderer_id, self._let_go_for_setting())
+
+    @serialised
+    async def halt_for_setting(self, renderer_id: str) -> Optional[ResumePoint]:
+        """Let go of the streams on this renderer, which the caller then stops.
+
+        Returns where to pick up, for :meth:`resume_from`; None when the queue
+        was not playing there.
+        """
+        if self._track_player.renderer_id != renderer_id:
+            return None
+        return self._let_go_for_setting()
+
+    @serialised
+    async def resume_from(self, point: ResumePoint) -> None:
+        """Pick up from here, unless playback was stopped or moved on since.
+
+        On a fresh session: every renderer holds one's start to its volume
+        ceiling, but an older one leaves a changed volume mode at full level.
+        """
+        renderer_id = point.player.renderer_id
+        if (
+            renderer_id is None
+            or self._track_player is not point.player
+            or self._resolution.active
+            or self.prepared_tracks
+            or self.current_stream_id is not None
+            or self._get_track_info(self.current_track_id) is not point.track
+        ):
+            return
+        await self._reopen(renderer_id, point)
+
+    def _let_go_for_setting(self) -> Optional[ResumePoint]:
+        """Forget the streams a setting is about to stop.
+
+        Returns where to pick up; None when nothing was playing, or when a
+        track the listener picked is still resolving and will start by itself.
+        """
+        if self._resolution.is_current(self._prefetch_generation):
+            self._resolution.supersede()
+        point = None if self._resolution.active else self._resume_point()
+        self._forget_streams()
+        return point
+
+    def _resume_point(self) -> Optional[ResumePoint]:
+        state = self._track_player.get_state().state
+        position: Optional[int]
+        if (
+            self.current_stream_id is None
+            and self.prepared_tracks
+            and state is not AudioGraphNodeState.ERROR
+        ):
+            # Sent to the renderer, which has yet to say it switched to it.
+            self.current_track_id = next(iter(self.prepared_tracks))
+            position = self._start_offset_ms
+        else:
+            position = self._playing_position()
+        track = self._get_track_info(self.current_track_id)
+        if position is None or track is None:
+            return None
+        return ResumePoint(self._track_player, track, position)
+
+    async def _reopen(self, renderer_id: str, point: Optional[ResumePoint]) -> None:
+        old = self._track_player
+        player = self._track_player = self._new_player()
+        await old.release()
+        await old.shutdown()
+        if point is None:
+            return
+        try:
+            # Claimed by name: with none selected, the queue's own claim could
+            # land on another renderer.
+            await player.open(renderer_id)
+        except (
+            RendererUnavailable,
+            RendererBusy,
+            SessionOpenFailed,
+            asyncio.TimeoutError,
+        ) as exc:
+            logger.warning("Could not reopen renderer %s: %s", renderer_id, exc)
+            self.event_emitter.dispatch(
+                PlaybackErrorEvent(message=str(exc) or "The renderer did not answer")
+            )
+            return
+        logger.info("Reopened the output on renderer %s", renderer_id)
+        await self._retry_current_track_async(point.position_ms)
+
+    def _playing_position(self) -> Optional[int]:
+        """Where the current track has reached; None unless it is playing."""
+        state = self._track_player.get_state()
+        if state.state not in PLAYING_STATES:
+            return None
+        return self._estimated_progress(state)
 
     @serialised
     async def release_renderer(self, renderer_id: str) -> bool:
@@ -1311,6 +1433,7 @@ class PlayQueueImpl(PlayQueueController):
         stream_id = new_stream_id()
         self._track_player.append(stream_id, track_source, position_ms)
         self.prepared_tracks[index] = (track_source, stream_id)
+        self._start_offset_ms = position_ms
 
     def _request_more_tracks(self):
         if not self._config.queue.keep_playing:

@@ -1077,6 +1077,7 @@ bool NativePlayer::ensurePlayer() {
 void NativePlayer::rebuildPlayer() {
   // Whatever was playing is gone, as APPLY_COST_INTERRUPTS_PLAYBACK declared.
   interruptPending_ = interruptPending_ || onAir();
+  const VolumeState before = player_ ? player_->getVolume() : VolumeState{};
   stopPumps();
   sources_.clear();
   currentId_.reset();
@@ -1088,9 +1089,26 @@ void NativePlayer::rebuildPlayer() {
         onStreamState(StreamState(AudioGraphNodeState::STOPPED));
       }
     });
+  } else if (!sessionForcedFixed_) {
+    carryVolumeOver(before);
   }
   // The new device may set the level elsewhere: a mixer, software, or none.
   emitVolume(player_ ? player_->getVolume() : VolumeState{}, false);
+}
+
+void NativePlayer::carryVolumeOver(const VolumeState &before) {
+  const VolumeState after = player_->getVolume();
+  if (after.backend == before.backend) {
+    if (after.backend == static_cast<int>(VolumeBackend::Software)) {
+      player_->setVolume(before.current);
+    }
+    return;
+  }
+  std::string error;
+  if (!limitStartVolume(effectiveVolumeMode(), error)) {
+    spdlog::warn("The interrupted track stays stopped: {}", error);
+    interruptPending_ = false;
+  }
 }
 
 bool NativePlayer::onAir() const {
@@ -1748,14 +1766,24 @@ bool NativePlayer::applySetting(const std::string &path,
   if (path == "output.volume_mode" && player_ && !sessionForcedFixed_) {
     // Changing which stage owns volume can otherwise produce an abrupt level
     // jump in audio already on air. The field declares this interruption.
+    const bool interrupts = interruptPending_ || onAir();
     stop();
-    // A plain stop, even after a rebuild: replayed, the track would jump too.
     interruptPending_ = false;
+    const std::string mode = volumeModeFor(value);
     std::string configureError;
-    if (!player_->configureVolume(volumeModeFor(value), "", &configureError)) {
+    if (!player_->configureVolume(mode, "", &configureError) ||
+        !limitStartVolume(mode, configureError)) {
       error = configureError;
+      // The setting stays as it was, so the stage it names must too.
+      std::string restoreError;
+      if (!player_->configureVolume(effectiveVolumeMode(), "", &restoreError)) {
+        spdlog::error("Cannot restore volume mode '{}': {}",
+                      effectiveVolumeMode(), restoreError);
+      }
       return false;
     }
+    // Full level must wait for someone to press play.
+    interruptPending_ = interrupts && mode != "fixed";
   }
 
   if (path == kFirProfile) {
@@ -1897,6 +1925,11 @@ bool NativePlayer::beginSessionVolume(const SessionVolumePolicy &policy,
     return false;
   }
 
+  return limitStartVolume(mode, error);
+}
+
+bool NativePlayer::limitStartVolume(const std::string &mode,
+                                    std::string &error) {
   // Persistent fixed mode is the explicit manual-amplifier configuration.
   if (mode == "fixed") {
     return true;
@@ -1933,7 +1966,7 @@ bool NativePlayer::beginSessionVolume(const SessionVolumePolicy &policy,
     error = "renderer failed to apply its session-start volume ceiling";
     return false;
   }
-  spdlog::info("Session starts at {}% volume (ceiling {}%)", state.current,
+  spdlog::info("Playback starts at {}% volume (ceiling {}%)", state.current,
                ceiling);
   return true;
 }
