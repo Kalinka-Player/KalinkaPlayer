@@ -1,277 +1,536 @@
 # Kalinka Plugin SDK
 
-A Software Development Kit for developing input modules and device plugins for the Kalinka Player.
+Everything a Kalinka Player plugin is built from. A plugin is an ordinary Python package, and it is one of two kinds:
 
-## Overview
+- An **input module** brings music in: a streaming service, a radio directory, a file library, or a receiver such as Bluetooth.
+- An **output device** controls the volume and power of an amplifier or speaker.
 
-The Kalinka Plugin SDK provides the necessary interfaces and base classes for creating:
-- Input modules for different music streaming services
-- External device plugins for audio output control
+This guide covers what you can build and the rules to follow. The docstrings in [`src/kalinka_plugin_sdk`](src/kalinka_plugin_sdk) describe every class and argument.
 
-## Installation
+- [Getting started](#getting-started)
+- [Write an input module](#write-an-input-module)
+- [Write an output device](#write-an-output-device)
+- [The plugin's life in the server](#the-plugins-life-in-the-server)
+- [Playing tracks](#playing-tracks)
+- [Optional features](#optional-features)
+- [Describing tracks and catalogs](#describing-tracks-and-catalogs)
+- [Playing outside the queue](#playing-outside-the-queue)
+- [Settings](#settings)
+- [Icons](#icons)
+- [Events](#events)
+- [Storage and media files](#storage-and-media-files)
+- [Optional packages and downloads](#optional-packages-and-downloads)
+- [SDK versions](#sdk-versions)
+
+## Getting started
+
+You need Python 3.11 or later. The SDK is not on PyPI, so install it from the repository:
 
 ```bash
-pip install kalinka-plugin-sdk
+pip install "kalinka-plugin-sdk @ git+https://github.com/Kalinka-Player/KalinkaPlayer.git#subdirectory=packages/kalinka-plugin-sdk"
 ```
 
-## Usage
+The quickest way to start a plugin is the [cookiecutter template](../../template/cookiecutter-kalinka-plugin/README.md). It generates the package, a settings model, a smoke test and the build scripts. From a checkout of this repository:
 
-### Creating an Input Module
+```bash
+pip install cookiecutter
+cookiecutter template/cookiecutter-kalinka-plugin
+```
+
+To run the server from source with your plugin, see [development.md](../../docs/development.md). To ship the plugin, see [plugin-deb-packaging.md](../../docs/plugin-deb-packaging.md).
+
+## Write an input module
+
+This is a complete plugin with one playable track:
 
 ```python
-from kalinka_plugin_sdk import InputModule, TrackInfo, SearchType
+from kalinka_plugin_sdk import (
+    DirectUrl, EntityId, EntityType, InputModule, ModuleConfig, TrackInfo, TrackSource,
+)
+from kalinka_plugin_sdk.datamodel import Album, BrowseItem, BrowseItemList, Catalog, Track
+from kalinka_plugin_sdk.plugin import InputModulePlugin
 
-class MyInputModule(InputModule):
-    @property
-    def module_name(self) -> str:
-        return "my_music_service"
-    
-    def search(self, query: str, search_type: SearchType, offset: int = 0, limit: int = 25):
-        # Implement search functionality
-        pass
-    
-    def browse(self, entity_id=None, offset: int = 0, limit: int = 25):
-        # Implement browse functionality
-        pass
-    
-    def get_track_info(self, track_ids):
-        # Implement track info retrieval
-        pass
+SOURCE = "mymusic"
+
+
+def entity(type, id):
+    return EntityId(source=SOURCE, type=type, id=id)
+
+
+SONG = Track(
+    id=entity(EntityType.TRACK, "1"),
+    title="First Song",
+    duration=180,  # seconds
+    album=Album(id=entity(EntityType.ALBUM, "1"), title="First Album"),
+)
+
+
+def track_item(track):
+    return BrowseItem(id=track.id, name=track.title, can_add=True, track=track)
+
+
+def page(items, offset, limit):
+    return BrowseItemList(
+        offset=offset, limit=limit, total=len(items), items=items[offset : offset + limit]
+    )
+
+
+class MyMusic(InputModule):
+    def module_name(self):
+        return SOURCE
+
+    def display_name(self):
+        return "My Music"
+
+    async def browse(self, entity_id, offset=0, limit=50, filter=None):
+        if filter is not None:
+            filter.reject_undeclared([])  # this module offers no filters
+        return page([track_item(SONG)], offset, limit)
+
+    async def search(self, type, query, offset=0, limit=50):
+        found = type == "track" and query.lower() in SONG.title.lower()
+        return page([track_item(SONG)] if found else [], offset, limit)
+
+    async def get(self, entity_id):
+        if entity_id == SONG.id:
+            return track_item(SONG)
+        if entity_id == entity(EntityType.CATALOG, "root"):
+            catalog = Catalog(id=entity_id, title="My Music")
+            return BrowseItem(
+                id=entity_id, name=catalog.title, can_browse=True, catalog=catalog
+            )
+        raise LookupError(f"No such item: {entity_id.to_string}")
+
+    async def get_track_info(self, track_ids):
+        return [
+            TrackInfo(id=SONG.id, metadata=SONG, source_retriever=self._source)
+            for id in track_ids
+            if id == SONG.id.id
+        ]
+
+    async def get_track_source(self, track_id):
+        if track_id != SONG.id.id:
+            raise LookupError(f"No such track: {track_id}")
+        return await self._source()
+
+    async def _source(self):
+        url = DirectUrl(url="https://example.com/first-song.flac")
+        return TrackSource(source=url, format="audio/flac")
+
+
+class MyMusicConfig(ModuleConfig):
+    pass
+
+
+class MyMusicPlugin(InputModulePlugin):
+    PLUGIN_ID = SOURCE
+    REQUIRES_SDK = ">=3.8,<4"
+    CONFIG_MODEL = MyMusicConfig
+
+    def __init__(self):
+        self._module = None
+
+    async def setup(self, context):
+        self._module = MyMusic()
+
+    async def shutdown(self):
+        self._module = None
+
+    def get_interface(self):
+        return self._module
 ```
 
-### Creating an External Device Plugin
+The server finds plugins through an entry point in `pyproject.toml`:
+
+```toml
+[project.entry-points."kalinka.plugins"]
+my_music = "my_music:MyMusicPlugin"
+```
+
+A few things to know:
+
+- **Ids.** Everything has an `EntityId`, written `kalinka:{source}:{type}:{id}`. The source is your `PLUGIN_ID`. The server opens your module at `kalinka:{source}:catalog:root`.
+- **Subclass `InputModule`.** Do not just match its shape. Methods added in later 3.x releases come with a default body, which only a subclass inherits.
+- **Playlists and filters are up to you.** `playlist_*`, `list_filter_values` and `get_resource_path` have empty bodies. Override the ones your source supports. If you list no playlists, return `EmptyList(offset, limit)` from `playlist_user_list`.
+- **Never ignore a filter.** Raise `UnsupportedFilter` for one you did not declare in `Catalog.filters`. A list that only looks filtered is worse than an error.
+
+### Time limits
+
+The server cancels a call that takes too long and treats it as failed. The limit is **3 seconds**, or **8 seconds** for `get_track_source`.
+
+Set your HTTP timeouts below that and do not retry a request that has already timed out. Start long work in the background and return what you have.
+
+## Write an output device
+
+Subclass `ExternalOutputDevice`, and list what the device can do in `supported_functions()`:
 
 ```python
-from kalinka_plugin_sdk import ExternalOutputDevice, DeviceVolume
+from kalinka_plugin_sdk import DeviceVolume, ExternalOutputDevice, SupportedFunction
 
-class MyDevice(ExternalOutputDevice):
-    def get_volume(self) -> DeviceVolume:
-        # Implement volume getting
-        pass
-    
-    def set_volume(self, volume: int) -> None:
-        # Implement volume setting
-        pass
-    
-    def power_on(self) -> None:
-        # Implement power on
-        pass
-    
-    def is_power_on(self) -> bool:
-        # Implement power status check
-        pass
-    
-    def power_off(self) -> None:
-        # Implement power off
-        pass
+
+class MyAmplifier(ExternalOutputDevice):
+    def __init__(self):
+        self._volume = 20
+        self._on = False
+
+    def supported_functions(self):
+        return list(SupportedFunction)
+
+    async def get_volume(self):
+        return DeviceVolume(current_volume=self._volume, max_volume=60)
+
+    async def set_volume(self, volume):
+        self._volume = volume
+
+    async def power_on(self):
+        self._on = True
+
+    async def power_off(self):
+        self._on = False
+
+    async def is_power_on(self):
+        return self._on
 ```
 
-## API Reference
+Return it from the `get_interface()` of an `OutputDevicePlugin`. In `setup()`, call `context.emitter.set_initial_state()` with an `ExtDeviceState`. After that, dispatch a `VolumeChangedEvent` or `DevicePowerStateChangedEvent` whenever the device changes, including when someone turns its knob. The [dummy device](../kalinka-plugin-dummydevice) is a small working example.
 
-### Core APIs
-- `Track.image` (3.20+): the cover to show for one track, where it can differ from its album's — a compilation whose tracks embed their singles' sleeves, or a disc with its own cover. Fill it with the track's own cover when it has one and the album's otherwise; leave `album.image` the album's canonical cover. Clients show `track.image` in the queue, Now Playing and track lists, falling back to `album.image` when it is absent, and keep album grids and headers on `album.image`.
-- `Track.mime_type`, `Track.audio_codec`, `Track.sample_rate` and `Track.bits_per_sample` (3.28+): the format a source keeps a track in, known before the track plays, for a client to show beside it in a listing. `mime_type` is the stored audio's media type and `audio_codec` its codec, in the names `TrackSource.audio_codec` uses; `sample_rate` is in Hz; `bits_per_sample` is 1 for DSD and left out for a lossy codec. Each is optional: fill what the source states and leave the rest unset, since a client shows nothing for a track that says nothing and never assumes a quality. They describe the stored track, not a stream chosen at play time, which `PlaybackState` reports. `track_format.track_format(...)` takes what a source knows and returns the four fields as `Track` takes them: it drops a rate or depth that is not a positive whole number and the depth of a lossy codec (`track_format.LOSSY_CODECS`), and gives DSD its one bit. `ModuleCapability.FIXED_TRACK_FORMAT` (`"fixed_track_format"`) says the format is each track's own, as a file's is, so the server keeps it with a track it queues or collects. A module without it, such as a streaming service whose format follows a quality setting, has its format shown in listings and dropped from a kept track, where it would outlive the setting.
-- `Track.file_path` and `Track.folder_id` (3.29+): where the server keeps a track's file, for a client to show and copy, and the folder catalog that lists it, for a client to open. `file_path` is the location as the source names it: an absolute path on the server, or a share's URL. `folder_id` must be an id the module's `get` and `browse` answer. Leave both unset for a track that is not a file the server reads, such as a streamed one.
-- `Catalog.letter_index` and `InputModule.letter_index(catalog_id, filter)` (3.30+): where each letter starts in a catalog listed by name, for a client to jump through thousands of items without paging to them. Optional: set the flag on a catalog whose index the module can answer quickly, and return a `LetterIndex`; the default returns `None`. The offsets must match what `browse` lists under the same filter, so derive the letters from the sort key itself. Only letters in use are listed, in listing order; `letter` is empty for entries ahead of the letters.
-- `TrackSource.audio_codec` and `PlaybackState.audio_codec` (3.19+): optional encoded audio codec for display, such as `flac` or `aac`. The server carries it through queue and direct playback. Keep `TrackSource.format` as the renderer's source format (`application/dash+xml` for DASH, `audio/mp4` for MP4); it still selects the decoder and is reported as `mime_type`. Clients prefer `audio_codec` for their format label and fall back to `mime_type` when it is absent. Leave it unset when the codec is unknown.
-- `ExternalPlayback` (3.7+): an input plugin whose engine owns audio output (for example Roon Bridge) acquires `InputPluginContext.external_playback`, then reports `PlaybackState` metadata and progress without opening a renderer. Its async `on_revoked` callback must stop external audio within three seconds, including an engine-termination fallback when network control fails. The server waits for that callback before handing playback to the next source. Do not reenter acquisition/release from that callback. Renderer selection changes revoke external playback rather than migrating it. `release()` is called after the plugin has stopped its own engine. Position is in milliseconds; report timestamps are assigned by the server. Older servers expose `None`.
-- `InputModule.get_track_source(track_id)` (3.8+): where one of the module's tracks plays from, asked each time the track is about to play rather than when it is queued, so the queue keeps a track while its module is starting, offline or switched off. Raise `SourceUnavailableError` for a track that exists but cannot be served now, `LookupError` for one the module does not have. It has 8 seconds where other calls have 3. The default resolves through `get_track_info` and the track's `source_retriever`; override it to answer from the id alone.
-- `PlayQueueAPI`: Interface for playqueue operations. Since 3.8 `add` takes `Track`s, the queue asking each track's module for its source at play time; a `TrackInfo` passed to it keeps only its metadata.
-- `PlayQueueController.replace(tracks)` (3.10+): clears the queue and adds `tracks` in its place as one command, so no other caller finds the queue empty in between and the playback state goes straight to the new first track. A queue from before 3.10 falls back to a clear and then an add.
-- `ExternalPlayback.supports_volume` (3.11+): when true, pass `volume_control` to `acquire()` and publish confirmed `DeviceVolume` values with `session.report_volume()`. The controller's async `set_volume()` receives slider requests while the hold owns volume, including when paused. A configured downstream amplifier retains precedence. Ending the hold restores renderer controls and cancels pending volume requests. Report `supported=False` for fixed or unavailable volume; older servers lack the capability property, so check it with `getattr(..., "supports_volume", False)`.
-- `InputModule.capabilities()` and `ModuleCapability` (3.13+): the optional calls a module answers as it runs now, which the server lists by value in the module's `capabilities`. The default reports `AI_SEARCH` (`"ai_search"`) when the module overrides `ai_search`; a module that implements it behind a setting overrides `capabilities()` and leaves `AI_SEARCH` out while the setting is off.
-- `ModuleCapability.CATALOGS` (3.14+, `"catalogs"`): the module's browse root leads to catalogs a client may offer as a home-screen source and pin with filters. Nothing infers it, since a receiver implements `browse` with no catalog behind it: a module that has catalogs reports it from `capabilities()`, and a receiver-only module leaves it out. Servers before 3.14 list no such value.
-- `ModuleCapability.RANKED_SEARCH` (3.22+, `"ranked_search"`): `search()` returns each kind's hits best first, by the source's own relevance, and the server keeps that order instead of ranking hits by how their names answer the query. A streaming service's search reports it; a source that lists hits alphabetically, as a library does, leaves it out so the server orders them by name. The server merges kinds and sources by reciprocal rank and sets `NameMatch.relevance` on every hit (3.22+), which a client merging several sources' hits sorts by. Servers before 3.22 list no such value and order every source's hits by name tier.
-- `InputModule.root_preview()` (3.22+): how a client lays out the module's root, which the server sends as the `preview_config` of the module's entry in the browse root. Return an `IMAGE_TEXT` preview for a root a client opens as cards; the default, `None`, leaves the layout to the client, which shows rows. Servers before 3.22 never ask.
-- `ModuleCapability.FAVORITES` (3.24+, `"favorites"`): the module keeps the listener's favourite tracks, albums, artists and playlists. `add_to_favorite()` and `remove_from_favorite()` take an item's full entity id, `kalinka:{source}:{type}:{id}`, and succeed on one already marked or already not; `get_favorite_ids()` answers every favourite in one call, whole or not at all, since a client fills its hearts from it; `list_favorite()` lists one kind most recently marked first, each item's `timestamp` saying when. Report it only while marking sticks, as while an account is signed in: the server asks no other source, and a client offers to mark an item only of one that does. Raise `ValueError` for an item that can never be a favourite there, `LookupError` for one the source does not have, `SourceUnavailableError` when it cannot answer, and `UnsupportedFilter` for a text filter it cannot apply rather than listing unfiltered. The four calls have default bodies from 3.24, so a module that keeps no favourites overrides none of them. The server announces a change it made as `FavoriteChangedEvent` (3.24+, `favorite_changed`, with the item's `id` and whether it is now a `favorite`) on the queue bus, for other clients showing the item; a module sends nothing itself. Servers before 3.24 list no such value and ask every module.
-- `PluginContextBase.report_state_changed` (3.23+): an optional no-argument callback a plugin calls when what `get_state()` or its interface's `capabilities()` answer has moved by itself, as when a feature set up in the background becomes ready or fails. The server then asks again and tells clients at once; its own check, every 10 s, passes on a changed state but never a changed capability alone. Call it on the event loop. Servers before 3.23 hand `None`.
-- `kalinka_plugin_sdk.downloads.download_file(url, dest, *, timeout_s=30, max_bytes=None)` (3.26+): fetches a file a plugin needs, such as a model or an index, to `dest`, which only a complete body replaces. It returns False, with the reason logged, when the address fails or answers with an error, when the connection sends nothing for `timeout_s`, or when the body ends short of its Content-Length or runs over `max_bytes`. It blocks, so call it from an executor.
-- `TextEmbedder.missing_runtime()` (3.12+): import names of the packages the shared text embedder runs on that this box cannot import, empty once it can run. The server no longer installs them, so a plugin that embeds offers each as an optional package and reports it in `missing_packages`. Older servers installed the runtime with themselves and lack the method, so ask with `getattr(context.embedder, "missing_runtime", None)`.
-- `OptionalPackageSpec.architectures` (3.12+): the architectures an optional package has wheels for, empty for all. `has_wheels_for(wheel_architecture())` says whether an install can succeed on this box; where it cannot, a plugin leaves the package out of `missing_packages` and `required_packages()` and reports the feature unavailable on this device rather than one install away.
-- `optional_packages_manifest(plugin_id, packages)` (3.12+): the allow-list a plugin's package ships under `/opt/kalinka/allowed_packages`, which the install helper checks every request against. The package builds run the module declaring `OPTIONAL_PACKAGES` as a script, which ends with `if __name__ == "__main__": print_optional_packages_manifest(PLUGIN_ID, OPTIONAL_PACKAGES)`.
-- `EventEmitterAPI`: Interface for dispatching events
-- `EventListenerAPI`: Interface for subscribing to events
-- `LoggerAPI`: Interface for logging
-- `PluginContext`: Context provided to plugins
-- `DirectPlayback` (3.4+): an input plugin plays on the renderer outside the play queue, as a Connect receiver does; offered as `InputPluginContext.direct_playback`, `None` on older servers
-- `DirectPlaybackSession.set_next(source, track)` (3.6+): immediately queues one successor on the renderer, regardless of duration. Pause and seek keep it queued; `set_next(None)`, `play()`, and `stop()` remove it. Plugins decide when to resolve and supply a URL. Implement `DirectPlaybackListener.on_next_started(track)` to update upstream state when the renderer advances, without replaying the track. `on_state` then reports its metadata and progress; `on_finished` only fires when playback ends without a queued successor. Queued sources must be replayable, not sequential.
-- `DirectPlaybackSession.show(track, position_ms)` (3.11+): changes the track clients are shown, and where its position counts from, without touching what plays. For a continuous stream whose content moves on by itself, as an AirPlay or Bluetooth sender's does at a track change; `play()` would restart a sequential source. `play()` shows its own track and timeline again. Sequential sources only; raises `ValueError` for another source or while nothing plays
-- `DirectPlayback.acquire(title, listener, seekable=False)` (3.11+): for playback no client can seek, such as a receiver's live stream. `PlaybackControl.seekable` tells clients to offer no position control, and a seek they send anyway never reaches the listener
-- `DirectPlaybackSession.stop()` (3.6+): stops the source while retaining the renderer session and volume for another track; `release()` gives the output up immediately
-- `DirectPlayback.watch_output_capabilities(listener)` (3.9+): follows what the output `acquire()` would take can play, without taking it. `OutputCapabilitiesListener.on_output_capabilities` is called at once, then on every change: a settings change, a reconnect, or playback moving to another renderer. The returned function stops the calls. `OutputCapabilities.dsd` is True while the renderer takes DSD, False while it does not, and None while the server does not know, as with a renderer too old to say; a plugin that advertises formats to a controller lists DSD only while it is True, and advertises again when it changes
-- `PlaybackControl` (3.4+): whether the play queue drives the output or an input plugin holds it exclusively; `PlayQueueState.playback_control`, announced by `PlaybackControlChangedEvent`
-- `OutputInfo.signal_path` (3.23+): what the renderer did to the decoded samples on the way to the device, as a `SignalPath`: its `SignalStep`s in order, each with a stable `kind` to key on and a `name` and `summary` to show, and the `latency_ms` they add. `None` when the renderer reports nothing done, as one that predates signal paths never does. From 3.25 each `SignalStep` carries `bit_perfect`, true when every sample leaves it with the value it came in with, at most zero-padded into a wider integer container; the path then names every format change and a software volume too, and `lossless_path` holds only when every step is bit-perfect and the device takes the decoded format, or its integers in a wider integer container. Before 3.25 a path with steps made `lossless_path` false, whatever the formats.
-- `PlaybackEventReport` (3.23+): on the queue bus, something that happened during the current renderer's playback, as it happens, without stopping it: `kind` names it and `details` holds its fields. A run of one kind comes at most twice a second, carrying the latest of it, and never for another renderer or a source other than the one playing. So far the kind is `clipping`, whose `clipped_samples` counts the samples the renderer's DSP clamped in the current play since its last room correction change (zero clears the warning); later renderers add kinds, so act on the ones you know and ignore the rest. `play_id` names the play the event happened in, as `PlaybackState.play_id` (3.23+) does: every play has its own, a replay of the same track included, and it is `None` while nothing plays or where the server does not know. It is opaque and never repeats in another run of the server, so a state replayed after a reconnect that names the same play is the same play. An event can arrive before the state that announces its play, so match the two by `play_id` rather than by the current track. `PlayQueueState` keeps none of it.
-- `ModulesChangedEvent` (3.17+): every module and device as `GET /server/modules` lists them, as `ModuleDescriptor`s, sent when a health check finds that one of them reports something new. `PlayQueueState.modules` holds the latest as a `ModulesSnapshot`; it is `None` on older servers, which never send the event
-- `Album.year` (3.18+): the year the release came out, where the source knows it. Clients show it beside the album's title; `None` leaves it out
-- `LiveContent` (3.5+): `ContentInfo.live` exposes an unfinished resource through asynchronous readers, outside the module RPC budget. Its final `size` is `None` until complete; `open(start, end)` pins a reader, and `LiveContentError` explicitly refuses unavailable reads. The server sends unknown-length, non-range HTTP while capture is in progress and finite ranges only after completion. Plugins must bound storage, reader count and idle waits, and wake readers on cancellation. The server abandons a reader that produces nothing for 30 minutes. The renderer decodes live Ogg/Vorbis, FLAC, and MP3 without waiting for the resource to finish.
-- `LiveCapture` (3.11+): a ready-made `LiveContent`, in `kalinka_plugin_sdk.live_capture`, for a plugin that produces a stream while the renderer plays it. The producer `append()`s, `finish()`es or `retire()`s; bytes live in temporary files bounded by `max_bytes` and stay until the last reader closes. With `keep_delivered=False`, for a stream with no end in sight, bytes go once read and `max_bytes` bounds only how far the producer runs ahead of the reader. An unfinished capture serves one reader from byte 0 and refuses a reconnect, so a plugin serves a new capture instead
-- `TrackSource.sequential` (3.5+): a source that cannot be reopened at arbitrary offsets. It plays only through direct playback, which refuses to seek it or start it partway and ends its hold on renderer changes/reconnects instead of replaying stale audio; the play queue refuses it. Progress arrives as timestamped control points on real state transitions, not periodic ticks; a plugin pacing itself extrapolates from the latest point's `position` and `timestamp_ns`. `timeline_offset_ms`, only on a sequential source, shifts the reported media position without seeking the decoder; a plugin starts a fresh independently decodable resource after seeking upstream.
+## The plugin's life in the server
 
-### Base Classes
-- `InputModule`: Base class for input modules
-- `ExternalOutputDevice`: Base class for external device plugins
-- `ModuleConfig`: Base class for module configuration
+| Method | When it is called | What to do |
+|---|---|---|
+| `setup(context)` | The plugin is loaded | Create your module and open resources. Raise `PluginSetupException` if it cannot work. |
+| `get_state()` | Every few seconds | Return a `ModuleState` from what you already know. No I/O. |
+| `config_changed(changed)` | The user saved settings | Apply them and return `True`. Otherwise the server shuts the plugin down and sets it up again. |
+| `shutdown()` | The plugin is unloaded, updated or switched off | Release everything `setup()` acquired, within 15 seconds. |
 
-### Data Models
-- `EntityId`: Represents an entity identifier
-- `TrackInfo`: Contains track information
-- `DeviceVolume`: Represents device volume information
+`setup()` can follow `shutdown()` in the same process, so leave no sockets, threads or subscriptions behind.
 
-### Events
-- `EventType`: Enumeration of available event types
-- Various event classes for different event types
+The context carries the plugin's `config`, a `logger`, the event `listener` and, for an input module, the `playqueue`. Some fields are `None` on an older server, so check before using them.
 
-### Plugin artwork (3.18+)
+Health checks run every 10 seconds. If your state or capabilities change by themselves, call `context.report_state_changed()` on the event loop and clients hear about it at once. A capability that changes on its own is otherwise not noticed.
 
-A plugin may declare image artwork on its `CONFIG_MODEL`. Both `small`
-(compact attribution) and `standard` (other source displays) are required
-when it opts in. Existing plugins need no change. The server publishes
-`icons` in `ModuleDescriptor`, module-change events and settings cards;
-the existing Material `icon` remains the fallback for older clients or
-images a client cannot load or render.
+### Controlling the queue
+
+`context.playqueue` is a `PlayQueueController`: play, pause, seek, add, move and so on. Two calls deserve a note:
+
+- `add()` takes `Track`s. The queue keeps only their metadata, and asks your module for the audio when each one plays.
+- `replace(tracks)` clears the queue and fills it in one step, so nobody sees it empty in between.
+
+## Playing tracks
+
+The server calls `get_track_source(track_id)` each time a track is about to play, not when it is queued. Links that expire are therefore fetched fresh, and a queued track survives your module being offline.
+
+Raise `SourceUnavailableError` if the track exists but cannot play now; the user sees the message. Raise `LookupError` if there is no such track. If you do not override the method, it goes through `get_track_info` and the track's `source_retriever`.
+
+A `TrackSource` says where the audio is:
+
+| Field | Meaning |
+|---|---|
+| `source` | `DirectUrl` for an absolute URL that supports range requests, or `ModuleAsset` for content the server should serve for you |
+| `format` | Selects the decoder: `audio/flac`, `audio/mp4`, or `application/dash+xml` for DASH |
+| `audio_codec` | The codec to display, such as `flac` or `aac`. Leave it out if you do not know it. Never change `format` to fix a label. |
+| `disc_image` | For a CUE track: the shared file and the track's frame range |
+| `sequential` | The stream only plays from its first byte. See [Playing outside the queue](#playing-outside-the-queue). |
+
+**Content the server serves for you.** For each `ModuleAsset`, the server calls `get_content_info(asset_id)`. Return a `ContentInfo` with a `local_path`, or with a `reader` and its `size`. Return `None` to refuse. Never build the server's URL yourself.
+
+**Tracks in a disc image.** Give `DiscImage` the file's asset, format, sample rate, first frame and end frame. The end is exclusive, so adjacent tracks share a boundary. Count decoded frames at the original rate. A renderer that cannot play exact ranges gets the ordinary `source`, so that must still play just this one track.
+
+## Optional features
+
+Return the optional features your module supports from `capabilities()`. Report one only while it works: leave out favourites, for example, while nobody is signed in.
+
+| `ModuleCapability` | What you promise |
+|---|---|
+| `AI_SEARCH` | `ai_search()` answers natural-language queries. Reported for you if you override that method. If a setting can turn it off, override `capabilities()` too. |
+| `CATALOGS` | Your root leads to catalogs a client can put on its home screen. A receiver leaves this out. |
+| `RANKED_SEARCH` | `search()` returns the best matches first, and the server keeps your order. Leave it out if you list alphabetically; the server then ranks by name. |
+| `CONTINUATION` | `continue_queue()` suggests tracks to play after the queue ends. Return ids; the server queues them. |
+| `FAVORITES` | You keep the listener's favourites. |
+| `FIXED_TRACK_FORMAT` | A track's format belongs to the track, as with a file, and does not follow a quality setting. The server then keeps it with queued and collected tracks. |
+
+### Favourites
+
+Implement four methods:
+
+- `add_to_favorite(id)` and `remove_from_favorite(id)` take a full entity id. Adding a favourite twice, or removing something that is not one, succeeds.
+- `get_favorite_ids()` returns every favourite in one answer. If you cannot return all of them, raise an error.
+- `list_favorite()` lists one kind, most recent first, with the time each was marked in `timestamp`.
+
+| Raise | When |
+|---|---|
+| `ValueError` | The item can never be a favourite here |
+| `LookupError` | There is no such item |
+| `SourceUnavailableError` | You cannot answer now |
+| `UnsupportedFilter` | You cannot search favourites by text |
+
+The server tells other clients about each change with a `FavoriteChangedEvent`. Your module sends nothing.
+
+### Letter index
+
+A letter index lets a client jump to "M" in a list of thousands of items. Set `Catalog.letter_index` on a catalog that is sorted by name, then return a `LetterIndex` from `letter_index(catalog_id, filter)`.
+
+Each entry holds a letter and the position where it starts. Those positions must match what `browse` lists under the same filter, so take the letters from the same key you sort by. List only letters that are in use, in list order. Use an empty `letter` for anything that comes before the letters.
+
+### Root layout
+
+Return a `Preview` from `root_preview()` to choose how clients lay out your root. `IMAGE_TEXT` shows cards. The default, `None`, leaves it to the client, which shows rows.
+
+## Describing tracks and catalogs
+
+Fill in what your source knows and leave the rest unset. Clients show nothing for a missing field and never guess.
+
+**`Track`**
+
+| Field | Meaning |
+|---|---|
+| `image` | The track's own cover if it has one, otherwise the album's. Keep the album's main cover in `album.image`, which clients use for album grids and headers. |
+| `mime_type`, `audio_codec`, `sample_rate`, `bits_per_sample` | The format the source stores the track in, not the stream picked at play time. Build all four with `track_format.track_format()`, which drops values that make no sense, such as a bit depth for MP3. |
+| `file_path` | Where the file is, as an absolute path or a share's URL. Only for files the server reads. |
+| `folder_id` | The catalog that lists the file. Your `get` and `browse` must answer for it. |
+
+**`Album`**: set `year` to the year the release came out.
+
+**`Catalog`**
+
+| Field | Meaning |
+|---|---|
+| `live` | The contents change without Kalinka, so clients list it again each time it is shown |
+| `on_storage` | It is a folder on a mounted volume |
+| `play_individually` | Tapping a track plays only that track and does not queue its neighbours. Meant for radio stations. |
+
+**`BrowseItem.icon`**: what to draw when an item has no picture. One of `track`, `folder`, `usb_drive`, `network_share`, `disk` or `internal_storage`.
+
+## Playing outside the queue
+
+A receiver gets its music from a phone or another app, not from Kalinka's queue. Choose by where the audio comes from:
+
+| Your plugin has | Use |
+|---|---|
+| A URL or stream the renderer can play, as with a Connect receiver | `context.direct_playback` |
+| Raw PCM arriving live, as with Bluetooth or AirPlay | `context.live_audio` with direct playback |
+| Its own audio engine that drives the output, as with Roon Bridge | `context.external_playback` |
+
+Only one source holds the output at a time. When the listener plays something else, your hold ends and `on_revoked` is called.
+
+### Direct playback
+
+`acquire(title, listener)` returns a `DirectPlaybackSession`. Pass `seekable=False` if clients cannot seek, as with a live stream.
+
+| Session call | What it does |
+|---|---|
+| `play(source, track)` | Plays a source now |
+| `set_next(source, track)` | Queues one track to follow. Pause and seek keep it; `play()`, `stop()` and `set_next(None)` remove it. It cannot be a sequential source. |
+| `show(track, position_ms)` | Changes the track clients see without touching the audio. For a continuous stream that moves to its next song. Sequential sources only. |
+| `stop()` | Stops, but keeps the output for the next track |
+| `release()` | Gives the output back |
+
+Your listener hears about commands, state, volume and the end of the hold. When a queued track starts, `on_next_started(track)` is called: update your service, but do not play the track again. `on_finished` is called only when nothing was queued.
+
+To advertise DSD only when it can play, use `watch_output_capabilities(listener)`. You are told at once and after every change. `dsd` is `None` while the server does not know.
+
+**Sequential sources.** Set `TrackSource.sequential` when a stream cannot be reopened in the middle. The server will not seek it, and the play queue refuses it. If the renderer changes or reconnects, your hold ends. After a seek in your service, start a new stream and set `timeline_offset_ms` to where it begins. Progress comes only when the state changes, so work out the current position from the last `position` and `timestamp_ns`.
+
+**Streams still being produced.** To serve audio while you are still receiving it, return a `ContentInfo` whose `live` is a `LiveCapture`. Call `append()` as bytes arrive, then `finish()`, and `retire()` when you no longer need it.
+
+- `max_bytes` limits its size. For an endless stream, pass `keep_delivered=False`, and bytes are dropped once read.
+- An unfinished capture serves one reader, from the start. After a reconnect, serve a new capture.
+- The renderer can play Ogg/Vorbis, FLAC and MP3 this way.
+- If you write your own `LiveContent`, limit its storage, readers and waits, and wake readers when they are cancelled. The server gives up on a reader that produces nothing for 30 minutes.
+
+### Live PCM
+
+```python
+from kalinka_plugin_sdk import LivePolicy, PcmFormat
+
+source = context.live_audio.create_pcm(PcmFormat(48000, 2, "S24_3LE"))
+
+# Where the receiver delivers audio:
+source.offer(pcm_frames)
+
+# In a separate task:
+session = await context.direct_playback.acquire("Bluetooth", listener, seekable=False)
+await session.play_live(source, track, policy=LivePolicy(60, 250))
+```
+
+The two policy numbers are the target delay and the largest buffer, in milliseconds.
+
+- `offer()` never blocks. It takes whole interleaved little-endian frames and drops the oldest audio when full.
+- Keep reading from the receiver whether or not you hold the output. Do not encode the audio or write it to disk.
+- Call `reset(format)` after a gap or a format change, `session.show()` for a new title, and `source.close()` when the sender disconnects.
+- Pausing discards buffered audio. Resuming starts from the live moment.
+- Moving to another compatible renderer keeps your hold. A renderer too old for live PCM raises `OutputUnavailable`.
+
+The [live audio design](../../docs/bluetooth-audio-sink-design.md) covers the wire format and limits.
+
+### Your own audio engine
+
+`external_playback.acquire(title, listener)` stops the previous source and opens no renderer. Report what plays with `session.report(state)`, with positions in milliseconds. Call `release()` after your engine has stopped.
+
+`on_revoked` must stop your audio within **3 seconds**, even if that means killing the engine. The server waits for it before the next source starts, so do not acquire or release inside it. Choosing another renderer also ends the hold.
+
+To take part in volume control, first check `getattr(external_playback, "supports_volume", False)`. Then pass `volume_control` to `acquire()` and confirm each level with `session.report_volume()`. Report `supported=False` if the volume is fixed. An amplifier configured in Kalinka takes priority over yours.
+
+### Receiver controls
+
+A receiver can offer pairing, device permissions and disconnecting in the app. Set `RECEIVER` to a `ReceiverDescriptor` and return a `ReceiverControl` from `get_receiver_control()`:
+
+- `snapshot()` returns the state you already hold.
+- `execute(command)` does one short action and returns a new snapshot. Raise `ReceiverError(code, message)` to refuse.
+
+Call `context.receiver_changed()` when that state changes, but not for audio or progress. `context.server_name()` gives the streamer's name, and `server_name_changed()` is called when it is renamed.
+
+With `SETUP_WHEN_DISABLED = True`, the plugin is set up even while switched off. Create the controller once, report a disabled state until it is enabled, and handle changes to `enabled` and the name in `config_changed()`.
+
+The [receiver API](../../docs/receiver-control-api.md) describes the messages.
+
+## Settings
+
+Your `CONFIG_MODEL` is a Pydantic model based on `ModuleConfig`, and the app builds the settings page from it. Set `__module_icon__` to a Material icon name.
+
+```python
+from pydantic import Field
+from kalinka_plugin_sdk import ModuleConfig
+
+
+class MyMusicConfig(ModuleConfig):
+    api_key: str = Field(
+        default="",
+        title="API key",
+        json_schema_extra={"widget": "password", "importance": "simple"},
+    )
+```
+
+- **Always use the `password` widget for a credential.** The server then never sends it to a client or logs it. Your own logs, exceptions and URLs are yours to keep clean.
+- `validate_config()` checks settings before they are saved. Return a `ConfigIssue` for each problem: an error blocks the save, a warning does not.
+- `resolve_options()` suggests values for a field.
+- For a list of entries with several parts, such as network shares, use `Records[...]` with a `ConfigRecord`.
+
+## Icons
+
+A plugin can ship its own artwork as SVG or PNG. Provide both sizes: `small` for the mark beside a track, `standard` for everywhere else. They may be the same SVG.
 
 ```python
 from pathlib import Path
 from typing import ClassVar
 from kalinka_plugin_sdk import ModuleConfig, ModuleIconFiles
 
-class MyConfig(ModuleConfig):
+ICONS = Path(__file__).with_name("icons")
+
+
+class MyMusicConfig(ModuleConfig):
     __module_icon__: ClassVar[str] = "music_note_outlined"
     __module_icon_files__: ClassVar[ModuleIconFiles] = ModuleIconFiles(
-        small=Path(__file__).with_name("icons") / "small.svg",
-        standard=Path(__file__).with_name("icons") / "standard.svg",
+        small=ICONS / "small.svg",
+        standard=ICONS / "standard.svg",
         monochrome=True,
     )
 ```
 
-Include the files as package data in the plugin's wheel. The server reads
-them once and serves them at `/server/module-icons/{sha256}`, including
-while the plugin is disabled or in error. GET and HEAD support ETags and
-immutable caching. Files must be SVG with a `viewBox`, or PNG, at most
-256 KiB each, and stay unchanged until the server restarts. Metadata carries
-their MIME types and width/height `aspect_ratio`; file paths never reach
-clients. Invalid or missing files leave the fallback icon available.
+Keep `__module_icon__` as the fallback for older clients and images that fail to load.
 
-Set `ModuleIconFiles.min_height` when a brand requires a minimum displayed
-height in logical pixels. It is carried as `min_height` on each `ModuleIcon`
-and defaults to zero; for example, Spotify's icon uses 21. Catalog entries
-can publish the same `icons` metadata with hosted URLs for display before
-installation. Installed plugins keep their packaged assets available locally.
+**Files**
 
-For artwork already hosted elsewhere, `__module_icons__: ClassVar[ModuleIcons]`
-can instead supply `ModuleIcon(url=..., mime_type=..., aspect_ratio=...)` for
-each variant. URLs are absolute HTTP(S) or rooted at the Kalinka server;
-they must be reachable without credentials. Packaged files take precedence.
+- Include them in the wheel as package data, at most 256 KiB each. Restart the server to see a change.
+- An SVG needs a `viewBox` and must be self-contained: no scripts, embedded bitmaps, fonts or external files.
+- A PNG should have a transparent background. 96 px for small and 256 px for standard are good starting points.
 
-SVG and PNG may be mixed. The two variants may reference the same SVG
-when no different small-size drawing is needed. Prefer simple,
-self-contained SVG paths without scripts, external resources, embedded
-bitmaps or font dependencies. For PNG, use transparent backgrounds and
-size the files for the largest intended logical size times the supported
-device pixel ratio; 96 px small and 256 px standard are useful starting
-points, not required dimensions. Clients preserve aspect ratio and fit
-the image without cropping, including any supplied clear space.
+**Appearance**
 
-`monochrome=True` means the supplied artwork is an alpha mask that may
-be drawn black on light backgrounds and white on dark backgrounds. It
-does not request a source's accent color. The default `False` preserves
-the image's original colors. Use approved monochrome brand assets, and
-respect their minimum displayed size and attribution requirements: more
-pixels in a PNG do not make an undersized on-screen logo acceptable.
+- `monochrome=True` lets the app draw the icon black on light backgrounds and white on dark ones. Without it, the original colours stay.
+- The mark beside a track is 18 to 20 logical pixels high. A wide wordmark is fine: icons keep their shape and are never cropped.
+- Set `min_height` if the brand has a minimum size. Spotify's is 21. More pixels in a PNG do not make a logo that is shown too small acceptable.
 
-The app's attribution mark is 18–20 logical pixels high; a compact wordmark
-can be wider, using its `aspect_ratio`, without increasing the row height.
-The app rasterizes SVGs to PNG data at 96 px (small) or 256 px (standard) on
-the longest edge, once per retained URL/variant. Concurrent uses share the
-conversion. A separate 64-entry cache retains these PNGs across navigation
-and album-image cache eviction; theme changes tint the bitmap. PNG inputs
-skip SVG conversion. An evicted entry or a changed URL loads again.
+If the artwork is already hosted, set `__module_icons__` to a `ModuleIcons` instead. Its URLs must work without credentials. Packaged files win if you set both.
 
-Plugins importing these types require `kalinka-plugin-sdk>=3.18,<4` in
-their wheel/deb dependencies and `REQUIRES_SDK` declaration.
+## Events
 
-### Storage and media (3.20+)
+`context.listener` delivers what happens in the player. A new subscription first receives the current `PlayQueueState`. Some events worth knowing:
 
-- `kalinka_plugin_sdk.mounts`: `list_mounts`, `covering_mount`, `is_network_fs` read `/proc/self/mountinfo`; `block_facts("8:1")` reads what udev recorded of a block device (label, UUID, bus); `KALINKA_MEDIA_ROOT` is where the server mounts the drives and shares it manages.
-- `kalinka_plugin_sdk.files`: `is_housekeeping_dir`, `is_hidden_file` and `in_housekeeping` tell recycle bins, snapshots and resource forks from music.
-- `kalinka_plugin_sdk.media`, with the `media` extra (`kalinka-plugin-sdk[media]`, which brings mutagen and Pillow): `formats` names the playable formats; `tags.TAG_READERS` reads each one's tags and cover, `read_summary` and `read_cover` read a local file, and from 3.28 a `TagSummary` says the file's `sample_rate` and `bits_per_sample`; `folder_art.find_folder_cover` picks a cover from the images beside an album; `images.resize_to_jpeg` makes the artwork sizes. From 3.27 the formats include Musepack (`.mpc`, and `.mp+` or `.mpp` from its MPEGplus years; SV7 and SV8), whose APEv2 tags `musepack.ape_comments` gives under Vorbis comment names.
-- `PluginBase.config_changed(changed)` is called after the user saves settings of the plugin, with the paths that changed, so a plugin can apply them without a restart.
-- `LibraryAdopter` is how a library plugin keeps a folder from a drive. It implements `location_status(location)`, answering with a `LocationStatus` that says whether it already holds the folder and whether one of its sources is exactly that folder, plus `adopt_location` and `release_location`, which return the `SourcesChange` that adds or removes the folder: one record added to, or removed by id from, a record list of its settings. The server asks only plugins that implement all three.
-- `StorageBacked` is an input module whose pages are folders on storage; it answers `storage_location(entity_id)`.
-- `Catalog.live` marks a listing that changes without Kalinka, so a client lists it again each time it is shown; `Catalog.on_storage` marks a folder of a mounted volume. `ModuleDescriptor.count` is a number a client may show on the source's icon.
-- `Catalog.play_individually` (SDK 3.23) asks clients to play only the activated track, instead of queuing its neighbours. Use it for station listings of endless radio streams. It defaults to false; explicit queue actions are unaffected.
-- `BrowseItem.icon` names what a client draws where the item has no art (`track`, `folder`, `usb_drive`, `network_share`, `disk`, `internal_storage`), in place of art it would make up.
-- `VolumesChangedEvent` on the queue bus, and `PlayQueueState.volumes`, carry the server's volumes as `VolumeDescriptor`s, each with a `summary` to show under its label.
+| Event | Meaning |
+|---|---|
+| `PlaybackStateChangedEvent` | Playback started, paused, moved on or changed format |
+| `PlaybackControlChangedEvent` | The output moved between the queue and a plugin |
+| `ModulesChangedEvent` | A module or device reported something new |
+| `VolumesChangedEvent` | A drive or share appeared, changed or went away. Each `VolumeDescriptor` has a `summary` to show. |
+| `FavoriteChangedEvent` | An item was marked or unmarked as a favourite |
+| `PlaybackEventReport` | Something happened during playback without stopping it |
 
-Plugins using these require `kalinka-plugin-sdk>=3.20,<4`.
+**`PlaybackEventReport`.** Act on the `kind`s you know and ignore the rest. The only one today is `clipping`, whose `clipped_samples` counts samples clamped in this play; zero clears the warning. Reports of one kind come at most twice a second. Match a report to its play by `play_id`, not by the current track, since it can arrive before the state that announces the play.
 
-## License
+**`OutputInfo.signal_path`** lists what the renderer did to the sound: each `SignalStep`, the delay added, and whether the step was `bit_perfect`. `lossless_path` is true only if every step was and the device takes the decoded format, possibly in a wider integer container. `signal_path` is `None` when the renderer reports nothing.
 
-GPL-3.0-or-later
+## Storage and media files
+
+**Finding files.** `kalinka_plugin_sdk.mounts` lists mounts, tells network shares apart and reads what the system knows about a drive. `KALINKA_MEDIA_ROOT` is where the server mounts the drives and shares it manages. `kalinka_plugin_sdk.files` recognises recycle bins, snapshots and hidden files that are not music.
+
+**Reading music.** Install the `media` extra, which brings in mutagen and Pillow:
+
+| Module | Use |
+|---|---|
+| `media.formats` | Which files can be played |
+| `media.tags` | `read_summary()` for tags, sample rate and bit depth; `read_cover()` for the embedded cover |
+| `media.folder_art` | `find_folder_cover()` picks the cover from the images beside an album |
+| `media.images` | `resize_to_jpeg()` makes artwork sizes |
+
+**Offering "Add to library".** If your plugin keeps a library, implement all three methods of `LibraryAdopter`:
+
+- `location_status()` says whether you already have a folder. Answer from memory.
+- `adopt_location()` and `release_location()` return the `SourcesChange` that adds or removes it in your settings.
+
+If your module's pages are themselves folders, implement `StorageBacked` and return each one's place from `storage_location(entity_id)`.
+
+## Optional packages and downloads
+
+**Packages.** A feature that needs a large dependency can have it installed on demand. Declare it in `OPTIONAL_PACKAGES` as an `OptionalPackageSpec`, and name what is missing in `ModuleState.missing_packages`. The app then offers to install it.
+
+- If the package has no wheels for some processors, list the ones it has in `architectures`. When `has_wheels_for(wheel_architecture())` is false, say the feature is unavailable on this device and do not report the package as missing.
+- `required_packages()` returns what the current settings need.
+- Your package must ship a manifest of what may be installed. End the module that declares the packages with this, and have the build run it as a script. The output goes under `/opt/kalinka/allowed_packages`.
+
+  ```python
+  if __name__ == "__main__":
+      print_optional_packages_manifest(PLUGIN_ID, OPTIONAL_PACKAGES)
+  ```
+
+**Text embeddings.** Use the shared model in `context.embedder` and do not load your own. Its packages may not be installed: `missing_runtime()` names the missing ones, which you offer as optional packages. On a server before SDK 3.12 the method does not exist, so look it up with `getattr`.
+
+**Downloads.** `downloads.download_file(url, dest)` fetches a model or an index. It replaces `dest` only when the download is complete, and returns `False` after logging the reason if it fails. It blocks, so run it in an executor.
+
+## SDK versions
+
+The SDK has its own version number, separate from the player's. Minor versions only add things. A new major version may break plugins.
+
+Declare the oldest version you need in both `REQUIRES_SDK` and your package's dependencies, for example `>=3.20,<4`. The server does not load a plugin whose range excludes its SDK. To support older servers too, ask for less and check for the feature at run time.
+
+| SDK | Added |
+|---|---|
+| 3.4 | `DirectPlayback`, `PlaybackControl` |
+| 3.5 | `LiveContent`, sequential sources, `timeline_offset_ms` |
+| 3.6 | `set_next()`, `on_next_started()` and `stop()` for direct playback |
+| 3.7 | `ExternalPlayback` |
+| 3.8 | `get_track_source()`; the queue's `add()` takes `Track`s |
+| 3.9 | `watch_output_capabilities()`, `tracks_to_add()` |
+| 3.10 | `PlayQueueController.replace()` |
+| 3.11 | `LiveCapture`, `show()`, `seekable=False`, volume for external playback |
+| 3.12 | `missing_runtime()`, `architectures`, optional package manifests |
+| 3.13 | `capabilities()`, `AI_SEARCH` |
+| 3.14 | `CATALOGS` |
+| 3.17 | `ModulesChangedEvent` |
+| 3.18 | Plugin icons, `Album.year` |
+| 3.19 | `audio_codec` on `TrackSource` and `PlaybackState` |
+| 3.20 | Storage, media and file helpers, `LibraryAdopter`, `config_changed()`, `Track.image`, `Catalog.live`, `Catalog.on_storage`, `BrowseItem.icon` |
+| 3.21 | Live PCM, receiver controls, applying settings without a restart |
+| 3.22 | `RANKED_SEARCH`, `NameMatch.relevance`, `root_preview()` |
+| 3.23 | `report_state_changed`, `signal_path`, `PlaybackEventReport`, `play_id`, `play_individually` |
+| 3.24 | `FAVORITES`, `FavoriteChangedEvent`, `CONTINUATION` |
+| 3.25 | `SignalStep.bit_perfect` |
+| 3.26 | `download_file()` |
+| 3.27 | Musepack files |
+| 3.28 | Track format fields, `FIXED_TRACK_FORMAT` |
+| 3.29 | `file_path`, `folder_id`, `DiscImage` |
+| 3.30 | Letter index |
 
 ## Contributing
 
-Please refer to the main Kalinka Player repository for contribution guidelines.
-
-
-## Tracks in a shared disc image (SDK 3.29)
-
-For a CUE track, a module can supply a `TrackSource.disc_image` alongside
-the ordinary single-track source. Give `DiscImage` the shared module asset,
-its MIME type, the sample rate in Hz and the first and exclusive end frame.
-Count decoded sample frames at the original rate. Adjacent tracks share the
-same boundary. The server selects the image when the renderer supports exact
-frame ranges for that format. Otherwise it uses the single-track source.
-
-## Live receiver audio (SDK 3.21)
-
-Bluetooth/AirPlay-style inputs can publish decoded PCM through
-`context.live_audio` and use `hold.play_live(source, track, policy=LivePolicy())`.
-Core owns the bounded memory buffer, HTTP delivery and renderer switching.
-The producer must keep draining independently of output acquisition and call
-`source.close()` on disconnect/shutdown; it must not encode or spool media.
-
-```python
-from kalinka_plugin_sdk import PcmFormat, LivePolicy
-
-source = context.live_audio.create_pcm(PcmFormat(48000, 2, "S24_3LE"))
-# In the receiver's event-loop task, without output I/O:
-source.offer(complete_pcm_frames)
-# In a separate control task:
-hold = await context.direct_playback.acquire("Bluetooth", listener, seekable=False)
-await hold.play_live(source, track, policy=LivePolicy(60, 250))
-```
-
-`offer()` is synchronous and accepts complete interleaved little-endian frames.
-Old retained blocks are evicted without blocking reception. `reset(format)`
-starts a new epoch after a discontinuity; `show()` only updates metadata.
-A compatible renderer move preserves capture and ownership, whereas a queue
-or other-input takeover still revokes the hold. Pause/resume starts fresh audio.
-Older renderers without `OutputCapabilities.live_pcm >= 1` report an upgrade
-requirement. See the [live audio design](../../docs/bluetooth-audio-sink-design.md)
-for wire format, lifecycle and validation limits.
-
-## Optional receiver controls (SDK 3.21)
-
-Receiver plugins may declare a `ReceiverDescriptor` in `RECEIVER`, opt into
-`SETUP_WHEN_DISABLED = True`, and implement `get_receiver_control()` returning a
-`ReceiverControl`. Its asynchronous `snapshot()` reads cached control state;
-`execute(ReceiverCommand)` performs one bounded action and returns a snapshot.
-Use `ReceiverError(code, message)` for expected refusals.
-
-Initialize the controller and input interface once, even while disabled. Handle
-live `enabled`/name changes in `config_changed()` and return `True` for the
-saves it took in whole — for any other the server shuts the plugin down and
-sets it up again on the new settings — report disabled health until enabled,
-and clean up tasks in `shutdown()`.
-
-`InputPluginContext.server_name` is an optional getter for the current streamer
-name. `server_name_changed()` lets an inheriting receiver update its name.
-`context.receiver_changed` is an optional no-argument notification callback;
-call it for control changes, never PCM blocks or playback progress.
-
-The public models and typed command union live in `receiver_control` and are
-also exported at package level. See [the API contract](../../docs/receiver-control-api.md)
-for wire shapes, opaque target handles, idempotence and client reconciliation.
-Existing plugins need no changes unless they implement this capability.
+See [CONTRIBUTING.md](../../CONTRIBUTING.md). The SDK is licensed under GPL-3.0-or-later.
