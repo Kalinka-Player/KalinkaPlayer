@@ -140,6 +140,7 @@ from .renderer_core_settings import (
 from .replaygain import ReplayGainController
 from .local_renderer_settings import LocalRendererSettings
 from .renderer_prefs import RendererPreferences
+from .playqueue import ResumePoint
 from .renderer_registry import RendererRegistry, RendererUnavailable
 from .renderer_sessions import (
     RendererBusy,
@@ -1682,6 +1683,7 @@ async def create_app(
         ],
         _output_settings_changed,
         renderer_configs.get,
+        app.state.player_context.playqueue.reopen_output,
     )
 
     @app.get("/renderer/list")
@@ -1825,18 +1827,29 @@ async def create_app(
         renderer_id: str, changes: Mapping[str, Any]
     ) -> dict:
         ours, theirs = core_renderer_settings.split(changes)
+        playqueue = app.state.player_context.playqueue
+        resume_at: Optional[ResumePoint] = None
+
+        async def silence() -> None:
+            nonlocal resume_at
+            resume_at = await playqueue.halt_for_setting(renderer_id)
+            await stop_renderer(renderer_id)
+
         if theirs:
             volume_change = (
                 app.state.replaygain.changing_volume_mode(
                     renderer_id,
                     theirs["output.volume_mode"],
-                    partial(stop_renderer, renderer_id),
+                    silence,
                 )
                 if "output.volume_mode" in theirs
                 else nullcontext()
             )
             async with volume_change:
                 result = await renderer_configs.update(renderer_id, theirs)
+            # As the renderer does: full level waits for someone to press play.
+            if resume_at is not None and theirs["output.volume_mode"] != "fixed":
+                await playqueue.resume_from(resume_at)
         else:
             result = {
                 "config_version": "",

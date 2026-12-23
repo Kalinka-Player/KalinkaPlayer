@@ -95,6 +95,38 @@ async def test_clearing_it_hands_control_back_to_the_renderer(settings, prefs, r
     assert resync.count == 2
 
 
+async def test_only_a_changed_mapping_reopens_the_output(prefs):
+    """The session holds the old volume policy, so it is opened anew, once the
+    new owner is in place."""
+    calls = []
+
+    async def resync():
+        calls.append("resync")
+
+    async def reopen(renderer_id):
+        calls.append(renderer_id)
+
+    settings = CoreRendererSettings(
+        prefs, lambda: [("musiccast", "M")], resync, reopen_output=reopen
+    )
+    await settings.apply(RENDERER, {DEVICE_MODULE_PATH: "musiccast"})
+    assert calls == ["resync", RENDERER]
+
+    await settings.apply(RENDERER, {DEVICE_MODULE_PATH: "musiccast"})
+    await settings.apply(RENDERER, {DEVICE_MODULE_PATH: "nosuch"})
+    assert calls.count(RENDERER) == 1
+
+
+def test_changing_the_mapping_says_it_interrupts_playback(settings):
+    merged = settings.merge_into({}, RENDERER)
+    costs = {f["path"]: f["apply"] for f in merged["sections"][-1]["fields"]}
+
+    assert costs == {
+        DEVICE_MODULE_PATH: "interrupts_playback",
+        REPLAYGAIN_PATH: "instant",
+    }
+
+
 async def test_a_module_that_cannot_take_the_output_is_refused(settings, prefs, resync):
     outcomes = await settings.apply(RENDERER, {DEVICE_MODULE_PATH: "nosuch"})
 

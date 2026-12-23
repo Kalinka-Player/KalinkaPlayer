@@ -80,7 +80,7 @@ _QUIET_CLOSE_REASONS = {CloseReason.CLOSED_BY_SERVER, CloseReason.SHUTDOWN}
 _RESUMABLE_CLOSE_REASONS = {CloseReason.RENDERER_RESTARTED}
 
 # Playing as a listener would have it, a stall and a gapless switch included.
-_PLAYING_STATES = (
+PLAYING_STATES = (
     AudioGraphNodeState.PREPARING,
     AudioGraphNodeState.STREAMING,
     AudioGraphNodeState.SOURCE_CHANGED,
@@ -217,15 +217,16 @@ class RendererPlayer:
     async def shutdown(self) -> None:
         """Drop the session and stop the sender; the monitor is the caller's."""
         self._retire_routes()
-        for task in (self._release_task, self._sender_task):
+        tasks = (self._release_task, self._sender_task)
+        self._release_task = None
+        self._sender_task = None
+        for task in tasks:
             if task is not None:
                 task.cancel()
                 try:
                     await task
                 except asyncio.CancelledError:
                     pass
-        self._release_task = None
-        self._sender_task = None
         session, self._session = self._session, None
         if session is not None and session.state is not SessionState.CLOSED:
             await session.close(CloseReason.CLOSED_BY_SERVER)
@@ -239,7 +240,9 @@ class RendererPlayer:
         self._ops.put_nowait((op, args))
 
     async def _run(self) -> None:
-        while True:
+        # Not `while True`: Python 3.11's wait_for can swallow the cancellation
+        # when the command it guards has just finished.
+        while self._sender_task is asyncio.current_task():
             op, args = await self._ops.get()
             try:
                 await self._dispatch(op, *args)
@@ -471,7 +474,7 @@ class RendererPlayer:
         if session is not None:
             self._registry.session_released(session.renderer_id)
             await session.close(CloseReason.CLOSED_BY_SERVER)
-        elif self._last_state.state not in _PLAYING_STATES:
+        elif self._last_state.state not in PLAYING_STATES:
             # Nothing to stop, nor a stop owed by a resume given up.
             return
         if synthesize_stopped:
@@ -517,7 +520,7 @@ class RendererPlayer:
         was playing, as a deliberate pause is not resumed."""
         return (
             self._interrupted is not None
-            and self._last_state.state in _PLAYING_STATES
+            and self._last_state.state in PLAYING_STATES
         )
 
     def _resume(self, position: int) -> None:
@@ -587,7 +590,7 @@ class RendererPlayer:
             if (
                 route is not None
                 and not route.ready
-                and translated.state in _PLAYING_STATES
+                and translated.state in PLAYING_STATES
                 and self._resumable()
             ):
                 # Readiness is an event, absent from reconnect snapshots. If

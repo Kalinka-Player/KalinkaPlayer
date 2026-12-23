@@ -7,6 +7,7 @@ import pytest
 
 from kalinka_plugin_sdk import EventEmitter, PlaybackStateChangedEvent
 from kalinka_plugin_sdk.datamodel import PlayerStateEnum
+from kalinka_plugin_sdk.events import PlaybackErrorEvent
 from kalinka_server.config_model import KalinkaConfig
 from kalinka_server.playqueue import PlayQueueImpl
 from kalinka_server.renderer_registry import (
@@ -217,3 +218,190 @@ async def test_playback_on_an_offline_selected_renderer_fails_rather_than_moves(
     assert registry.active_id() == "rid-b"
     assert first.session_id is None
     assert first.current is None
+
+
+def _enqueued(renderer) -> list:
+    return [
+        command.enqueue_source.source
+        for command in renderer.commands
+        if command.WhichOneof("op") == "enqueue_source"
+    ]
+
+
+async def test_reopening_the_output_carries_the_track_on(queue, renderers):
+    registry, _pool, first, _second = renderers
+    await _play_on(queue, first)
+    first.report_position(5000)
+    session = first.session_id
+
+    await queue.reopen_output("rid-a")
+    await asyncio.sleep(0.2)
+
+    assert first.session_id not in (None, session)
+    assert first.current is not None
+    assert 5000 <= _enqueued(first)[-1].start_offset_ms < 5500
+    assert registry.active_id() == "rid-a"
+    assert queue.current_track_id == 0
+
+
+async def test_reopening_a_paused_output_starts_nothing(queue, renderers):
+    _registry, _pool, first, _second = renderers
+    await _play_on(queue, first)
+    await queue.pause(True)
+    await asyncio.sleep(0.2)
+
+    await queue.reopen_output("rid-a")
+    await asyncio.sleep(0.2)
+
+    assert first.session_id is None
+    assert len(_enqueued(first)) == 1
+
+
+async def test_reopening_right_behind_a_command_does_not_hang(queue, renderers):
+    _registry, _pool, first, _second = renderers
+    await _play_on(queue, first)
+    await queue.pause(True)
+
+    async with asyncio.timeout(5):
+        await queue.reopen_output("rid-a")
+
+
+async def test_reopening_another_or_an_idle_output_does_nothing(queue, renderers):
+    _registry, _pool, first, second = renderers
+    await queue.reopen_output("rid-a")
+    assert first.session_id is None
+
+    await _play_on(queue, first)
+    session = first.session_id
+    await queue.reopen_output("rid-b")
+    await asyncio.sleep(0.2)
+
+    assert first.session_id == session
+    assert second.session_id is None
+
+
+async def test_reopening_stays_on_the_renderer_that_plays(queue, renderers):
+    """With none selected the first one connected would take the next claim."""
+    registry, _pool, first, second = renderers
+    registry.disconnect("rid-a", first, clean=False)
+    await _play_on(queue, second)
+    first.connect()
+
+    await queue.reopen_output("rid-b")
+    await asyncio.sleep(0.2)
+
+    assert second.current is not None
+    assert first.session_id is None
+
+
+async def test_reopening_a_renderer_taken_meanwhile_says_so(
+    queue, renderers, emitter
+):
+    _registry, _pool, first, second = renderers
+    await _play_on(queue, first)
+    first.accept = False
+
+    await queue.reopen_output("rid-a")
+    await asyncio.sleep(0.2)
+
+    assert second.session_id is None
+    assert [
+        call
+        for call in emitter.dispatch.call_args_list
+        if isinstance(call.args[0], PlaybackErrorEvent)
+    ]
+
+
+async def test_reopening_twice_in_a_row_keeps_the_place(queue, renderers):
+    _registry, _pool, first, _second = renderers
+    await _play_on(queue, first)
+    first.report_position(5000)
+
+    await queue.reopen_output("rid-a")
+    await queue.reopen_output("rid-a")
+    await asyncio.sleep(0.2)
+
+    assert first.current is not None
+    assert 5000 <= _enqueued(first)[-1].start_offset_ms < 5500
+
+
+async def test_a_track_sent_but_not_yet_started_is_the_one_carried_on(
+    queue, renderers
+):
+    _registry, _pool, first, _second = renderers
+    await _play_on(queue, first)
+    await queue.add([example_track()])
+    # As between the append and the renderer's word that it switched.
+    queue._apply_play(1, await queue._sources.resolve(queue.track_list[1].id))
+
+    point = await queue.halt_for_setting("rid-a")
+
+    assert point.track is queue.track_list[1]
+    assert point.position_ms == 0
+
+
+async def test_a_prefetch_in_flight_does_not_start_on_a_paused_output(
+    queue, renderers, monkeypatch
+):
+    _registry, _pool, first, _second = renderers
+    await _play_on(queue, first)
+    await queue.add([example_track()])
+    await queue.pause(True)
+    fetched, fetch = asyncio.Event(), queue._fetch_track_source
+
+    async def slow_fetch(index):
+        await fetched.wait()
+        return await fetch(index)
+
+    monkeypatch.setattr(queue, "_fetch_track_source", slow_fetch)
+    await queue.play_next(1)
+
+    await queue.reopen_output("rid-a")
+    fetched.set()
+    await asyncio.sleep(0.2)
+
+    assert first.session_id is None
+    assert len(_enqueued(first)) == 1
+
+
+async def _halted(queue, first):
+    await _play_on(queue, first)
+    first.report_position(5000)
+    point = await queue.halt_for_setting("rid-a")
+    await queue._sessions.get("rid-a").stop()
+    await asyncio.sleep(0.2)
+    assert first.current is None, "the stop starts nothing by itself"
+    return point
+
+
+async def test_a_track_halted_for_a_setting_resumes_on_a_fresh_session(
+    queue, renderers
+):
+    """Its start is under the volume ceiling on every renderer."""
+    _registry, _pool, first, _second = renderers
+    assert await queue.halt_for_setting("rid-b") is None
+    point = await _halted(queue, first)
+    session = first.session_id
+    assert 5000 <= point.position_ms < 5500
+
+    await queue.resume_from(point)
+    await asyncio.sleep(0.2)
+
+    assert first.session_id not in (None, session)
+    assert _enqueued(first)[-1].start_offset_ms == point.position_ms
+
+
+@pytest.mark.parametrize("meanwhile", ["stop", "play", "clear"])
+async def test_a_halted_track_yields_to_what_the_listener_did_meanwhile(
+    queue, renderers, meanwhile
+):
+    _registry, _pool, first, _second = renderers
+    point = await _halted(queue, first)
+    await getattr(queue, meanwhile)()
+    await asyncio.sleep(0.2)
+    sent = len(_enqueued(first))
+
+    await queue.resume_from(point)
+    await asyncio.sleep(0.2)
+
+    assert len(_enqueued(first)) == sent
