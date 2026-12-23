@@ -73,6 +73,7 @@ from .utils.cover_collage import compose_cover
 from .utils.folder_collage import ARTIST_ART, FOLDER_ART, ArtistCovers, FolderCovers
 from .utils.id_generator import generate_playlist_id
 from .utils.mount_status import covering_mount, is_network_fs, share_protocol
+from .utils.worker import in_thread
 from .utils.years import decade_label, plausible_year
 from .storage import (
     SMB_SCHEME,
@@ -80,7 +81,7 @@ from .storage import (
     FileStorage,
     StorageResolver,
     build_resolver,
-    library_roots,
+    library_locations,
     media_type_of,
     parse,
     root_of,
@@ -461,6 +462,8 @@ def artist_display_name(name: Optional[str]) -> str:
 class LocalFilesInputModule(InputModule):
     """Local music files input module implementation"""
 
+    _folder_task: Optional[asyncio.Task] = None
+
     def __init__(
         self,
         config: LocalFilesConfig,
@@ -470,6 +473,8 @@ class LocalFilesInputModule(InputModule):
         storage_source: Optional[Callable[[], StorageResolver]] = None,
         scan_control: Optional[ScanControl] = None,
         librarian_alive: Optional[Callable[[], bool]] = None,
+        *,
+        background_folders: bool = False,
     ):
         # Use the specialized LocalFilesInputModuleDb passed from module_setup.py
         self.config = config
@@ -479,12 +484,11 @@ class LocalFilesInputModule(InputModule):
         self._reads = LibraryReads()
         self.artwork_path = Path(config.artwork_path).expanduser().resolve()
         self._storage_source = storage_source or (lambda: build_resolver(config))
-        # Access boundary: only files under a configured music folder or
-        # source may be served / played. Captured once here, so it is fixed
-        # for the lifetime of this module instance; a saved change to the
-        # sources has the server set the plugin up again, on a new instance,
-        # and the indexer purges the rows then out of scope.
-        self._music_folders = library_roots(config, self._storage)
+        # Snapshot the configuration once. Only canonical roots may grant
+        # access, even while other folders are still waiting on a mount.
+        self._locations = library_locations(config)
+        self._music_folders: list[str] = []
+        self.folder_resolution_failed = False
         self._vouched = VouchedTracks()
         self._searcher = (
             RequestChannel(
@@ -504,6 +508,48 @@ class LocalFilesInputModule(InputModule):
         self._folder_covers = FolderCovers(self.artwork_path, self._covers_of_folder)
         self._artist_covers = ArtistCovers(self.artwork_path, self._covers_of_artist)
 
+        if background_folders and self._locations:
+            self._folder_task = asyncio.create_task(self._resolve_folders(self._storage))
+        else:
+            self._music_folders = self._storage.canonical_roots(self._locations)
+
+    async def _resolve_folders(self, resolver: StorageResolver) -> None:
+        """Let a slow mount hold only its own worker, up to four at once."""
+        limit = asyncio.Semaphore(4)
+        resolved: list[list[str]] = [[] for _ in self._locations]
+
+        async def resolve(index: int, location: str) -> None:
+            async with limit:
+                try:
+                    work = partial(resolver.canonical_roots, [location])
+                    resolved[index] = await asyncio.wrap_future(
+                        in_thread("music-folder", work)
+                    )
+                except Exception as exc:
+                    # Storage exceptions can include credentials.
+                    self.folder_resolution_failed = True
+                    logger.warning(
+                        "Cannot resolve music folder %d (%s)", index + 1, type(exc).__name__
+                    )
+                    return
+                # Publish on the event loop in configuration order, even
+                # when the last folder to answer was the first configured.
+                self._music_folders = list(
+                    dict.fromkeys(root for roots in resolved for root in roots)
+                )
+
+        await asyncio.gather(*(resolve(i, path) for i, path in enumerate(self._locations)))
+
+    @property
+    def folders_pending(self) -> bool:
+        return self._folder_task is not None and not self._folder_task.done()
+
+    def resolved_folders(self, locations: list[str]) -> Optional[list[str]]:
+        """The playback roots if they match the settings being checked."""
+        if self.folders_pending or locations != self._locations:
+            return None
+        return self._music_folders
+
     @property
     def _storage(self) -> StorageResolver:
         """The resolver as the configuration now stands.
@@ -517,6 +563,8 @@ class LocalFilesInputModule(InputModule):
 
     def close(self) -> None:
         """Stop reading the library; for when the module is being taken down."""
+        if self._folder_task is not None:
+            self._folder_task.cancel()
         self._reads.close()
 
     def module_name(self) -> str:
@@ -1390,6 +1438,8 @@ class LocalFilesInputModule(InputModule):
         """
         root = self._storage.root_of(track_path, self._music_folders)
         if root is None:
+            if self.folders_pending:
+                raise SourceUnavailableError("Music folders are still starting up.")
             return
 
         status = await self._storage.for_path(root).await_root_available(root)

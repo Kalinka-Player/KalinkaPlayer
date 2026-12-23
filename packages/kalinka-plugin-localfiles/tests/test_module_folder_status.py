@@ -18,11 +18,13 @@ import asyncio
 import logging
 import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
 
 from kalinka_plugin_sdk import ModuleHealthState
+from kalinka_plugin_sdk.inputmodule import SourceUnavailableError
 
 from kalinka_plugin_localfiles import module_setup
 from kalinka_plugin_localfiles.config_model import (
@@ -89,6 +91,114 @@ def _share(**location):
         location=SmbLocation(**{"host": "nas", "path": "music", **location}),
         authentication=AccountSignIn(username="media", password="p"),
     )
+
+
+@pytest.mark.asyncio
+async def test_setup_serves_other_folders_while_an_automount_waits(
+    plugin, tmp_path, monkeypatch
+):
+    made, music = plugin
+    slow = tmp_path / "slow"
+    slow.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(slow)
+    context = made._context
+    context.listener = Mock()
+    _write(context.config, music_folders=[str(alias), str(music), str(slow)])
+    entered, release = threading.Event(), threading.Event()
+    canonical = LocalStorage.canonical
+
+    def wait_for_mount(storage, path):
+        if path in (str(alias), str(slow)):
+            entered.set()
+            assert release.wait(5)
+        return canonical(storage, path)
+
+    monkeypatch.setattr(LocalStorage, "canonical", wait_for_mount)
+    monkeypatch.setattr(module_setup.multiprocessing, "Process", Mock())
+    monkeypatch.setattr(module_setup.PlayHistoryRecorder, "run", AsyncMock())
+    monkeypatch.setattr(made, "_discovery", Mock())
+    monkeypatch.setattr(made, "_evaluate_subfeatures", AsyncMock())
+    try:
+        await asyncio.wait_for(made.setup(context), 2)
+        module = made.get_interface()
+        async with asyncio.timeout(2):
+            while not entered.is_set() or not module._music_folders:
+                await asyncio.sleep(0.01)
+        assert module._music_folders == [str(music)]
+        await module._require_root_available(str(music / "track.flac"))
+        with pytest.raises(SourceUnavailableError):
+            await module._require_root_available(str(slow / "track.flac"))
+        assert (await made.get_state()).state == ModuleHealthState.WARNING
+        status = await made.resolve_dynamic_field("storage.status_view")
+        assert "Checking music folders" in status
+        assert made._folder_probe is None
+
+        release.set()
+        await asyncio.wait_for(module._folder_task, 2)
+        assert module._music_folders == [str(slow), str(music)]
+        await module._require_root_available(str(slow / "track.flac"))
+        status = await made.resolve_dynamic_field("storage.status_view")
+        assert "Checking music folders" not in status
+        assert (await made.get_state()).state == ModuleHealthState.READY
+    finally:
+        release.set()
+        await made.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_close_discards_late_mount_result(plugin, monkeypatch):
+    made, _ = plugin
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def wait_for_mount(storage, path):
+        entered.set()
+        release.wait(5)
+        finished.set()
+        return path
+
+    monkeypatch.setattr(LocalStorage, "canonical", wait_for_mount)
+    config = made._context.config
+    module = LocalFilesInputModule(
+        config, LocalFilesInputModuleDb(config), background_folders=True
+    )
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        module.close()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(module._folder_task, 1)
+    finally:
+        release.set()
+    assert await asyncio.to_thread(finished.wait, 2)
+    assert not module._music_folders
+
+
+@pytest.mark.asyncio
+async def test_failed_resolution_leaves_other_roots_usable(plugin, monkeypatch, caplog):
+    made, music = plugin
+    bad = str(music.parent / "unreadable")
+    config = made._context.config
+    _write(config, music_folders=[bad, str(music)])
+    canonical = LocalStorage.canonical
+
+    def resolve(storage, path):
+        if path == bad:
+            raise RuntimeError("sensitive details")
+        return canonical(storage, path)
+
+    monkeypatch.setattr(LocalStorage, "canonical", resolve)
+    made._inputmodule = module = LocalFilesInputModule(
+        config, LocalFilesInputModuleDb(config), background_folders=True
+    )
+    try:
+        await asyncio.wait_for(module._folder_task, 2)
+        assert module._music_folders == [str(music)]
+        status = await made.resolve_dynamic_field("storage.status_view")
+        assert "could not be resolved" in status and str(music) in status
+        assert "sensitive details" not in caplog.text + status
+        assert (await made.get_state()).state == ModuleHealthState.WARNING
+    finally:
+        module.close()
 
 
 class TestTheResolverIsKept:

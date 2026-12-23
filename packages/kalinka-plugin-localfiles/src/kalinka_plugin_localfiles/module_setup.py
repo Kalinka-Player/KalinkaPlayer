@@ -620,6 +620,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             input_module_db,
             *search_queues,
             storage_source=self._current_resolver,
+            background_folders=True,
             scan_control=self._scan_control,
             librarian_alive=lambda: (
                 self._librarian_proc is not None and self._librarian_proc.is_alive()
@@ -880,11 +881,13 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         locations = library_locations(config)
         started = time.monotonic()
         resolver = self._resolver_for(config)
-        # Off the loop: canonicalising a local folder resolves it, and a
-        # folder on a hung mount would hold up every request behind it.
-        folders = await asyncio.to_thread(resolver.canonical_roots, locations)
-        statuses = await _probe_roots(folders, resolver.for_path)
         module = self._inputmodule
+        # Reuse the playback roots. Resolving the same automount on every
+        # settings poll can tie up the entire shared executor.
+        folders = module.resolved_folders(locations) if module is not None else None
+        if folders is None:
+            folders = await asyncio.to_thread(resolver.canonical_roots, locations)
+        statuses = await _probe_roots(folders, resolver.for_path)
         if module is None or not module.db_manager.is_good():
             found = [(status, None) for status in statuses]
         else:
@@ -996,17 +999,19 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
 
         # A missing or unmounted music folder is the most silent
         # misconfiguration we have — the indexer just finds nothing.
-        unavailable_roots = [
-            status
+        module = self._inputmodule
+        starting = module is not None and module.folders_pending
+        failed = module is not None and module.folder_resolution_failed
+        unavailable = not starting and any(
+            not status.available or _mount_mismatch(status, stored)
             for status, stored in self._known_folder_statuses()
-            if not status.available or _mount_mismatch(status, stored)
-        ]
-        if unavailable_roots or any(self._held_removals().values()):
+        )
+        if failed or unavailable or any(self._held_removals().values()):
             degraded_titles.append("Music folder access")
 
         if any_required_error:
             state = ModuleHealthState.ERROR
-        elif any_optional_error or degraded_titles:
+        elif starting or any_optional_error or degraded_titles:
             state = ModuleHealthState.WARNING
         else:
             state = ModuleHealthState.READY
@@ -1023,6 +1028,8 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             parts.append(f"{', '.join(broken_titles)} unavailable")
         if degraded_titles:
             parts.append(f"{', '.join(degraded_titles)} degraded")
+        if starting:
+            parts.append("Checking music folders")
         summary = (
             f"{'; '.join(parts)} — "
             "open the corresponding section below for details."
@@ -1034,12 +1041,16 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
     async def resolve_dynamic_field(self, path: str) -> Any:
         """Return rich-text status for each declared dynamic field."""
         if path == "storage.status_view":
+            if self._inputmodule is not None and self._inputmodule.folders_pending:
+                return "Checking music folders…"
             statuses = await self._music_folder_statuses()
-            if not statuses or self._context is None:
+            failed = self._inputmodule is not None and self._inputmodule.folder_resolution_failed
+            if self._context is None or (not statuses and not failed):
                 return "No music folders configured."
             config = LocalFilesConfig(**self._context.config.model_dump())
             held = self._held_removals()
-            return "\n\n".join(
+            reports = ["A music folder could not be resolved."] if failed else []
+            reports.extend(
                 _format_root_status(
                     status,
                     stored,
@@ -1049,6 +1060,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
                 )
                 for status, stored in statuses
             )
+            return "\n\n".join(reports)
         # Strip the "<subfeature>." prefix from a "<subfeature>.status_view" path.
         if path.endswith(".status_view"):
             sf_id = path[: -len(".status_view")]
