@@ -121,6 +121,9 @@ struct StreamInfo {
   /// What the source decoded to, once a stage has changed the samples into
   /// `format`; nullopt while `format` is still that.
   std::optional<StreamAudioFormat> decodedFormat;
+  /// Whether streamSize is only near what will come out, as where a container
+  /// states a rounded duration or none and it was reckoned from the bit rate.
+  bool sizeEstimated = false;
 
   bool operator==(const StreamInfo &other) const = default;
   bool operator!=(const StreamInfo &other) const = default;

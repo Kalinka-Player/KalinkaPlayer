@@ -115,6 +115,31 @@ TEST(Mp4StreamDecoder, PlaysFragmentsWithoutAnIndexButCannotSeek) {
   EXPECT_EQ(drain(decoder), reference());
 }
 
+TEST(Mp4StreamDecoder, SaysWhereALengthIsOnlyTheHeadersRoundedDuration) {
+  auto file = aacFixture("tones-fragmented.m4a");
+  file.resize(mp4::boxes(file).back().offset); // The `mfra` index.
+  const auto grown = [&](const char *type) {
+    const auto at = std::search(file.begin(), file.end(), type, type + 4) - 1;
+    *at += 16;
+    return at + 5;
+  };
+  grown("moov");
+  const auto mvex = grown("mvex");
+  const Bytes mehd{0, 0, 0, 16, 'm', 'e', 'h', 'd', 0, 0, 0, 0, 0, 0, 5, 0};
+  file.insert(mvex, mehd.begin(), mehd.end());
+  Mp4StreamDecoder rounded(1, BUFFER_SIZE);
+  rounded.connectTo(std::make_shared<BytesInput>(file));
+  waitStreaming(rounded);
+  EXPECT_GT(rounded.getState().streamInfo->streamSize, 0u);
+  EXPECT_TRUE(rounded.getState().streamInfo->sizeEstimated);
+
+  Mp4StreamDecoder listed(1, BUFFER_SIZE);
+  listed.connectTo(
+      std::make_shared<BytesInput>(aacFixture("tones-fragmented.m4a")));
+  waitStreaming(listed);
+  EXPECT_FALSE(listed.getState().streamInfo->sizeEstimated);
+}
+
 TEST(Mp4StreamDecoder, FallsBackToTheTrailingIndexPastABrokenSidx) {
   auto file = aacFixture("tones-fragmented-sidx.m4a");
   const auto top = mp4::boxes(file);

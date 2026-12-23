@@ -6,27 +6,24 @@
 // down gracefully (playback stopped, Goodbye, WebSocket close, joined
 // threads).
 
-#include <spdlog/sinks/basic_file_sink.h>
-#include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 #include <unistd.h>
 
 #include <boost/asio.hpp>
 #include <cstdlib>
-#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "Daemon.h"
 #include "Identity.h"
+#include "ProcessSetup.h"
 #include "RendererServices.h"
 #include "capabilities/OutputDeviceWatch.h"
 #include "upgrade/TriggerFileUpgradeService.h"
 #include "config/ConfigService.h"
 #include "config/RendererName.h"
 #include "discovery/MdnsDiscovery.h"
-#include "native_player/Log.h"
 #include "net/ConnectionManager.h"
 #include "player/NativePlayer.h"
 #include "session/SessionManager.h"
@@ -87,21 +84,12 @@ bool parseArgs(int argc, char **argv, Options &opts) {
     } else if (arg == "--server") {
       const char *v = value();
       if (!v) return false;
-      const std::string hostPort = v;
-      const auto colon = hostPort.rfind(':');
-      if (colon == std::string::npos || colon == 0 ||
-          colon + 1 == hostPort.size()) {
+      auto server = parseServer(v);
+      if (!server) {
         std::fprintf(stderr, "--server expects host:port, got '%s'\n", v);
         return false;
       }
-      const int port = std::atoi(hostPort.c_str() + colon + 1);
-      if (port <= 0 || port > 65535) {
-        std::fprintf(stderr, "Invalid port in '%s'\n", v);
-        return false;
-      }
-      const std::string host = hostPort.substr(0, colon);
-      opts.staticServers.push_back(
-          CoreEndpoint{hostPort, host, static_cast<uint16_t>(port), hostPort});
+      opts.staticServers.push_back(std::move(*server));
     } else if (arg == "--help" || arg == "-h") {
       usage(argv[0]);
       std::exit(0);
@@ -111,34 +99,6 @@ bool parseArgs(int argc, char **argv, Options &opts) {
     }
   }
   return true;
-}
-
-void setupLogging(const Options &opts) {
-  std::string logFile = opts.logFile;
-  if (logFile.empty() && opts.daemon) {
-    const char *prefix = std::getenv("KALINKA_PREFIX");
-    logFile = (std::filesystem::path(prefix && *prefix ? prefix : "/") /
-               "var/log/kalinka/renderer.log")
-                  .string();
-  }
-  if (!logFile.empty()) {
-    try {
-      std::filesystem::create_directories(
-          std::filesystem::path(logFile).parent_path());
-      spdlog::set_default_logger(
-          spdlog::basic_logger_mt("renderer", logFile));
-    } catch (const spdlog::spdlog_ex &e) {
-      // Daemonized stderr goes to /dev/null anyway; nothing better to do.
-      std::fprintf(stderr, "Could not open log file %s: %s\n", logFile.c_str(),
-                   e.what());
-    }
-  } else {
-    spdlog::set_default_logger(spdlog::stdout_color_mt("renderer"));
-  }
-  applyLogPattern(*spdlog::default_logger(),
-                  useJournalFormat(!logFile.empty(), STDOUT_FILENO));
-  spdlog::set_level(spdlog::level::info);
-  spdlog::flush_on(spdlog::level::info);
 }
 
 }  // namespace
@@ -154,7 +114,7 @@ int main(int argc, char **argv) {
   if (opts.daemon && !daemonize()) {
     return 1;
   }
-  setupLogging(opts);
+  setupLogging("renderer", opts.logFile, opts.daemon);
 
   const Identity identity = Identity::load();
   auto name = std::make_shared<RendererName>(opts.friendlyName);

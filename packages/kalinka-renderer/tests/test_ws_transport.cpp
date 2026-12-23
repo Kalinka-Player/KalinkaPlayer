@@ -2,6 +2,7 @@
 
 #include <boost/asio.hpp>
 #include <boost/beast/core.hpp>
+#include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
 
 #include <chrono>
@@ -14,6 +15,7 @@
 
 namespace asio = boost::asio;
 namespace beast = boost::beast;
+namespace http = beast::http;
 namespace websocket = beast::websocket;
 using tcp = asio::ip::tcp;
 using namespace std::chrono_literals;
@@ -32,6 +34,7 @@ public:
   uint16_t port() const { return acceptor_.local_endpoint().port(); }
   int accepted = 0;
   std::vector<std::string> received;
+  std::string path;
 
   void send(const std::string &data) {
     session_->ws.binary(true);
@@ -51,6 +54,7 @@ private:
     explicit PeerSession(asio::io_context &ioc) : ws(tcp::socket(ioc)) {}
     websocket::stream<tcp::socket> ws;
     beast::flat_buffer buffer;
+    http::request<http::string_body> upgrade;
   };
 
   void accept() {
@@ -61,12 +65,21 @@ private:
       session_ = std::make_shared<PeerSession>(ioc_);
       session_->ws.next_layer() = std::move(socket);
       auto held = session_;
-      held->ws.async_accept([this, held](beast::error_code ec) {
-        if (!ec) {
-          ++accepted;
-          read(held);
-        }
-      });
+      http::async_read(
+          held->ws.next_layer(), held->buffer, held->upgrade,
+          [this, held](beast::error_code ec, std::size_t) {
+            if (ec) {
+              return;
+            }
+            path = held->upgrade.target();
+            held->ws.async_accept(held->upgrade,
+                                  [this, held](beast::error_code ec) {
+                                    if (!ec) {
+                                      ++accepted;
+                                      read(held);
+                                    }
+                                  });
+          });
       accept();  // the transport reconnects; keep accepting
     });
   }
@@ -92,11 +105,12 @@ private:
 
 class WsTransportTest : public ::testing::Test {
 protected:
-  std::shared_ptr<WsTransport> makeTransport() {
+  std::shared_ptr<WsTransport>
+  makeTransport(const std::string &path = WsTransport::kRendererPath) {
     auto transport = std::make_shared<WsTransport>(
         ioc,
         CoreEndpoint{"loopback", "127.0.0.1", server.port(), "loopback"},
-        10ms);
+        10ms, path);
     transport->bind({
         [this] { ++ups; },
         [this](const std::string &data) { messages.push_back(data); },
@@ -136,6 +150,17 @@ TEST_F(WsTransportTest, MessagesFlowBothWaysOnceUp) {
   EXPECT_EQ(messages[0], "from-core");
 
   transport->stop({});
+}
+
+TEST_F(WsTransportTest, RegistersAtThePathItIsGiven) {
+  for (const std::string path : {"/renderer/ws", "/transcoder/ws"}) {
+    const int before = ups;
+    auto transport = makeTransport(path);
+    transport->start();
+    ASSERT_TRUE(runUntil([&] { return ups > before; }));
+    EXPECT_EQ(server.path, path);
+    transport->stop({});
+  }
 }
 
 TEST_F(WsTransportTest, SendIsRefusedWhileDown) {

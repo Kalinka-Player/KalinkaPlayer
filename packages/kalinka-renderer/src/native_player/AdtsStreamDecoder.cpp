@@ -156,7 +156,8 @@ StreamInfo AdtsStreamDecoder::open() {
           .streamType = StreamType::FRAMES,
           .streamSize =
               static_cast<unsigned long>(length > delay ? length - delay : 0),
-          .prebufferMs = sourcePrebufferMs()};
+          .prebufferMs = sourcePrebufferMs(),
+          .sizeEstimated = true};
 }
 
 bool AdtsStreamDecoder::decodeNext() {

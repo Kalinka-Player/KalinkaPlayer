@@ -1,11 +1,11 @@
 #include "ProtocolSession.h"
 
 #include <spdlog/spdlog.h>
-#include <sys/utsname.h>
 
 #include <chrono>
 
 #include "../Protocol.h"
+#include "Handshake.h"
 #include "kalinka/renderer/v1/renderer.pb.h"
 
 namespace renderer_pb = kalinka::renderer::v1;
@@ -81,15 +81,12 @@ void ProtocolSession::bind(Wire wire) {
 void ProtocolSession::onUp() {
   renderer_pb::Envelope env;
   renderer_pb::Hello *hello = env.mutable_hello();
-  hello->mutable_protocol_versions()->set_min(kMinRendererProtocolVersion);
-  hello->mutable_protocol_versions()->set_max(kMaxRendererProtocolVersion);
+  introduce(*hello, identity_, friendlyName_,
+            renderer_pb::RENDERER_KIND_NATIVE);
+  hello->mutable_platform()->set_audio_backend("alsa");
   hello->set_upgrade_supported(services_.upgrade &&
                                services_.upgrade->supported());
-  hello->set_renderer_id(identity_.rendererId);
-  hello->set_instance_id(identity_.instanceId);
-  hello->set_friendly_name(friendlyName_);
   hello->set_software_version(KALINKA_RENDERER_VERSION);
-  hello->set_kind(renderer_pb::RENDERER_KIND_NATIVE);
   capabilitiesMoved_ = false;
   if (services_.capabilities) {
     *hello->mutable_capabilities() = services_.capabilities->current();
@@ -98,17 +95,6 @@ void ProtocolSession::onUp() {
     // Reported to every Core; only its owner acts on it.
     hello->set_active_session_id(session->sessionId());
     hello->set_session_owner_server_id(session->ownerServerId());
-  }
-
-  utsname u{};
-  hello->mutable_platform()->set_machine_id(identity_.machineId);
-  if (uname(&u) == 0) {
-    renderer_pb::Platform *platform = hello->mutable_platform();
-    platform->set_os("linux");
-    platform->set_os_version(u.release);
-    platform->set_arch(u.machine);
-    platform->set_hostname(u.nodename);
-    platform->set_audio_backend("alsa");
   }
   sendEnvelope(env);
 }
@@ -344,19 +330,8 @@ void ProtocolSession::handleCommand(const renderer_pb::Envelope &in) {
 }
 
 void ProtocolSession::handleGoodbye(const renderer_pb::Goodbye &goodbye) {
-  if (goodbye.reason() == renderer_pb::Goodbye::REASON_VERSION_UNSUPPORTED) {
-    spdlog::error("[{}] Server rejected protocol version; giving up: {}",
-                  name_, goodbye.detail());
+  if (isFinalGoodbye(goodbye, name_)) {
     wire_.giveUp();
-  } else if (goodbye.reason() == renderer_pb::Goodbye::REASON_REPLACED) {
-    // Duplicated renderer_id; reconnecting would displace it back and forth.
-    spdlog::error("[{}] Replaced by another connection with the same "
-                  "renderer_id; giving up (duplicated renderer identity?): {}",
-                  name_, goodbye.detail());
-    wire_.giveUp();
-  } else {
-    spdlog::info("[{}] Server said goodbye (reason {})", name_,
-                 static_cast<int>(goodbye.reason()));
   }
 }
 

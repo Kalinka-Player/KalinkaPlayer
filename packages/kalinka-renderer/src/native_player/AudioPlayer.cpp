@@ -1,26 +1,13 @@
 #include "AudioPlayer.h"
-#include "AdtsStreamDecoder.h"
 #include "AlsaAudioEmitter.h"
-#include "AudioGraphHttpStream.h"
 #include "AudioStreamSwitcher.h"
 #include "Config.h"
-#include "ContainerStreamDecoder.h"
-#include "DashStreamDecoder.h"
-#include "DsdContainer.h"
 #include "DsdFormat.h"
-#include "FileInputNode.h"
-#include "FlacStreamDecoder.h"
-#include "LivePcmStreamDecoder.h"
 #include "Log.h"
-#include "Mp3StreamDecoder.h"
-#include "Mp4StreamDecoder.h"
-#include "MusepackStreamDecoder.h"
 #include "PerfMon.h"
 #include "PlaybackPcm.h"
-#include "SineWaveNode.h"
 #include "StateMonitor.h"
-#include "VorbisStreamDecoder.h"
-#include "WavContainer.h"
+#include "StreamNodes.h"
 #include "dsp/DelayLine.h"
 #include "dsp/DspStage.h"
 #include "dsp/dsd/DsdFilterSetting.h"
@@ -35,31 +22,10 @@
 #include <cstdlib>
 #include <expected>
 #include <functional>
-#include <span>
 #include <string_view>
 #include <vector>
 
 namespace {
-// These numbers can be reduced depending on audio bitness,
-// sample rate and network throughput.
-//
-// 1.5MB = 1s for 192KHz / 24bit audio / stereo
-const size_t FLAC_BUFFER_SIZE = 1536000;
-const size_t MPEG_BUFFER_SIZE = 768000;
-const size_t VORBIS_BUFFER_SIZE = 768000;
-// Decoded to float: twice the bytes of 16-bit audio.
-const size_t MUSEPACK_BUFFER_SIZE = 1536000;
-const size_t WAV_BUFFER_SIZE = 1536000;
-const size_t DSD_BUFFER_SIZE = 1536000;
-// 0.7 s of DSD512, 6 s of DSD64.
-const size_t DSD_HTTP_BUFFER_SIZE = 4096000;
-// MP4 may carry hi-res FLAC or ALAC as well as AAC.
-const size_t AAC_BUFFER_SIZE = 1536000;
-// 750KB, 50% of flac buffer size
-// approx. flac compression ratio is 50%
-const size_t HTTP_BUFFER_SIZE = 768000;
-
-const size_t CHUNK_SIZE = HTTP_BUFFER_SIZE / 2;
 
 double dsdGain(const std::string &setting) {
   return std::pow(10.0, dsdGainDb(setting) / 20.0);
@@ -122,267 +88,37 @@ double percentToGain(int percent) {
   return p * p * p;
 }
 
-/**
- * @brief Stands in for a source this player cannot play.
- *
- * Reports @p reason as a decoder error under its own stream id and yields no
- * data, so a queued source fails only once it becomes current, as a decoder
- * error would. The source itself is never opened.
- */
-class UnsupportedStreamNode : public AudioGraphOutputNode {
-public:
-  UnsupportedStreamNode(StreamId id, std::string reason) : AudioGraphNode(id) {
-    setState({AudioGraphNodeState::ERROR,
-              {StreamErrorSource::DECODER, std::move(reason)}});
-  }
-
-  size_t read(void *, size_t) override { return 0; }
-  size_t waitForData(std::stop_token, size_t) override { return 0; }
-  size_t waitForDataFor(std::stop_token, std::chrono::milliseconds,
-                       size_t) override {
-    return 0;
-  }
-};
-
-// Pseudo-scheme for the speaker test:
-//   tone://<left|right|both>?freq=<hz>&duration_ms=<ms>
-// Generates audio in-process (SineWaveNode) instead of reading a stream, so
-// no decoder is attached. Out-of-range values are clamped, unknown channel
-// names fall back to both.
-struct ToneSpec {
-  int frequency = 440;
-  int durationMs = 2000;
-  ToneChannel channel = ToneChannel::Both;
-};
-
-ToneSpec parseToneUrl(const std::string &url) {
-  ToneSpec spec;
-  std::string rest = url.substr(7); // strip "tone://"
-  std::string query;
-  const auto qpos = rest.find('?');
-  if (qpos != std::string::npos) {
-    query = rest.substr(qpos + 1);
-    rest = rest.substr(0, qpos);
-  }
-  if (rest == "left") {
-    spec.channel = ToneChannel::Left;
-  } else if (rest == "right") {
-    spec.channel = ToneChannel::Right;
-  }
-
-  size_t start = 0;
-  while (start < query.size()) {
-    auto end = query.find('&', start);
-    if (end == std::string::npos) {
-      end = query.size();
+/// @param nativeDsdAllowed Whether native DSD may play now, asked once a DSD
+/// track's header is read.
+DsdOutput dsdOutput(const Config &config,
+                    const std::vector<StreamAudioFormat> &deviceFormats,
+                    std::function<bool()> nativeDsdAllowed) {
+  const auto mode =
+      value_or(config, "output.dsd_mode", std::string("disabled"));
+  if (mode == "disabled")
+    return std::unexpected(DSD_DISABLED_ERROR);
+  // PCM is refused from the formats the converter picks its rate from.
+  return [device = value_or(config, "output.alsa.device",
+                            std::string("default")),
+          mode, nativeDsdAllowed = std::move(nativeDsdAllowed),
+          direct = directOutput(config),
+          deviceFormats](unsigned rate, unsigned channels) {
+    if (direct && mode != "native" && mode != "dop")
+      return chooseDirectDsdOutput(probeOutput(device), nativeDsdAllowed(),
+                                   rate, channels);
+    if (mode == "pcm")
+      return chooseDsdOutput({.formats = deviceFormats}, mode, rate, channels);
+    if (mode == "auto") {
+      const bool allowed = nativeDsdAllowed();
+      return chooseAutomaticDsdOutput(
+          allowed ? probeOutput(device) : OutputCapabilities{}, deviceFormats,
+          allowed, rate, channels);
     }
-    const auto kv = query.substr(start, end - start);
-    const auto eq = kv.find('=');
-    if (eq != std::string::npos) {
-      const auto key = kv.substr(0, eq);
-      const int value = std::atoi(kv.substr(eq + 1).c_str());
-      if (key == "freq") {
-        spec.frequency = value;
-      } else if (key == "duration_ms") {
-        spec.durationMs = value;
-      }
-    }
-    start = end + 1;
-  }
-
-  spec.frequency = std::clamp(spec.frequency, 20, 20000);
-  spec.durationMs = std::clamp(spec.durationMs, 100, 10000);
-  return spec;
+    return chooseDsdOutput(probeOutput(device), mode, rate, channels);
+  };
 }
+
 } // namespace
-
-struct StreamNodes {
-  using NodeChain = std::list<std::shared_ptr<AudioGraphOutputNode>>;
-  NodeChain nodeChain;
-  const std::string url;
-  const StreamId id;
-
-  /// @param nativeDsdAllowed Whether native DSD may play now, asked once a
-  /// DSD track's header is read.
-  StreamNodes(StreamId id, const std::string &url, const Config &config,
-              std::span<const StreamAudioFormat> deviceFormats,
-              std::function<bool()> nativeDsdAllowed, const AudioFormat format,
-              size_t startOffsetMs, std::optional<FrameRange> range)
-      : url(url), id(id) {
-    if (range && ((format != AudioFormat::FormatFlac &&
-                   format != AudioFormat::FormatWav) ||
-                  url.starts_with("tone://"))) {
-      nodeChain.emplace_back(std::make_shared<UnsupportedStreamNode>(
-          id, "Unsupported format for a track frame range"));
-      return;
-    }
-    if (url.substr(0, 7) == "tone://") {
-      // Speaker-test tone, generated in-process — emits PCM frames directly,
-      // so no decoder is attached and `format` is ignored.
-      const auto spec = parseToneUrl(url);
-      spdlog::debug("Creating SineWaveNode: freq={}Hz duration={}ms channel={}",
-                    spec.frequency, spec.durationMs,
-                    static_cast<int>(spec.channel));
-      nodeChain.emplace_back(std::make_shared<SineWaveNode>(
-          id, spec.frequency, spec.durationMs, 48000u, 16u, spec.channel));
-      return;
-    }
-
-    if (format == AudioFormat::FormatDash) {
-      nodeChain.emplace_back(std::make_shared<DashStreamDecoder>(
-          id, url, value_or(config, "decoder.flac.buffer_size", FLAC_BUFFER_SIZE),
-          startOffsetMs,
-          std::chrono::seconds(value_or(
-              config, "input.http.stall_timeout",
-              AudioGraphHttpStream::DEFAULT_STALL_TIMEOUT.count())),
-          value_or(config, "input.http.max_redirects",
-                   AudioGraphHttpStream::DEFAULT_MAX_REDIRECTS)));
-      return;
-    }
-
-    const auto decoder = decoderFor(config, deviceFormats,
-                                    std::move(nativeDsdAllowed), format,
-                                    startOffsetMs);
-    if (!decoder) {
-      nodeChain.emplace_back(
-          std::make_shared<UnsupportedStreamNode>(id, decoder.error()));
-      return;
-    }
-
-    if (url.substr(0, 7) == "file://") {
-      // Use FileInputNode for local files
-      std::string filePath = url.substr(7);
-      spdlog::debug("Creating FileInputNode for local file: {}", filePath);
-      nodeChain.emplace_back(std::make_shared<FileInputNode>(id, filePath));
-    } else {
-      // Use AudioGraphHttpStream for network streams
-      spdlog::debug("Creating AudioGraphHttpStream for URL: {}", url);
-      const auto buffering = AudioPlayer::httpBuffering(config, format);
-      nodeChain.emplace_back(std::make_shared<AudioGraphHttpStream>(
-          id, url, buffering.buffer, buffering.request,
-          std::chrono::seconds(
-              value_or(config, "input.http.stall_timeout",
-                       AudioGraphHttpStream::DEFAULT_STALL_TIMEOUT.count())),
-          value_or(config, "input.http.max_redirects",
-                   AudioGraphHttpStream::DEFAULT_MAX_REDIRECTS)));
-    }
-
-    auto output = (*decoder)();
-    output->connectTo(nodeChain.back(), range);
-    nodeChain.emplace_back(std::move(output));
-  }
-
-  using DecoderFactory = std::function<std::shared_ptr<SourceStreamDecoder>()>;
-
-  /// Builds the decoder for `format` onto an input, or says why `config`
-  /// cannot play it, decided before any input is opened.
-  std::expected<DecoderFactory, std::string>
-  decoderFor(const Config &config,
-             std::span<const StreamAudioFormat> deviceFormats,
-             std::function<bool()> nativeDsdAllowed, const AudioFormat format,
-             size_t startOffsetMs) const {
-    switch (format) {
-    case AudioFormat::FormatLivePcm:
-      if (startOffsetMs)
-        return std::unexpected("Live PCM cannot start at an offset");
-      return [id = id] { return std::make_shared<LivePcmStreamDecoder>(id); };
-    case AudioFormat::FormatDsd: {
-      const auto mode =
-          value_or(config, "output.dsd_mode", std::string("disabled"));
-      if (mode == "disabled")
-        return std::unexpected(DSD_DISABLED_ERROR);
-      // PCM is refused from the formats the converter picks its rate from.
-      return containing<DsdContainer>(
-          value_or(config, "decoder.dsd.buffer_size", DSD_BUFFER_SIZE),
-          startOffsetMs,
-          [device = value_or(config, "output.alsa.device",
-                             std::string("default")),
-           mode, nativeDsdAllowed, direct = directOutput(config),
-           converted = std::vector(deviceFormats.begin(), deviceFormats.end())](
-              unsigned rate, unsigned channels) {
-            if (direct && mode != "native" && mode != "dop")
-              return chooseDirectDsdOutput(probeOutput(device),
-                                           nativeDsdAllowed(), rate, channels);
-            if (mode == "pcm")
-              return chooseDsdOutput({.formats = converted}, mode, rate,
-                                     channels);
-            if (mode == "auto") {
-              const bool allowed = nativeDsdAllowed();
-              return chooseAutomaticDsdOutput(
-                  allowed ? probeOutput(device) : OutputCapabilities{},
-                  converted, allowed, rate, channels);
-            }
-            return chooseDsdOutput(probeOutput(device), mode, rate, channels);
-          });
-    }
-    case AudioFormat::FormatFlac:
-      return decoding<FlacStreamDecoder>(
-          value_or(config, "decoder.flac.buffer_size", FLAC_BUFFER_SIZE),
-          startOffsetMs);
-    case AudioFormat::FormatMpeg:
-      return decoding<Mp3StreamDecoder>(
-          value_or(config, "decoder.mpeg.buffer_size", MPEG_BUFFER_SIZE),
-          startOffsetMs);
-    case AudioFormat::FormatWav:
-      return containing<WavContainer>(
-          value_or(config, "decoder.wav.buffer_size", WAV_BUFFER_SIZE),
-          startOffsetMs);
-    case AudioFormat::FormatVorbis:
-      return decoding<VorbisStreamDecoder>(
-          value_or(config, "decoder.vorbis.buffer_size", VORBIS_BUFFER_SIZE),
-          startOffsetMs);
-    case AudioFormat::FormatMusepack:
-      return decoding<MusepackStreamDecoder>(
-          value_or(config, "decoder.musepack.buffer_size",
-                   MUSEPACK_BUFFER_SIZE),
-          startOffsetMs);
-    case AudioFormat::FormatMp4:
-      return decoding<Mp4StreamDecoder>(
-          value_or(config, "decoder.aac.buffer_size", AAC_BUFFER_SIZE),
-          startOffsetMs);
-    case AudioFormat::FormatAdts:
-      return decoding<AdtsStreamDecoder>(
-          value_or(config, "decoder.aac.buffer_size", AAC_BUFFER_SIZE),
-          startOffsetMs);
-    default:
-      return std::unexpected("Unsupported stream format");
-    }
-  }
-
-  template <typename Decoder>
-  DecoderFactory decoding(size_t bufferSize, size_t startOffsetMs) const {
-    return [id = id, bufferSize, startOffsetMs] {
-      return std::make_shared<Decoder>(id, bufferSize, startOffsetMs);
-    };
-  }
-
-  /// A ContainerStreamDecoder around the `Format` that `args` construct.
-  template <typename Format, typename... Args>
-  DecoderFactory containing(size_t bufferSize, size_t startOffsetMs,
-                            Args... args) const {
-    return [id = id, bufferSize, startOffsetMs, args...] {
-      return std::make_shared<ContainerStreamDecoder>(
-          id, std::make_unique<Format>(args...), bufferSize, startOffsetMs);
-    };
-  }
-
-  StreamNodes(StreamNodes &&other)
-      : nodeChain(std::move(other.nodeChain)), url(std::move(other.url)),
-        id(other.id) {}
-
-  ~StreamNodes() {
-    for (NodeChain::reverse_iterator rit = nodeChain.rbegin();
-         rit != nodeChain.rend(); ++rit) {
-      auto inputNode = std::dynamic_pointer_cast<AudioGraphInputNode>(*rit);
-      if (inputNode) {
-        ++rit;
-        if (rit != nodeChain.rend()) {
-          inputNode->disconnect(*rit);
-        }
-      }
-    }
-  }
-};
 
 AudioPlayer::AudioPlayer(const Config &settings, std::shared_ptr<LiveFir> fir,
                          std::vector<unsigned> firRates)
@@ -500,16 +236,17 @@ void AudioPlayer::append(StreamId id, const std::string &url,
                   [id](const StreamNodes &s) { return s.id == id; })) {
     spdlog::warn("Stream id={} already queued; appending anyway", id);
   }
-  spdlog::debug("Appending stream id={} url={} startOffset={}ms", id, url,
-                startOffsetMs);
+  spdlog::debug("Appending stream id={} startOffset={}ms", id, startOffsetMs);
+  const auto current = currentStreamConfig();
   StreamNodes newStream(
-      id, url, currentStreamConfig(), deviceFormats,
-      [emitter = std::weak_ptr<const AlsaAudioEmitter>(audioEmitter)] {
-        const auto alive = emitter.lock();
-        return alive && alive->dsdIsAllowed();
-      },
-      format, startOffsetMs, range);
-  streamSwitcher->connectTo(newStream.nodeChain.back());
+      id, url, current,
+      dsdOutput(current, deviceFormats,
+                [emitter = std::weak_ptr<const AlsaAudioEmitter>(audioEmitter)] {
+                  const auto alive = emitter.lock();
+                  return alive && alive->dsdIsAllowed();
+                }),
+      format, startOffsetMs, range, fileOrHttpInput(current));
+  streamSwitcher->connectTo(newStream.output());
   audioEmitter->connectTo(outputStage);
   streamNodesList.emplace_back(std::move(newStream));
 }
@@ -520,7 +257,7 @@ void AudioPlayer::remove(StreamId id) {
   if (stream != streamNodesList.end()) {
     audioEmitter->cut(id);
     outputStage->discardRoomEq(id);
-    streamSwitcher->disconnect(stream->nodeChain.back());
+    streamSwitcher->disconnect(stream->output());
     dspStage->discard(id);
     streamNodesList.erase(stream);
   } else {
@@ -684,23 +421,6 @@ bool AudioPlayer::isStreamKey(const std::string &key) {
   return key.starts_with("input.") || key.starts_with("decoder.");
 }
 
-AudioPlayer::HttpBuffering AudioPlayer::httpBuffering(const Config &config,
-                                                      AudioFormat format) {
-  switch (format) {
-  case FormatLivePcm:
-    // Paced by its producer: one open-ended request, and little held back.
-    return {16384, 0};
-  case FormatDsd: {
-    const size_t buffer =
-        value_or(config, "input.http.dsd_buffer_size", DSD_HTTP_BUFFER_SIZE);
-    return {buffer, buffer / 2};
-  }
-  default:
-    return {value_or(config, "input.http.buffer_size", HTTP_BUFFER_SIZE),
-            value_or(config, "input.http.chunk_size", CHUNK_SIZE)};
-  }
-}
-
 bool AudioPlayer::setStreamConfig(const std::string &key,
                                   const std::string &value) {
   if (!isStreamKey(key)) {
@@ -728,7 +448,7 @@ Config AudioPlayer::currentStreamConfig() {
 void AudioPlayer::disconnectAllStreams() {
   for (auto &streamNodes : streamNodesList) {
     audioEmitter->cut(streamNodes.id);
-    streamSwitcher->disconnect(streamNodes.nodeChain.back());
+    streamSwitcher->disconnect(streamNodes.output());
   }
   streamNodesList.clear();
 }
@@ -739,12 +459,12 @@ void AudioPlayer::cleanUpFinishedStreams() {
   bool reachedHeard = false;
   for (auto it = streamNodesList.begin(); it != streamNodesList.end();) {
     reachedHeard = reachedHeard || it->id == heard;
-    const auto state = it->nodeChain.back()->getState().state;
+    const auto state = it->output()->getState().state;
     if (isInvalidState(state) &&
         !(reachedHeard && state == AudioGraphNodeState::FINISHED)) {
       // Keep switcher state in sync: removing the stream from our bookkeeping
       // alone is not enough, it must be disconnected from the switcher too.
-      streamSwitcher->disconnect(it->nodeChain.back());
+      streamSwitcher->disconnect(it->output());
       it = streamNodesList.erase(it);
     } else {
       ++it;

@@ -16,7 +16,7 @@ struct Identity {
 
   /**
    * @brief Read rendererId from
-   *        <KALINKA_PREFIX>/var/lib/kalinka-renderer/renderer_id, minting and
+   *        <KALINKA_PREFIX>/var/lib/kalinka-<component>/<component>_id, minting and
    *        storing one on first run.
    *
    * KALINKA_PREFIX defaults to "/", the same convention as the server's
@@ -26,7 +26,7 @@ struct Identity {
    *       ephemeral id is used for this run — so every Core will see this
    *       renderer as a new one at each restart.
    */
-  static Identity load();
+  static Identity load(const std::string &component = "renderer");
 };
 
 std::string generateUuid();

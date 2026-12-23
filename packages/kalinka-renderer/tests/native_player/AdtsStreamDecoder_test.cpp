@@ -66,6 +66,7 @@ TEST(AdtsStreamDecoder, EstimatesTheLengthOfAFileOfKnownSize) {
       std::make_shared<FileInputNode>(1, aacFixturePath("tones.aac")));
   waitStreaming(decoder);
   const auto length = decoder.getState().streamInfo->streamSize;
+  EXPECT_TRUE(decoder.getState().streamInfo->sizeEstimated);
   EXPECT_NEAR(double(length), double(ADTS_FRAMES), 2048);
 }
 

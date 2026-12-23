@@ -24,6 +24,8 @@ public:
   virtual ~Layout() = default;
   /// The timeline's length in output frames; 0 when the file does not say.
   virtual uint64_t length() const = 0;
+  /// Whether length() need not be where the last unit ends.
+  virtual bool lengthEstimated() const { return false; }
   /// Makes next() start with the unit holding `frame`.
   virtual void seek(Mp4StreamDecoder &file, uint64_t frame) = 0;
   /// The next unit in decoding order; nothing once the audio ends.
@@ -74,7 +76,8 @@ public:
   Fragmented(FragmentedMp4 initialization, unsigned rate, uint64_t first,
              const std::vector<FragmentedMp4::Reference> &listed)
       : init(std::move(initialization)), rate(rate), firstFragment(first),
-        nextOffset(first), complete(!listed.empty()) {
+        nextOffset(first), estimated(listed.empty()),
+        complete(!listed.empty()) {
     for (const auto &reference : listed)
       index.push_back({reference.offset, reference.time});
     if (complete) {
@@ -87,6 +90,7 @@ public:
   }
 
   uint64_t length() const override { return total; }
+  bool lengthEstimated() const override { return estimated; }
 
   void seek(Mp4StreamDecoder &file, uint64_t frame) override {
     if (!complete && (index.empty() || frame >= index.back().time))
@@ -138,6 +142,7 @@ private:
   const uint64_t firstFragment;
   uint64_t total = 0, nextOffset = 0, unitTime = 0;
   std::vector<Entry> index;
+  const bool estimated;
   bool complete, ended = false;
   std::optional<uint64_t> expected;
   FragmentedMp4::Fragment fragment;
@@ -214,6 +219,7 @@ public:
   }
 
   uint64_t length() const override { return tail->length(); }
+  bool lengthEstimated() const override { return tail->lengthEstimated(); }
 
   void seek(Mp4StreamDecoder &file, uint64_t frame) override {
     inHead = frame < head->length();
@@ -436,8 +442,10 @@ StreamInfo Mp4StreamDecoder::open() {
   setSeekable(sourceSeeks && length);
   // The layout starts at the first unit, which comes no later than the edit.
   track->restart(0);
-  return {track->format(), StreamType::FRAMES,
-          static_cast<unsigned long>(length)};
+  return {.format = track->format(),
+          .streamType = StreamType::FRAMES,
+          .streamSize = static_cast<unsigned long>(length),
+          .sizeEstimated = layout->lengthEstimated()};
 }
 
 bool Mp4StreamDecoder::decodeNext() {
