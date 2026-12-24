@@ -423,6 +423,13 @@ def get_version() -> str:
 # has one for its albums, artists, tracks and folders.
 # An artist with no albums may carry `loose_track_count`, the number of tracks
 # listed directly under that artist, including appearances on compilations.
+# Also 0.32: GET /server/update carries `packages`, one entry for each package
+# the installer updates beside the server: {name, label, current_version,
+# latest_version, update_available, release_url}. `label` is the name to show it
+# by, so a client needs no code for a package added later, as the transcoder is
+# here. `current_version` is null while it is not installed. The fields of the
+# renderer, supervisor and web player stay for clients that predate the list; a
+# new package gets none.
 REST_API_VERSION = "0.32"
 
 

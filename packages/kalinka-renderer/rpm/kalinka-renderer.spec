@@ -1,11 +1,11 @@
 # Built in-place from the source tree (no tarball):
-#   rpmbuild -bb --build-in-place --define "renderer_version X.Y.Z" \
+#   rpmbuild -bb --build-in-place --define "package_version X.Y.Z" \
 #     rpm/kalinka-renderer.spec
 # See scripts/build_rpm.sh. Symbols land in the -debuginfo subpackage, so the
 # main package ships a stripped binary.
 
 Name:           kalinka-renderer
-Version:        %{renderer_version}
+Version:        %{package_version}
 Release:        1%{?dist}
 Summary:        Kalinka Music Player network audio renderer
 License:        GPL-3.0-or-later
@@ -39,7 +39,7 @@ server over mDNS, accepts a playback session and plays audio through the
 local ALSA device.
 
 %build
-%cmake -DCMAKE_BUILD_TYPE=Release -DKALINKA_VERSION="%{renderer_version}"
+%cmake -DCMAKE_BUILD_TYPE=Release -DKALINKA_VERSION="%{package_version}"
 %cmake_build --target kalinka-renderer
 
 %install

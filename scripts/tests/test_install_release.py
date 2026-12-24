@@ -42,6 +42,7 @@ class ReleaseInstallerTests(unittest.TestCase):
             KALINKA_WEB="1",
             KALINKA_DISPLAY="0",
             KALINKA_RENDERER="0",
+            KALINKA_TRANSCODER="0",
             KALINKA_REINSTALL="0",
             SKIP_SUPERVISOR="1",
             NO_APT_UPDATE="1",
@@ -110,6 +111,9 @@ if "api.github.com" in url:
         data = json.loads((root / "app.json").read_text())
     else:
         data = json.loads((root / "release.json").read_text())
+        if "&page=" in url:
+            page = int(url.rsplit("=", 1)[1])
+            data = data[100 * (page - 1):100 * page]
         if "/tags/" in url:
             data = next(r for r in data if r["tag_name"] == url.rsplit("/", 1)[1])
     print(json.dumps(data))
@@ -534,6 +538,89 @@ else:
         report = self.installed_report(result)
         self.assertIn("   kalinka-renderer 0.13.0", report)
         self.assertIn("   kalinka-supervisor 1.4.0", report)
+
+    def publish_transcoder(self, *names):
+        self.env["KALINKA_TRANSCODER"] = "1"
+        self.platform("debian", "13")
+        # The transcoder's debs are named by distribution, which the stubs do not know.
+        for command, answer in {
+            "dpkg-deb": """case "$2:$3" in
+    *kalinka-transcoder-*:Package) echo kalinka-transcoder; exit ;;
+    *kalinka-transcoder-*:Version) echo 0.1.0; exit ;;
+    *kalinka-transcoder-*:Architecture) echo arm64; exit ;;
+esac""",
+            "dpkg": '[ "$1" != --print-architecture ] || { echo arm64; exit; }',
+            "apt-get": """case "$*" in
+    *kalinka-transcoder-*) echo "$*" >> "$FIXTURE/transcoder-apt"; exit "$TRANSCODER_APT" ;;
+esac""",
+        }.items():
+            (self.bin / command).rename(self.bin / f"bundle-{command}")
+            self.command(
+                command,
+                f'#!/bin/sh\n{answer}\nexec "{self.bin}/bundle-{command}" "$@"\n',
+            )
+        self.env["TRANSCODER_APT"] = "0"
+        releases = json.loads((self.root / "release.json").read_text())
+        releases.append(self.asset_release("kalinka-transcoder-v0.1.0", names))
+        (self.root / "release.json").write_text(json.dumps(releases))
+
+    def transcoder_installs(self):
+        log = self.root / "transcoder-apt"
+        return log.read_text().splitlines() if log.exists() else []
+
+    TRANSCODERS = (
+        "kalinka-transcoder-0.1.0.debian-13.amd64.deb",
+        "kalinka-transcoder-0.1.0.debian-13.arm64.deb",
+        "kalinka-transcoder-0.1.0.ubuntu-26.04.arm64.deb",
+    )
+
+    def test_the_transcoder_built_for_this_system_is_installed(self):
+        self.publish_transcoder(*self.TRANSCODERS)
+        for distro in ("debian", "raspbian"):
+            for request in ((), ("5.17.0",)):
+                with self.subTest(distro=distro, request=request):
+                    self.platform(distro, "13")
+                    (self.root / "transcoder-apt").unlink(missing_ok=True)
+                    result = self.run_installer(*request)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    (install,) = self.transcoder_installs()
+                    self.assertTrue(install.endswith(self.TRANSCODERS[1]), install)
+                    self.assertNotIn("transcoder", result.stderr)
+
+    def test_a_transcoder_released_long_ago_is_still_found(self):
+        self.publish_transcoder(*self.TRANSCODERS)
+        releases = json.loads((self.root / "release.json").read_text())
+        newer = [self.asset_release(f"kalinka-image-v1.0.{n}", ()) for n in range(100)]
+        releases[-1:-1] = newer
+        (self.root / "release.json").write_text(json.dumps(releases))
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.transcoder_installs()), 1)
+
+    def test_a_system_with_no_transcoder_package_still_gets_the_server(self):
+        self.publish_transcoder(self.TRANSCODERS[2])
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.transcoder_installs(), [])
+        self.assertIn("no transcoder package for this system", result.stderr)
+        self.assertIn("Done. kalinka-v5.17.0 installed", result.stdout)
+
+    def test_a_transcoder_that_does_not_install_costs_only_itself(self):
+        self.publish_transcoder(*self.TRANSCODERS)
+        release = (self.root / "release.json").read_text()
+        for broken, apt_status in ((False, "100"), (True, "0")):
+            with self.subTest(checksum_broken=broken):
+                releases = json.loads(release)
+                if broken:
+                    releases[-1]["assets"][1]["digest"] = "sha256:" + "0" * 64
+                (self.root / "release.json").write_text(json.dumps(releases))
+                self.env["TRANSCODER_APT"] = apt_status
+                (self.root / "transcoder-apt").unlink(missing_ok=True)
+                result = self.run_installer()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(self.transcoder_installs()), 0 if broken else 1)
+                self.assertIn("the transcoder could not be installed", result.stderr)
+                self.assertIn("Done. kalinka-v5.17.0 installed", result.stdout)
 
     def test_ubuntu_2404_honours_an_override_and_continues_after_no_package(self):
         self.env["KALINKA_RENDERER"] = "1"

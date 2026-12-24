@@ -1,0 +1,12 @@
+Package: kalinka-transcoder
+Version: @VERSION@
+Section: sound
+Priority: optional
+Architecture: @ARCH@
+Maintainer: Dmitry Savin <envelsavinds@gmail.com>
+Homepage: https://github.com/Kalinka-Player/KalinkaPlayer
+Depends: adduser, @SHLIBDEPS@
+Enhances: kalinka-server
+Description: Kalinka Music Player (transcoder)
+ Converts tracks for the Kalinka server on the same machine, for outputs that
+ cannot play them as they are, and decodes audio for its plugins.

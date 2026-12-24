@@ -199,11 +199,11 @@ curl -fsSL https://kalinkaplayer.com/install.sh | sudo bash
 
 On a Debian system without `sudo`, log in as `root` and run the same commands without it.
 
-This installs the server, its plugins, the browser player and an output for this computer's own sound card. Everything starts straight away and again after every restart. The first start downloads more components, so it needs the internet and takes a few minutes. Then go on to [Open Kalinka](#open-kalinka).
+This installs the server, its plugins, the browser player, an output for this computer's own sound card, and the transcoder, which converts tracks an output cannot play as they are. Everything starts straight away and again after every restart. The first start downloads more components, so it needs the internet and takes a few minutes. Then go on to [Open Kalinka](#open-kalinka).
 
 It does not install the [supervisor](#the-supervisor). [Add it](#add-the-supervisor-to-a-streamer) if you want the control page, Wi-Fi setup without a cable, or to set up a DAC HAT from the app.
 
-If the computer runs a firewall, let your home network reach TCP port 8000 (and 8001 for the supervisor) and mDNS on UDP port 5353.
+If the computer runs a firewall, let your home network reach TCP ports 8000 and 8010 (and 8001 for the supervisor) and mDNS on UDP port 5353.
 
 <details>
 <summary>Starting from a blank Raspberry Pi</summary>
@@ -547,7 +547,7 @@ ExecStart=/usr/bin/kalinka-renderer --server 192.168.1.50:8000
 
 ```bash
 sudo journalctl -u kalinka -u kalinka-upgrade -u kalinka-restart -u kalinka-plugins \
-  -u kalinka-mounts -u 'kalinka-media-mount@*' -u kalinka-server-id \
+  -u kalinka-mounts -u 'kalinka-media-mount@*' -u kalinka-server-id -u kalinka-transcoder \
   --since "1 day ago" > kalinka.log
 sudo journalctl _TRANSPORT=kernel --since "1 day ago" > kernel.log
 ```

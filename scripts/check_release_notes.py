@@ -44,6 +44,7 @@ RELEASE_WORKFLOWS = (
     ".github/workflows/release.yml",
     ".github/workflows/renderer-release.yml",
     ".github/workflows/supervisor-release.yml",
+    ".github/workflows/transcoder-release.yml",
 )
 INSTALLERS = ("scripts/install-release.sh", "scripts/install-renderer.sh")
 DOCS = ("*.md", "docs/*.md", "packages/*/*.md")

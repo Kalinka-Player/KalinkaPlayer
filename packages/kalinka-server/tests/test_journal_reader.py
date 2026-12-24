@@ -73,6 +73,7 @@ def test_the_command_names_only_the_source_s_own_units_across_every_boot():
         "--unit=kalinka-mounts.service",
         "--unit=kalinka-media-mount@*.service",
         "--unit=kalinka-server-id.service",
+        "--unit=kalinka-transcoder.service",
     ]
     assert "--since=@100" in argv and "--until=@200" in argv
     assert "--reverse" in argv and "--output=json" in argv
@@ -90,7 +91,8 @@ def test_every_service_the_server_package_ships_is_in_its_source():
 
     # The reader's own records are about making an export, not what it is for.
     assert shipped - set(SOURCE_UNITS["server"]) == {"kalinka-journal-reader@*.service"}
-    assert set(SOURCE_UNITS["server"]) <= shipped
+    # The transcoder works for the server, from a package of its own.
+    assert set(SOURCE_UNITS["server"]) - shipped == {"kalinka-transcoder.service"}
 
 
 @pytest.fixture

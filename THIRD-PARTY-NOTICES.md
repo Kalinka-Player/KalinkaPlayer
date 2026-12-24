@@ -34,7 +34,7 @@ The native renderer builds the partitioned FIR filter with PFFFT v1.3.0. The ren
 
 ## libsmb2
 
-The transcoder reads network shares with libsmb2 7.0.0, which it downloads when it is built and links statically. [libsmb2](https://github.com/sahlberg/libsmb2), LGPL-2.1-or-later.
+The transcoder reads network shares with libsmb2 7.0.0, which it downloads when it is built and links statically. [libsmb2](https://github.com/sahlberg/libsmb2), LGPL-2.1-or-later. Its packages carry the licence under `/usr/share/doc/kalinka-transcoder/`.
 
 ## Linked by the renderer (C++)
 

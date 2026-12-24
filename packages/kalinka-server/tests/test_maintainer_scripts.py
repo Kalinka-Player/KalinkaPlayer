@@ -1131,6 +1131,7 @@ def test_releases_are_looked_up_where_the_project_publishes_them(
     assert _github_lookups(tmp_path / "state") == [
         "https://api.github.com/repos/Kalinka-Player/KalinkaPlayer/releases?per_page=30",
         "https://api.github.com/repos/Kalinka-Player/KalinkaAI/releases?per_page=30",
+        "https://api.github.com/repos/Kalinka-Player/KalinkaPlayer/releases?per_page=100&page=1",
     ]
     assert "release in Kalinka-Player/KalinkaPlayer ..." in result.stdout
     assert "app packages in Kalinka-Player/KalinkaAI ..." in result.stdout
@@ -1193,6 +1194,24 @@ PLUGINS_DROPIN = (
     REPO / "packages" / "kalinka-server" / "scripts" / "kalinka-restart-plugins.conf"
 )
 UNIT_SUFFIXES = {".service", ".socket", ".path", ".timer", ".mount", ".target"}
+TRANSCODER_DEBIAN = REPO / "packages" / "kalinka-transcoder" / "DEBIAN"
+
+
+def test_a_masked_transcoder_is_still_configured(tmp_path):
+    binv = tmp_path / "bin"
+    binv.mkdir()
+    for name, then in {"systemctl": "exit 1", "id": "exit 0"}.items():
+        (binv / name).write_text(_recorder(name, then))
+        (binv / name).chmod(0o755)
+    env = {"PATH": f"{binv}:{os.environ['PATH']}", "STUB_STATE": str(tmp_path)}
+
+    result = _run(TRANSCODER_DEBIAN / "postinst", "configure", env=env)
+
+    assert result.returncode == 0, result.stderr
+    calls = (tmp_path / "calls.log").read_text().splitlines()
+    assert "systemctl restart kalinka-transcoder.service" in calls
+
+
 RENDERER_DEBIAN = REPO / "packages" / "kalinka-renderer" / "DEBIAN"
 
 
