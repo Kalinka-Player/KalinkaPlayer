@@ -274,6 +274,7 @@ def test_the_letter_index_is_of_the_filtered_listing(client, module):
     assert r.json() == {
         "total": 7,
         "letters": [{"letter": "", "offset": 0}, {"letter": "Б", "offset": 4}],
+        "tracks_offset": None,
     }
     catalog_id, filter = module.indexed[0]
     assert (catalog_id.id, filter.values("genre").any) == ("albums", ["jazz"])

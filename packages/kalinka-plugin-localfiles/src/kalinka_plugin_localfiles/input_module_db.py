@@ -254,6 +254,16 @@ _LISTED_KINDS: Dict[str, _KindQuery] = {
 }
 
 
+def _letter_of(name: str) -> str:
+    """SQL for the first character of the folded ``name``, itself SQL; empty
+    where there is none. An ASCII letter or digit folds to itself in lower
+    case, which spares most names the call to ``fold``."""
+    return (
+        f"CASE WHEN {name} GLOB '[0-9A-Za-z]*' THEN lower(substr({name}, 1, 1))"
+        f" ELSE substr(fold({name}), 1, 1) END"
+    )
+
+
 @dataclass(frozen=True)
 class _NamedListing:
     """A kind listed by name. The order and the letters indexing it are read
@@ -276,13 +286,8 @@ class _NamedListing:
     @property
     def letter(self) -> str:
         """SQL for the first character of what a row is sorted by, empty where
-        there is none. An ASCII letter or digit folds to itself in lower case,
-        which spares most names the call to ``fold``."""
-        return (
-            f"CASE WHEN {self.pinned} THEN ''"
-            f" WHEN {self.name} GLOB '[0-9A-Za-z]*' THEN lower(substr({self.name}, 1, 1))"
-            f" ELSE substr(fold({self.name}), 1, 1) END"
-        )
+        there is none."""
+        return f"CASE WHEN {self.pinned} THEN '' ELSE {_letter_of(self.name)} END"
 
 
 _NAMED_LISTINGS: Dict[str, _NamedListing] = {
@@ -1836,6 +1841,34 @@ class LocalFilesInputModuleDb:
             total = rows[0]["total"]
             rows = [row for row in rows if row["name"] is not None]
             return [(row["name"], _summary_of(row)) for row in rows], total
+        finally:
+            conn.close()
+
+    def count_folder_letters(
+        self,
+        folder: str,
+        filter: Optional[ListingFilter] = None,
+        root: Optional[str] = None,
+    ) -> List[Tuple[str, int]]:
+        """How many folders :meth:`list_subfolders` lists under each first
+        character, as :meth:`count_letters` does."""
+        match, match_params = self._folder_match(filter, root or folder)
+        conn = self._get_connection()
+        try:
+            return [
+                (row["letter"], row["count"])
+                for row in conn.execute(
+                    f"""
+                    WITH {_below(match)}, {_NESTED},
+                    names AS (
+                        SELECT name FROM nested GROUP BY name HAVING MAX(matched)
+                    )
+                    SELECT {_letter_of('name')} AS letter, COUNT(*) AS count
+                    FROM names GROUP BY 1 ORDER BY 1
+                    """,
+                    {**_FolderRange.of(folder).params(), **match_params},
+                )
+            ]
         finally:
             conn.close()
 

@@ -453,6 +453,20 @@ def _shown_letter(folded: str) -> str:
     return capital if fold_for_match(capital) == folded else folded
 
 
+def _letter_index(counts: List[Tuple[str, int]], tracks: int = 0) -> LetterIndex:
+    """The index of a listing with ``counts`` items under each folded letter,
+    in its order, then ``tracks`` of a folder's own."""
+    letters, total = [], 0
+    for letter, count in counts:
+        letters.append(LetterStart(letter=_shown_letter(letter), offset=total))
+        total += count
+    return LetterIndex(
+        total=total + tracks,
+        letters=letters,
+        tracks_offset=total if tracks else None,
+    )
+
+
 def artist_display_name(name: Optional[str]) -> str:
     """A row the enricher has not reached yet may have no artist name;
     browse output still needs one."""
@@ -921,6 +935,8 @@ class LocalFilesInputModule(InputModule):
                     card_size=CardSize.SMALL,
                 ),
                 role=CatalogRole.LIBRARY,
+                # Several sources are listed as configured, not by name.
+                letter_index=len(self._music_folders) == 1,
             ),
         )
 
@@ -1670,20 +1686,39 @@ class LocalFilesInputModule(InputModule):
     async def letter_index(
         self, catalog_id: EntityId, filter: Optional[FilterQuery] = None
     ) -> Optional[LetterIndex]:
-        """Where each letter starts in Albums, Artists or Tracks."""
-        section = SECTION_BY_ENDPOINT.get(catalog_id.id)
+        """Where each letter starts in Albums, Artists, Tracks or a folder."""
+        endpoint = catalog_id.id
+        section = SECTION_BY_ENDPOINT.get(endpoint)
+        if endpoint == FILES_ENDPOINT or endpoint.startswith(FOLDER_ENDPOINT_PREFIX):
+            listing = _listing_filter(or_unfiltered(filter), FOLDER_FILTERS)
+            self._require_library()
+            return await self._reads.run(self._folder_letters, endpoint, listing)
         if section is None or not section.letter_index:
             return None
         listing = _listing_filter(or_unfiltered(filter), section.filters)
         self._require_library()
-        counts = await self._reads.run(
-            self.db_manager.count_letters, section.kind, listing
+        return _letter_index(
+            await self._reads.run(self.db_manager.count_letters, section.kind, listing)
         )
-        letters, total = [], 0
-        for letter, count in counts:
-            letters.append(LetterStart(letter=_shown_letter(letter), offset=total))
-            total += count
-        return LetterIndex(total=total, letters=letters)
+
+    def _folder_letters(
+        self, endpoint: str, filter: ListingFilter
+    ) -> Optional[LetterIndex]:
+        """The index of what :meth:`_folder_listing` lists; None for a folder
+        outside the library, and for several music sources, which are listed
+        as configured."""
+        if endpoint == FILES_ENDPOINT:
+            roots = self._library_roots()
+            path = roots[0][0] if len(roots) == 1 else None
+        else:
+            path = self._library_folder(endpoint[len(FOLDER_ENDPOINT_PREFIX) :])
+        if path is None:
+            return None
+        root = root_of(path, self._music_folders)
+        return _letter_index(
+            self.db_manager.count_folder_letters(path, filter, root),
+            tracks=self.db_manager.list_folder_tracks(path, 0, 0, filter, root)[1],
+        )
 
     async def list_filter_values(
         self,
@@ -2314,6 +2349,7 @@ class LocalFilesInputModule(InputModule):
                 description=_folder_description(summary),
                 filters=FOLDER_FILTERS,
                 preview_config=_folder_preview(),
+                letter_index=True,
             ),
         )
 
