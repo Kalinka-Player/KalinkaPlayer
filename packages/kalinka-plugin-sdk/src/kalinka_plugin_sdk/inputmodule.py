@@ -80,7 +80,7 @@ class DirectUrl(BaseModel):
 
 
 class SmbUrl(BaseModel):
-    """SDK 3.31: a file on an SMB share, ``smb://host[:port]/share/path``.
+    """SDK 3.30: a file on an SMB share, ``smb://host[:port]/share/path``.
 
     No renderer reads one, so the server hands it to its transcoder, and a
     track that has nothing else plays only while that is running. A module that
@@ -120,7 +120,7 @@ class TrackSource(BaseModel):
 
     Attributes:
         source (ModuleAsset | DirectUrl | SmbUrl): Server-proxied asset, an
-            absolute URL, or (SDK 3.31) a file on a share
+            absolute URL, or (SDK 3.30) a file on a share
         format (str): Source format used to select the renderer decoder (e.g.,
             "flac", "audio/mp4", "application/dash+xml").
         audio_codec (Optional[str]): SDK 3.19. Encoded audio codec for display
@@ -186,7 +186,7 @@ class ContentInfo(BaseModel):
             end. Ignored when ``local_path`` is set.
         size (Optional[int]): Byte length. Required alongside ``reader``;
             the server measures a local file for itself.
-        smb (Optional[SmbUrl]): SDK 3.31. Where the same file is on a share,
+        smb (Optional[SmbUrl]): SDK 3.30. Where the same file is on a share,
             for the transcoder to read without going through the module. Only
             ever beside ``reader``, which everything else is served from.
         cacheable (bool): Whether the server may hold on to these bytes.
