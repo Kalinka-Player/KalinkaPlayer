@@ -10,6 +10,7 @@
 #include <spdlog/spdlog.h>
 
 #include <optional>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -231,32 +232,49 @@ void StreamServer::stop() {
   connections.clear();
 }
 
-void StreamServer::accept() {
-  auto incoming = std::make_shared<std::unique_ptr<Connection>>(
-      std::make_unique<Connection>(*this));
-  acceptor.async_accept(
-      (*incoming)->socket(), [this, incoming](beast::error_code error) {
-        if (!acceptor.is_open())
-          return;
-        if (error) {
-          // Out of descriptors, most likely: at once, it would only spin.
-          acceptRetry.expires_after(kAcceptRetryDelay);
-          acceptRetry.async_wait([this](beast::error_code error) {
-            if (!error)
-              accept();
-          });
-          return;
-        }
-        if (connections.size() < kMaxConnections) {
-          const auto at =
-              connections.insert(connections.end(), std::move(*incoming));
-          (*at)->start([this, at] {
-            asio::post(ioc, [this, at] {
-              if (acceptor.is_open())
-                connections.erase(at);
-            });
-          });
-        }
-        accept();
+void StreamServer::acceptLater() {
+  acceptRetry.expires_after(kAcceptRetryDelay);
+  acceptRetry.async_wait([this](beast::error_code error) {
+    // Cancelling comes too late for a wait that is already over.
+    if (!error && acceptor.is_open())
+      accept();
+  });
+}
+
+void StreamServer::take(std::unique_ptr<Connection> incoming) {
+  if (connections.size() >= kMaxConnections)
+    return;
+  const auto at = connections.insert(connections.end(), std::move(incoming));
+  try {
+    (*at)->start([this, at] {
+      asio::post(ioc, [this, at] {
+        if (acceptor.is_open())
+          connections.erase(at);
       });
+    });
+  } catch (const std::system_error &error) {
+    spdlog::warn("Turning a connection away: {}", error.what());
+    connections.erase(at);
+  }
+}
+
+void StreamServer::accept() {
+  auto incoming = std::make_shared<std::unique_ptr<Connection>>();
+  try {
+    *incoming = std::make_unique<Connection>(*this);
+  } catch (const std::exception &error) {
+    spdlog::warn("Cannot take a connection yet: {}", error.what());
+    return acceptLater();
+  }
+  acceptor.async_accept((*incoming)->socket(),
+                        [this, incoming](beast::error_code error) {
+                          if (!acceptor.is_open())
+                            return;
+                          // Out of descriptors, most likely: at once, it would
+                          // only spin.
+                          if (error)
+                            return acceptLater();
+                          take(std::move(*incoming));
+                          accept();
+                        });
 }

@@ -6,6 +6,7 @@
 #include <spdlog/spdlog.h>
 
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -17,8 +18,38 @@ namespace websocket = beast::websocket;
 namespace {
 constexpr size_t kMaxMessage = 64 * 1024;
 
+/**
+ * @brief Where a stream leaves what it has to tell the Core. Thread-safe.
+ *
+ * A reader may still hold one after the Core is gone, so it owns nothing of
+ * the connection.
+ */
+class Outbox {
+public:
+  using Deliver = std::function<void(std::string message)>;
+
+  explicit Outbox(Deliver deliver) : deliver(std::move(deliver)) {}
+
+  /// Nothing happens once closed.
+  void send(std::string message) {
+    std::lock_guard lock(mutex);
+    if (deliver)
+      deliver(std::move(message));
+  }
+
+  /// Nothing is being delivered, or will be, once this returns.
+  void close() {
+    std::lock_guard lock(mutex);
+    deliver = nullptr;
+  }
+
+private:
+  std::mutex mutex;
+  Deliver deliver;
+};
+
 /// The WebSocket, and what waits to be written to it.
-class ControlLink : public std::enable_shared_from_this<ControlLink> {
+class ControlLink {
 public:
   ControlLink(asio::io_context &own, beast::tcp_stream &stream)
       : own(own), socket(stream) {
@@ -27,6 +58,11 @@ public:
     socket.read_message_max(kMaxMessage);
     socket.binary(true);
   }
+
+  ~ControlLink() { outbox->close(); }
+
+  /// Takes messages for the Core until this goes.
+  std::shared_ptr<Outbox> sender() const { return outbox; }
 
   void start(const http::request<http::empty_body> &upgrade,
              ControlSession &session) {
@@ -38,31 +74,22 @@ public:
     });
   }
 
-  /// From any thread; nothing happens once closed.
-  void send(std::string message) {
-    std::lock_guard lock(mutex);
-    if (closed)
-      return;
-    asio::post(socket.get_executor(), [self = shared_from_this(),
-                                       message = std::move(message)]() mutable {
-      self->waiting.push_back(std::move(message));
-      if (self->waiting.size() == 1)
-        self->write();
-    });
-  }
-
-  void close() {
-    std::lock_guard lock(mutex);
-    closed = true;
-  }
-
 private:
   asio::io_context &own;
   websocket::stream<beast::tcp_stream &> socket;
   beast::flat_buffer buffer;
   std::deque<std::string> waiting; ///< The first is being written.
-  std::mutex mutex;
-  bool closed = false;
+  const std::shared_ptr<Outbox> outbox = std::make_shared<Outbox>(
+      [this](std::string message) { send(std::move(message)); });
+
+  /// From any thread.
+  void send(std::string message) {
+    asio::post(own, [this, message = std::move(message)]() mutable {
+      waiting.push_back(std::move(message));
+      if (waiting.size() == 1)
+        write();
+    });
+  }
 
   void read(ControlSession &session) {
     socket.async_read(
@@ -78,15 +105,14 @@ private:
   }
 
   void write() {
-    socket.async_write(
-        asio::buffer(waiting.front()),
-        [self = shared_from_this()](beast::error_code error, size_t) {
-          self->waiting.pop_front();
-          if (error)
-            self->waiting.clear();
-          else if (!self->waiting.empty())
-            self->write();
-        });
+    socket.async_write(asio::buffer(waiting.front()),
+                       [this](beast::error_code error, size_t) {
+                         waiting.pop_front();
+                         if (error)
+                           waiting.clear();
+                         else if (!waiting.empty())
+                           write();
+                       });
   }
 };
 } // namespace
@@ -94,15 +120,16 @@ private:
 void serveControl(asio::io_context &own, beast::tcp_stream &stream,
                   const http::request<http::empty_body> &upgrade,
                   TranscodeStore &store) {
-  const auto link = std::make_shared<ControlLink>(own, stream);
+  ControlLink link(own, stream);
   {
-    ControlSession session(
-        store, [link](std::string message) { link->send(std::move(message)); });
-    link->start(upgrade, session);
+    ControlSession session(store,
+                           [outbox = link.sender()](std::string message) {
+                             outbox->send(std::move(message));
+                           });
+    link.start(upgrade, session);
     own.restart();
     own.run();
   }
-  link->close();
   // What was still being sent is let go while the socket it names exists.
   beast::error_code ignored;
   stream.socket().close(ignored);
