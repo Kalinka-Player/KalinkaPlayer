@@ -143,13 +143,14 @@ LISTED_ALBUM = (
     " (SELECT 1 FROM tracks t WHERE t.album_id = a.id))"
 )
 
-#: Artist row plus the albums credited to them, counted in the same statement
-#: so a page of artists costs one query rather than one per artist. Requires
-#: the row source to alias ``artists`` as ``ar``.
+# An artist without a credited album only has singles or tracks on someone
+# else's album. Count those directly from the tracks.artist_id index.
+_ARTIST_ALBUMS = "FROM albums al WHERE al.artist_id = ar.id AND al.id != 'unknown_album'"
 ARTIST_COLUMNS = (
-    "ar.*, (SELECT COUNT(*) FROM albums al"
-    " WHERE al.artist_id = ar.id AND al.id != 'unknown_album')"
-    " AS album_count"
+    f"ar.*, (SELECT COUNT(*) {_ARTIST_ALBUMS}) AS album_count,"
+    f" CASE WHEN NOT EXISTS (SELECT 1 {_ARTIST_ALBUMS}) THEN"
+    " (SELECT COUNT(*) FROM tracks t WHERE t.artist_id = ar.id)"
+    " END AS loose_track_count"
 )
 
 def _stream_info(field: str) -> str:

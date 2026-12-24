@@ -70,9 +70,8 @@ dependencies = [
     # >=3.26: downloads.download_file fetches the text model.
     # >=3.28: TagSummary says a file's sample rate and bit depth.
     # >=3.29: Track says where its file is; RendererDescriptor.output_device.
-    # >=3.30: InputModule.letter_index.
-    # >=3.31: the transcoder, and SmbUrl.
-    "kalinka-plugin-sdk[media]>=3.31,<4",
+    # >=3.30: InputModule.letter_index, the transcoder and SmbUrl.
+    "kalinka-plugin-sdk[media]>=3.30,<4",
 ]
 dynamic = ["version"]
 

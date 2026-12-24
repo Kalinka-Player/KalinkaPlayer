@@ -421,6 +421,8 @@ def get_version() -> str:
 # null where nothing follows the letters. A `total` other than a page's says
 # the listing has changed since. 404 for a listing without an index. localfiles
 # has one for its albums, artists, tracks and folders.
+# An artist with no albums may carry `loose_track_count`, the number of tracks
+# listed directly under that artist, including appearances on compilations.
 # Also 0.32: GET /server/update carries `packages`, one entry for each package
 # the installer updates beside the server: {name, label, current_version,
 # latest_version, update_available, release_url}. `label` is the name to show it

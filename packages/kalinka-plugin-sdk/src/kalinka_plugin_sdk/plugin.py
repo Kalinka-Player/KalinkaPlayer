@@ -61,7 +61,7 @@ class PluginContextBase:
     # kw_only so this defaulted field can live on the base without breaking
     # subclasses that declare required positional fields.
     embedder: Optional[TextEmbedder] = field(default=None, kw_only=True)
-    # SDK 3.31: decodes and converts audio. None on an older server; there, but
+    # SDK 3.30: decodes and converts audio. None on an older server; there, but
     # not `available`, while the server's transcoder is not running.
     transcoder: Optional[Transcoder] = field(default=None, kw_only=True)
     # SDK 3.23: tells the server that what get_state() or the interface's

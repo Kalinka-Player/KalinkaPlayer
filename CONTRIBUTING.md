@@ -31,6 +31,6 @@ Kalinka's server, renderer and bundled plugins are built with **substantial AI a
 
 AI use is disclosed at the repository level rather than on individual commits, so commit messages and pull requests carry no co-authorship trailers or generated-with footers.
 
-Changes are reviewed and tested to the same standard however they were produced. [CLAUDE.md](CLAUDE.md) records the conventions, including the expectation that the audio path ships with its tests run.
+Changes are reviewed and tested to the same standard however they were produced. [AGENTS.md](AGENTS.md) records the conventions, including the expectation that the audio path ships with its tests run.
 
 If AI assistance played a significant part in a pull request you send, a note in the description is welcome — it helps direct review.

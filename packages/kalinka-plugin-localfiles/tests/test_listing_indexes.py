@@ -204,6 +204,7 @@ def _as_released_in_5_26_1(path):
         for name in (*_LISTING_INDEXES, "idx_tracks_cue"):
             conn.execute(f"DROP INDEX {name}")
         conn.execute("CREATE INDEX idx_tracks_file_path ON tracks (file_path)")
+        conn.execute("CREATE INDEX idx_tracks_artist_id ON tracks (artist_id)")
 
 
 def test_an_existing_library_gains_the_indexes_and_keeps_its_rows(config, caplog):
@@ -222,6 +223,7 @@ def test_an_existing_library_gains_the_indexes_and_keeps_its_rows(config, caplog
     names = _index_names(config.db_path)
     assert set(_LISTING_INDEXES) <= names
     assert "idx_tracks_file_path" not in names
+    assert "idx_tracks_artist_id" not in names
     assert _contents(config.db_path) == before
     assert "Library indexes built" in caplog.text
 
@@ -244,8 +246,7 @@ def test_the_backfill_dates_only_files_that_have_no_record(config):
     assert after == {**dict.fromkeys(whole, 900), **recorded}
 
 
-def _row_scans(config, read):
-    """The steps of ``read``'s queries that go through the rows of tracks."""
+def _plan_steps(config, read):
     db = LocalFilesInputModuleDb(config)
     conn = db._get_connection()
     db._get_connection = lambda: conn
@@ -260,14 +261,27 @@ def _row_scans(config, read):
         for row in conn.execute("EXPLAIN QUERY PLAN " + statement)
     ]
     assert steps
+    return steps
+
+
+def _row_scans(config, read):
+    """The steps of ``read``'s queries that go through the rows of tracks."""
     return [
         step
-        for step in steps
+        for step in _plan_steps(config, read)
         if step.startswith(("SCAN t ", "SCAN tracks", "SEARCH t "))
         and "COVERING" not in step
         and "sqlite_autoindex_tracks" not in step
         and "PRIMARY KEY" not in step
     ]
+
+
+def test_artist_tracks_are_counted_in_the_index_and_paged_without_sorting(config):
+    with sqlite3.connect(config.db_path) as conn:
+        _fill(conn, 7)
+    steps = _plan_steps(config, lambda db: db.get_artist_orphan_tracks("ar1", 10, 5))
+    assert any("COVERING INDEX idx_tracks_artist_title" in step for step in steps)
+    assert not any("TEMP B-TREE" in step for step in steps)
 
 
 @pytest.mark.parametrize(
@@ -277,6 +291,8 @@ def _row_scans(config, read):
         lambda db: db.list_recently_added(filter=ListingFilter(text="blue")),
         lambda db: db.list_recently_added(filter=ListingFilter(genre_any=("rock",))),
         lambda db: db.recently_added_totals(),
+        lambda db: db.list_kind("artist", alphabetical=True),
+        lambda db: db.get_artist_covers("ar1", 4),
         lambda db: db.list_kind("track", alphabetical=True),
         lambda db: db.list_kind(
             "track", filter=ListingFilter(genre_any=("rock",)), alphabetical=True

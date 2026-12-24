@@ -104,6 +104,10 @@ _LISTING_INDEXES = {
     "idx_tracks_folder": (
         "tracks (file_path, title, album_id, artist_id, duration, image_url)"
     ),
+    # Loose tracks in display order, including the fields needed for artist covers.
+    "idx_tracks_artist_title": (
+        "tracks (artist_id, title COLLATE NOCASE, album_id, image_url)"
+    ),
 }
 
 
@@ -119,8 +123,9 @@ async def _build_listing_indexes(cursor: aiosqlite.Cursor) -> None:
         for name in missing:
             await cursor.execute(f"CREATE INDEX {name} ON {_LISTING_INDEXES[name]}")
         logger.info("Library indexes built in %.1fs", time.monotonic() - started)
-    # idx_tracks_folder starts with the same column.
+    # Each is now the leading column of a listing index.
     await cursor.execute("DROP INDEX IF EXISTS idx_tracks_file_path")
+    await cursor.execute("DROP INDEX IF EXISTS idx_tracks_artist_id")
 
 
 async def init_db(db_path: str) -> None:
@@ -501,12 +506,8 @@ async def init_db(db_path: str) -> None:
             """
         )
 
-        # An album's or an artist's tracks are read per album and per artist.
         await cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_tracks_album_id ON tracks (album_id)"
-        )
-        await cursor.execute(
-            "CREATE INDEX IF NOT EXISTS idx_tracks_artist_id ON tracks (artist_id)"
         )
 
         # Substring searches scan names. Keep that scan off the much larger

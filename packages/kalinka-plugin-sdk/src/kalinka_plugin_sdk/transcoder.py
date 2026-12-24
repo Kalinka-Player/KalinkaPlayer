@@ -1,4 +1,4 @@
-"""SDK 3.31: decoding and converting audio through the server's transcoder.
+"""SDK 3.30: decoding and converting audio through the server's transcoder.
 
 The transcoder is a process beside the server that reads a track, from a file,
 over HTTP or off an SMB share, and serves it converted as an HTTP stream. A
