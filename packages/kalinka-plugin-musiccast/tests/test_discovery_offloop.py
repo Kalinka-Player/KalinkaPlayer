@@ -36,7 +36,7 @@ async def test_discovery_runs_off_the_event_loop(device, monkeypatch):
             seen["on_loop"] = True
         except RuntimeError:
             seen["on_loop"] = False
-        return None
+        return []
 
     monkeypatch.setattr(
         musiccast, "get_network_interfaces", lambda: [("eth0", "192.168.1.2")]
@@ -55,7 +55,9 @@ async def test_discovery_result_still_connects(device, monkeypatch):
     monkeypatch.setattr(
         musiccast,
         "discover_musiccast_devices",
-        lambda iface, timeout_seconds: {"api_base_url": "http://10.0.0.5/yxc/"},
+        lambda iface, timeout_seconds: [
+            {"api_base_url": "http://10.0.0.5/yxc/", "device_id": "YAMAHA000005"}
+        ],
     )
 
     async def fake_get_ready():

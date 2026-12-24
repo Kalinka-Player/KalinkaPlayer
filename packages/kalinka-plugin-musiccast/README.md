@@ -1,10 +1,31 @@
-# Kalinka Plugin Kalinka MusicCast Plugin
+# Yamaha MusicCast for Kalinka
 
-A plugin for Kalinka to support Yamaha MusicCast device for volume control and automatic power on / off and input switch
+Kalinka plays through a renderer wired to a Yamaha receiver. The plugin uses
+the network to control the receiver's input, volume and power. Audio travels
+through the cable.
 
-## Overview
+## Connecting a receiver
 
-This plugin was generated from the Kalinka Plugin cookiecutter template and provides a device implementation for the Kalinka Music Player system.
+1. Enable **MusicCast** and choose the receiver by name in **MusicCast receiver**.
+   **Automatic** works when one receiver responds. With several receivers,
+   choose the one the renderer is plugged into.
+2. Under **Connected input**, choose the socket at the receiver end of the cable.
+   The list follows your receiver selection before you save. It includes only
+   wired inputs reported by that receiver. A renamed socket appears with its
+   original connector, for example **Streamer (OPTICAL 1)**.
+3. On the renderer's settings page, choose **MusicCast** under **Connected
+   device → Volume and power**. Play a speaker test to check the connection.
+
+Leave **Receiver zone** at **Main** for the receiver's own speakers. If another
+zone drives your speakers, select it in expert settings and check its input
+list. Yamaha [documents the available sources by zone](https://manual.yamaha.com/av/20/rxa8a/en-US/5716981387.html).
+Only one zone is controlled. Kalinka does not create a MusicCast group.
+
+Discovery runs in the background so the setup wizard can offer receivers
+before you enable control. Selecting a receiver saves its Yamaha device ID
+(or the UPnP device identifier on older firmware). Kalinka finds its current
+address each time it connects. If you previously configured an IP address,
+choose the receiver again once so Kalinka can save its identity.
 
 ## Plugin Information
 
@@ -128,13 +149,6 @@ The Debian package will:
 ```bash
 sudo dpkg -i kalinka-plugin-kalinka-plugin-musiccast_*_all.deb
 ```
-
-## Configuration
-
-After installation, the plugin appears in Kalinka's configuration interface where you can:
-- Enable/disable the plugin
-- Configure plugin-specific settings
-- Test the plugin functionality
 
 ## Development
 

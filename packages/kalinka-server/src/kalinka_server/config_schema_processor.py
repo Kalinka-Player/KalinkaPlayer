@@ -328,6 +328,14 @@ def _build_field_spec(
     if setup is Setup.REQUIRED:
         _warn_if_required_has_default(path, field)
     widget = _infer_widget(wire_type, field_name, extras)
+    sibling = extras.get("options_from")
+    parent = None
+    if (
+        widget is Widget.ENUM_DROPDOWN
+        and isinstance(sibling, str)
+        and sibling.isidentifier()
+    ):
+        parent = path.removesuffix(field_name) + sibling
     return FieldSpec(
         path=path,
         label=field.title or field_name,
@@ -338,6 +346,7 @@ def _build_field_spec(
         default=None if is_secret(field) else field.default,
         readonly=bool(field.frozen) or extras.get("readonly") is True,
         dynamic_options=_dynamic_options_from_extras(extras, widget, path),
+        options_from=parent,
         apply_immediately=bool(extras.get("one_shot") and extras.get("apply_immediately")),
         importance=_importance_from_extras(extras),
         setup=setup,

@@ -159,6 +159,7 @@ class OptionSpec(BaseModel):
     value: str
     label: str
     description: Optional[str] = None
+    child_options: list[OptionSpec] | None = None
 
 
 class FieldSpec(BaseModel):
@@ -195,6 +196,7 @@ class FieldSpec(BaseModel):
     readonly: bool = False
     dynamic: bool = False           # Value is resolved by the owning module at request time
     dynamic_options: bool = False   # Options are resolved by the owning module at request time
+    options_from: str | None = None  # Full path of the dropdown supplying child_options
     # One-shot actions consumed on save. Clients must not restart afterward;
     # in mixed batches these run after ordinary settings have been restarted.
     apply_immediately: bool = False

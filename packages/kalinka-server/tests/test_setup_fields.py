@@ -27,7 +27,7 @@ from kalinka_server.config_schema_processor import (
     _setup_from_extras,
     build_presentation,
 )
-from kalinka_server.presentation_schema import Importance, Setup
+from kalinka_server.presentation_schema import Importance, Setup, Widget
 
 
 @pytest.fixture
@@ -211,7 +211,7 @@ def test_wizard_questions_are_declared_by_the_modules(schema):
         "input_modules.localfiles.folder_first_clustering": Setup.PROMPT,
         "input_modules.localfiles.ai_search.enabled": Setup.PROMPT,
         "devices.musiccast.connected_input": Setup.PROMPT,
-        "devices.musiccast.zone_name": Setup.PROMPT,
+        "devices.musiccast.device_id": Setup.PROMPT,
     }
 
 
@@ -222,3 +222,18 @@ def test_nested_setup_fields_reach_the_flat_index(schema):
         _by_path(schema)["input_modules.localfiles.ai_search.enabled"].setup
         is Setup.PROMPT
     )
+
+
+def test_musiccast_setup_uses_linked_receiver_and_input_dropdowns(schema):
+    fields = _by_path(schema)
+    receiver = fields["devices.musiccast.device_id"]
+    source = fields["devices.musiccast.connected_input"]
+    zone = fields["devices.musiccast.zone_name"]
+    assert receiver.dynamic_options and receiver.widget is Widget.ENUM_DROPDOWN
+    assert source.dynamic_options and source.widget is Widget.ENUM_DROPDOWN
+    assert zone.dynamic_options and zone.widget is Widget.ENUM_DROPDOWN
+    assert zone.importance is Importance.EXPERT and zone.default == "main"
+    assert zone.options_from == receiver.path
+    assert source.options_from == zone.path
+    assert "devices.musiccast.device_addr" not in fields
+    assert "devices.musiccast.device_port" not in fields

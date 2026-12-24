@@ -23,8 +23,8 @@ classifiers = [
 ]
 
 dependencies = [
-    # >=3.14: DeviceVolume.db_values, which reports the volume step's dB scale.
-    "kalinka-plugin-sdk>=3.14,<4",
+    # >=3.30: receiver and zone choices carry their own input lists.
+    "kalinka-plugin-sdk>=3.30,<4",
     "ssdpy>=0.4.0,<1",
     "ifaddr>=0.2.0,<1",
 ]

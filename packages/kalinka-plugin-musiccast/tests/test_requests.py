@@ -129,8 +129,11 @@ async def test_a_failed_send_drops_the_queued_level(device, monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("failure", ["read_error", "http_error"])
-async def test_failed_mute_invalidates_volume_until_status_is_recovered(device, failure):
-    device.config.device_addr = "amp"
+async def test_failed_mute_invalidates_volume_until_status_is_recovered(device, failure, monkeypatch):
+    monkeypatch.setattr(
+        "kalinka_plugin_musiccast.musiccast.find_receivers",
+        AsyncMock(return_value={"receiver": {"api_base_url": device.base_url}}),
+    )
     recovering, respond = asyncio.Event(), asyncio.Event()
     status = {
         "response_code": 0,
