@@ -11,7 +11,7 @@ See the [results](../benchmarks/dsp/results.md) and the
 [benchmark runbook](../benchmarks/dsp/RUNBOOK.md).
 
 The note covers the renderer in `packages/kalinka-renderer`. The rules in
-[`CLAUDE.md`](../CLAUDE.md) and
+[`AGENTS.md`](../AGENTS.md) and
 [native-renderer-design.md](native-renderer-design.md) bind it.
 
 It builds for:
