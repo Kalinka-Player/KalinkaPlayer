@@ -63,6 +63,15 @@ read or converted is refused, with the reason. Reading the stream is a plain
 
 `Close` cuts off a stream's readers, and so does losing the server's connection.
 
+## Install
+
+`install-release.sh` installs it beside the server, from the
+`kalinka-transcoder-v*` releases: a deb for Debian 13, 64-bit Raspberry Pi OS or
+Ubuntu 26.04. There is an rpm for Fedora 44 too. Either runs it as
+`kalinka-transcoder.service`, under the server's own user, `kalusr`.
+`make transcoder-deb` and `make transcoder-rpm` build a package for the system
+they run on.
+
 ## Build and run
 
 It needs the renderer's build packages, apart from ALSA's, and CMake 3.28. The

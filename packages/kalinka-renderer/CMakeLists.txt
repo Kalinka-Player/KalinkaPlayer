@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.18)
 project(kalinka-renderer LANGUAGES C CXX)
 
 include(cmake/Version.cmake)
+kalinka_package_version(kalinka_renderer_version renderer_version)
 # Only these sources, so a new version recompiles two files, not the targets.
 set_source_files_properties(src/main.cpp src/net/ProtocolSession.cpp PROPERTIES
   COMPILE_DEFINITIONS KALINKA_RENDERER_VERSION="${kalinka_renderer_version}")

@@ -36,6 +36,7 @@ SOURCE_UNITS = {
         "kalinka-mounts.service",
         "kalinka-media-mount@*.service",
         "kalinka-server-id.service",
+        "kalinka-transcoder.service",
     ),
     "local_renderer": ("kalinka-renderer.service", "kalinka-renderer-upgrade.service"),
     "supervisor": (

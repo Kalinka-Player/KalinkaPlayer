@@ -28,9 +28,9 @@ REPO = os.environ.get("KALINKA_REPO") or "Kalinka-Player/KalinkaPlayer"
 RELEASES_URL = f"https://api.github.com/repos/{REPO}/releases?per_page=30"
 # Reading it costs none of the quota it reports.
 RATE_LIMIT_URL = "https://api.github.com/rate_limit"
-# The feed here, then the bundle, the browser player and the renderer for each of
+# The feed here, then the bundle, the browser player, the renderer and the transcoder for each of
 # debian's two installs and the Supervisor repair.
-API_CALLS = 1 + 3 * 3
+API_CALLS = 1 + 3 * 4
 RESET_SLACK = 5
 QUOTA_TIMEOUT = 65 * 60
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"

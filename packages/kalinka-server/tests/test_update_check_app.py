@@ -72,6 +72,8 @@ async def test_switched_off_github_is_not_asked_and_nothing_is_offered(
     assert report["update_check_enabled"] is False
     assert report["latest_version"] is None
     assert report["update_available"] is False
+    assert report["packages"][0]["current_version"] == "0.1.0"
+    assert not any(p["latest_version"] for p in report["packages"])
 
 
 async def test_switching_it_on_looks_at_once(github, tmp_path):

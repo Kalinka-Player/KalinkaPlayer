@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+USER="kalusr"
+UNIT_NAME="kalinka-transcoder.service"
+
+case "$1" in
+  configure)
+    # The server's user, made here too: either package may come first.
+    if ! id -u "$USER" >/dev/null 2>&1; then
+      adduser --system --no-create-home --group --disabled-login "$USER"
+    fi
+    # A masked unit must not leave the package half-configured, which stops every later upgrade.
+    systemctl daemon-reload || true
+    systemctl enable "$UNIT_NAME" || true
+    systemctl restart "$UNIT_NAME" || true
+    ;;
+esac
+
+exit 0

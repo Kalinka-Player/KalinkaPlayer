@@ -1,0 +1,178 @@
+name: Transcoder release
+
+# Builds and publishes the kalinka-transcoder packages for a
+# `kalinka-transcoder-vX.Y.Z` tag: a release train of its own, like the
+# renderer's, and never marked "latest". It runs beside the server, so there is
+# no package for 32-bit ARM and no Flatpak.
+
+on:
+  push:
+    tags:
+      - 'kalinka-transcoder-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing kalinka-transcoder-v* tag to build and publish'
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  deb:
+    name: Deb (${{ matrix.distro }} ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The runner only supplies the CPU; the container is what the deb is
+        # built against. Keep distro in step with the image's os-release: the
+        # deb names itself from inside the container, this only labels it.
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            distro: debian-13
+            container: debian:trixie
+          - arch: amd64
+            runner: ubuntu-24.04
+            distro: debian-13
+            container: debian:trixie
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            distro: ubuntu-26.04
+            container: ubuntu:26.04
+          - arch: amd64
+            runner: ubuntu-24.04
+            distro: ubuntu-26.04
+            container: ubuntu:26.04
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ${{ matrix.container }}
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          # pkg-config: CMakeLists' FindPkgConfig call needs it, and not every
+          # image pulls it in with --no-install-recommends.
+          apt-get install -y --no-install-recommends \
+            build-essential make git ca-certificates dpkg-dev cmake pkg-config \
+            libboost-dev libcurlpp-dev libssl-dev libcurl4-openssl-dev libflac++-dev libvorbis-dev libxml2-dev libfaad-dev libmpcdec-dev libsoxr-dev \
+            libspdlog-dev libfmt-dev libhwy-dev \
+            protobuf-compiler libprotobuf-dev
+
+      - name: Checkout (tag)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Trust the workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Build deb
+        run: TRANSCODER_VERSION="${TAG#kalinka-transcoder-v}" make transcoder-deb
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: transcoder-debs-${{ matrix.distro }}-${{ matrix.arch }}
+          path: packages/kalinka-transcoder/*.deb
+          if-no-files-found: error
+
+  rpm:
+    name: RPM (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # A released Fedora, for the reason in renderer-release.yml.
+    container:
+      image: fedora:44
+    steps:
+      - name: Install build dependencies
+        run: |
+          # protobuf-lite-devel carries libprotobuf-lite.so, which is what the
+          # generated code links; protobuf-devel alone leaves CMake's
+          # protobuf::libprotobuf-lite target undefined.
+          dnf install -y make git rpm-build cmake gcc-c++ \
+            protobuf-devel protobuf-lite-devel protobuf-compiler \
+            boost-devel spdlog-devel \
+            openssl-devel libcurl-devel curlpp-devel flac-devel libvorbis-devel libxml2-devel faad2-devel libmpcdec-devel soxr-devel \
+            highway-devel pkgconf-pkg-config systemd-rpm-macros
+
+      - name: Checkout (tag)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Trust the workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Build RPM
+        run: TRANSCODER_VERSION="${TAG#kalinka-transcoder-v}" make transcoder-rpm
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: transcoder-rpms-${{ matrix.arch }}
+          path: packages/kalinka-transcoder/*.rpm
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [deb, rpm]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout (tag)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Gather packages and checksums
+        run: |
+          mkdir -p release
+          find artifacts \( -name '*.deb' -o -name '*.rpm' \) -exec cp -n {} release/ \;
+          (cd release && sha256sum ./* > SHA256SUMS)
+          ls -l release/
+
+      - name: Create / update release and upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${TAG#kalinka-transcoder-v}"
+          cat > notes.md <<EOF
+          Converts tracks for the Kalinka server on the same machine, for outputs that cannot play them as they are, and decodes audio for its plugins.
+
+          The server's installer brings it, and the server's upgrades keep it up to date. To install it by hand, download the package whose name carries your distribution and architecture, then run \`sudo apt install ./kalinka-transcoder-*.deb\` or \`sudo dnf install ./kalinka-transcoder-*.rpm\`. It starts at once and on every boot, and the server finds it by itself.
+
+          It serves the converted audio on TCP port 8010, which a firewall has to let outputs on other machines reach.
+
+          Verify downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`.
+          EOF
+
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --latest=false \
+              --title "Kalinka Transcoder $VERSION" \
+              --notes-file notes.md
+          fi
+          gh release upload "$TAG" release/* --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Restore the Latest badge to the app bundle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/pin-latest-release.sh

@@ -3,17 +3,17 @@
 How to build the Debian packages and run the server from a source checkout.
 
 ## Debian Package
-Deb packages are provided in the [Releases](https://github.com/Kalinka-Player/KalinkaPlayer/releases) section. The whole app bundle (server, plugins, SDK) is pure Python and arch-independent (`_all.deb`); only the renderer ships per-arch builds, from its own `kalinka-renderer-v*` releases.
+Deb packages are provided in the [Releases](https://github.com/Kalinka-Player/KalinkaPlayer/releases) section. The whole app bundle (server, plugins, SDK) is pure Python and arch-independent (`_all.deb`); only the renderer and the transcoder ship per-arch builds, from their own `kalinka-renderer-v*` and `kalinka-transcoder-v*` releases.
 
 ### Building Debian packages
-The build produces **separate** `.deb` packages — one for the server and one per plugin — and collects them in the top-level `debs/` directory. All of them are `Architecture: all` and install on any machine.
+The build produces **separate** `.deb` packages — one for the server, one per plugin, and one each for the renderer and the transcoder — and collects them in the top-level `debs/` directory. The server and plugin packages are `Architecture: all` and install on any machine.
 
 #### Prerequisites
 Install the required system dependencies:
 ```bash
 sudo apt install python3 python3-venv python3-pip make git dpkg-dev
 ```
-Python 3.11+ is required (production runs 3.13). The server packages are pure Python; only the renderer needs a C++ toolchain (`make renderer-deb`; step 1 of [Running from source](#running-from-source-development) lists the packages it builds with).
+Python 3.11+ is required (production runs 3.13). The server packages are pure Python; only the renderer and the transcoder need a C++ toolchain (`make renderer-deb`, `make transcoder-deb`; step 1 of [Running from source](#running-from-source-development) lists the packages it builds with).
 
 #### Build process
 Clone the repository and build — there's no virtualenv to set up by hand, the build provisions its own:
@@ -24,7 +24,7 @@ make build-all-deb
 ```
 On first run `make build-all-deb` creates a `.venv` with the wheel-build toolchain (or reuses an already-active `$VIRTUAL_ENV`), builds the server and every plugin, and moves the artifacts into `debs/`. To build against a specific interpreter, pass it explicitly: `make build-all-deb PYTHON=/path/to/python3.13`.
 
-You can also build pieces individually: `make kalinka-server-deb`, `make kalinka-plugins-deb`, or `make renderer-deb`; `make build-env` just provisions the venv without building anything. Run `make help` to list all targets.
+You can also build pieces individually: `make kalinka-server-deb`, `make kalinka-plugins-deb`, `make renderer-deb` or `make transcoder-deb`; `make build-env` just provisions the venv without building anything. Run `make help` to list all targets.
 
 The app bundle — the server and the first-party plugins — shares one version, derived from a single `kalinka-vX.Y.Z` git tag via setuptools-scm (one tag per release). The plugin SDK is versioned independently by its own SemVer; plugins pin its major version (currently `>=3,<4`), so backwards-compatible minor/patch SDK bumps don't break them — only a major bump is breaking. See [RELEASING.md](../RELEASING.md) for the full release and version-bump procedure.
 
