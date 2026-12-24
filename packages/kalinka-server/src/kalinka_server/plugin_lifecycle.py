@@ -205,7 +205,7 @@ class PluginLifecycle:
                 await self._replaygain.refresh()
                 automation = self._device_automation()
                 if automation is not None:
-                    automation.forget(name)
+                    await automation.forget(name)
             else:
                 await self._playqueue.drop_source(name, gone=gone)
             interface = prepared.interface

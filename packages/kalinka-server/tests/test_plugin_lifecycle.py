@@ -351,7 +351,7 @@ def fakes():
         router=SimpleNamespace(resync=AsyncMock()),
         replaygain=SimpleNamespace(refresh=AsyncMock()),
         storage=SimpleNamespace(refresh=AsyncMock()),
-        automation=SimpleNamespace(forget=Mock()),
+        automation=SimpleNamespace(forget=AsyncMock()),
         republish=AsyncMock(),
         rebuild_schema=Mock(),
         packages_changed=AsyncMock(),
@@ -550,7 +550,7 @@ async def test_a_device_being_unloaded_is_forgotten_by_automation(bus, fakes):
 
     await _lifecycle(collection, fakes).unload("amp", gone=False)
 
-    fakes.automation.forget.assert_called_once_with("amp")
+    fakes.automation.forget.assert_awaited_once_with("amp")
     fakes.router.resync.assert_awaited()
     fakes.replaygain.refresh.assert_awaited()
     fakes.playqueue.drop_source.assert_not_awaited()

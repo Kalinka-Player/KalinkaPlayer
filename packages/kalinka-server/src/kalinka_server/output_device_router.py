@@ -199,8 +199,8 @@ class OutputDeviceRouter:
             return delegate
         return self._external_name() or RendererOutputPlugin.PLUGIN_ID
 
-    def _prepared_device(self) -> Optional["PreparedPlugin"]:
-        prepared = self._devices().get(self.current_name())
+    def _prepared_device(self, name: str) -> Optional["PreparedPlugin"]:
+        prepared = self._devices().get(name)
         if prepared is None or prepared.health_state is not ModuleHealthState.READY:
             return None
         context = prepared.plugin_context
@@ -210,9 +210,23 @@ class OutputDeviceRouter:
 
     def current(self) -> Optional[ExternalOutputDevice]:
         external = self._external_name()
-        if external is not None and self.current_name() == external:
+        name = self.current_name()
+        if external is not None and name == external:
             return self._external_device
-        prepared = self._prepared_device()
+        return self._device(name)
+
+    def delegate_for(
+        self, renderer_id: str
+    ) -> Optional[tuple[str, ExternalOutputDevice]]:
+        """The amplifier wired to this renderer, even if playback is elsewhere."""
+        name = self._prefs.volume_control(renderer_id)
+        if name is None:
+            return None
+        device = self._device(name)
+        return (name, device) if device is not None else None
+
+    def _device(self, name: str) -> Optional[ExternalOutputDevice]:
+        prepared = self._prepared_device(name)
         if prepared is None or not prepared.reports_ready:
             return None
         interface = prepared.interface
@@ -252,7 +266,7 @@ class OutputDeviceRouter:
         if self._bus is None:
             return
         async with self._resync_lock:
-            prepared = self._prepared_device()
+            prepared = self._prepared_device(self.current_name())
             if prepared is not None:
                 await prepared.refresh_state()
             owner = (self.current_name(), self.current())
