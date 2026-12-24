@@ -143,13 +143,15 @@ LISTED_ALBUM = (
     " (SELECT 1 FROM tracks t WHERE t.album_id = a.id))"
 )
 
-#: Artist row plus the albums credited to them, counted in the same statement
-#: so a page of artists costs one query rather than one per artist. Requires
-#: the row source to alias ``artists`` as ``ar``.
+_ARTIST_ALBUMS = "FROM albums al WHERE al.artist_id = ar.id AND al.id != 'unknown_album'"
+_LOOSE_TRACK = "(a.id = 'unknown_album' OR a.artist_id != t.artist_id)"
+
+# Only artists without albums need a count of the tracks on their page.
 ARTIST_COLUMNS = (
-    "ar.*, (SELECT COUNT(*) FROM albums al"
-    " WHERE al.artist_id = ar.id AND al.id != 'unknown_album')"
-    " AS album_count"
+    f"ar.*, (SELECT COUNT(*) {_ARTIST_ALBUMS}) AS album_count,"
+    f" CASE WHEN NOT EXISTS (SELECT 1 {_ARTIST_ALBUMS}) THEN"
+    " (SELECT COUNT(*) FROM tracks t JOIN albums a ON a.id = t.album_id"
+    f" WHERE t.artist_id = ar.id AND {_LOOSE_TRACK}) END AS loose_track_count"
 )
 
 def _stream_info(field: str) -> str:
@@ -2182,12 +2184,12 @@ class LocalFilesInputModuleDb:
             cursor = conn.cursor()
 
             cursor.execute(
-                """
+                f"""
                 SELECT COUNT(*) as count
                 FROM tracks t
                 JOIN albums a ON t.album_id = a.id
                 WHERE t.artist_id = ?
-                  AND (a.id = 'unknown_album' OR a.artist_id != t.artist_id)
+                  AND {_LOOSE_TRACK}
                 """,
                 (artist_id,),
             )
@@ -2200,7 +2202,7 @@ class LocalFilesInputModuleDb:
                 JOIN albums a ON t.album_id = a.id
                 JOIN artists ar ON t.artist_id = ar.id
                 WHERE t.artist_id = ?
-                  AND (a.id = 'unknown_album' OR a.artist_id != t.artist_id)
+                  AND {_LOOSE_TRACK}
                 ORDER BY t.title COLLATE NOCASE
                 LIMIT ? OFFSET ?
                 """,

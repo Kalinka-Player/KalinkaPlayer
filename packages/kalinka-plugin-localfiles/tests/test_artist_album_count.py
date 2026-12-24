@@ -1,5 +1,4 @@
-"""An artist row carries how many albums the library credits them with, so the
-client can print "N albums" without a round-trip per row."""
+"""An artist row carries its album or loose track count in the listing."""
 
 from __future__ import annotations
 
@@ -77,6 +76,20 @@ def test_artist_search_counts_albums(db):
     assert _by_name(rows) == {"Air": 2}
 
 
+def test_loose_count_follows_the_artist_across_listing_search_and_lookup(db):
+    rows, _ = db.list_kind("artist", 0, 50)
+    listing = next(row for row in rows if row["id"] == "ar_loose")
+    matches, _ = db.search_artists("loose", 0, 50)
+    for row in (
+        listing,
+        matches[0],
+        db.get_artist_by_id("ar_loose"),
+        db.get_artists_by_ids(["ar_loose"])[0],
+    ):
+        assert row["loose_track_count"] == 1
+    assert db.get_artist_by_id("ar_air")["loose_track_count"] is None
+
+
 def test_single_artist_lookup_counts_albums(db):
     assert db.get_artist_by_id("ar_queen")["album_count"] == 1
 
@@ -86,8 +99,16 @@ def test_batch_artist_lookup_counts_albums(db):
     assert [row["album_count"] for row in rows] == [1, 2]
 
 
-@pytest.mark.parametrize("count,expected", [(3, 3), (0, None), (None, None)])
-def test_browse_item_reports_the_count_and_omits_a_zero(tmp_path, count, expected):
+@pytest.mark.parametrize(
+    "albums,loose,expected",
+    [
+        (3, None, (3, None)),
+        (0, 2, (None, 2)),
+        (0, 0, (None, None)),
+        (None, None, (None, None)),
+    ],
+)
+def test_browse_item_reports_the_count_and_omits_a_zero(tmp_path, albums, loose, expected):
     config = LocalFilesConfig(
         music_folders=[str(tmp_path / "music")],
         db_path=str(tmp_path / "localfiles.db"),
@@ -95,9 +116,11 @@ def test_browse_item_reports_the_count_and_omits_a_zero(tmp_path, count, expecte
     )
     module = LocalFilesInputModule(config, _NoArtwork())
     artist = {"id": "ar_air", "name": "Air"}
-    if count is not None:
-        artist["album_count"] = count
+    if albums is not None:
+        artist["album_count"] = albums
+    if loose is not None:
+        artist["loose_track_count"] = loose
 
     item = module._create_artist_browse_item(artist)
 
-    assert item.artist.album_count == expected
+    assert (item.artist.album_count, item.artist.loose_track_count) == expected

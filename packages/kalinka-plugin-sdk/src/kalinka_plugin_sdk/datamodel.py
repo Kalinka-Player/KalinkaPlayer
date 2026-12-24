@@ -263,12 +263,15 @@ class Artist(BaseModel):
         name (str): Artist's display name
         image (Optional[CoverImage]): Artist's profile/promotional images
         album_count (Optional[int]): Number of albums by this artist
+        loose_track_count (Optional[int]): Tracks listed directly under the artist
+            when there are no albums to show
     """
 
     id: EntityId
     name: str
     image: Optional[CoverImage] = None
     album_count: Optional[int] = None
+    loose_track_count: Optional[int] = None
 
 
 class Label(BaseModel):

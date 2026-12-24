@@ -114,6 +114,22 @@ def test_album_owner_artist_has_no_orphans(db):
     assert tracks == []
 
 
+@pytest.mark.parametrize("artist", ["ar_wordsmith", "ar_samgarbett", "unknown_artist"])
+def test_artist_count_matches_the_loose_tracks_on_their_page(db, artist):
+    _, total = db.get_artist_orphan_tracks(artist, limit=0)
+    assert db.get_artist_by_id(artist)["loose_track_count"] == total == 1
+
+
+def test_albums_take_precedence_over_loose_tracks(db):
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute("UPDATE tracks SET artist_id = 'ar_pinkfloyd' WHERE id = 't_sg'")
+    _, total = db.get_artist_orphan_tracks("ar_pinkfloyd")
+    assert total == 1
+    artist = db.get_artist_by_id("ar_pinkfloyd")
+    assert artist["album_count"] == 1
+    assert artist["loose_track_count"] is None
+
+
 def test_pagination_respects_total(db):
     """``total`` must reflect the full orphan count, independent of
     the slice returned. (Used by ``_browse_artist`` to size the
