@@ -191,7 +191,7 @@ class PlayQueueImpl(PlayQueueController):
         self._decoding = self._renderer_decoding()
         renderer_registry.add_observer(self._renderer_may_have_changed)
         if transcoded is not None:
-            transcoded.on_available_changed(self._renderer_may_have_changed)
+            transcoded.on_changed(self._renderer_may_have_changed)
 
         # Single in-flight source resolution; see "Off-lane source resolution" below.
         self._resolution = ResolutionSlot()
@@ -569,13 +569,17 @@ class PlayQueueImpl(PlayQueueController):
 
     def _renderer_decoding(self):
         """The renderer a track would be sent to, what it says it decodes, and
-        whether what it does not can be transcoded."""
+        its transcoding mode, None without a transcoder."""
         renderer_id = self._track_player.renderer_id or self._registry.active_id()
         record = self._registry.get(renderer_id) if renderer_id else None
         capabilities = record.capabilities if record is not None else None
         formats = capabilities.formats if capabilities is not None else None
-        transcoded = self._transcoded is not None and self._transcoded.available
-        return renderer_id, formats, transcoded
+        transcoding = (
+            self._transcoded.settings_for(renderer_id).mode
+            if renderer_id and self._transcoded and self._transcoded.available
+            else None
+        )
+        return renderer_id, formats, transcoding
 
     def _renderer_may_have_changed(self) -> None:
         decoding = self._renderer_decoding()
@@ -1306,6 +1310,13 @@ class PlayQueueImpl(PlayQueueController):
                     index,
                 )
                 return None, "This source plays only through its own plugin"
+            if source.sample_rate is None and track.sample_rate:
+                source = source.model_copy(
+                    update={
+                        "sample_rate": track.sample_rate,
+                        "audio_codec": source.audio_codec or track.audio_codec,
+                    }
+                )
             refusal = self._track_player.unplayable_reason(source)
             if refusal is not None:
                 logger.warning(

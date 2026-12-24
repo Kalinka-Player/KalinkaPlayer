@@ -15,11 +15,12 @@ with the renderer's.
 | | |
 |---|---|
 | Reads from | `http`, `https`, `file` and `smb` addresses, and MPEG-DASH over HTTP |
-| Puts out | FLAC (16 or 24 bits) or WAV (16, 24 or 32 bits), mono or stereo |
+| Puts out | FLAC (16 or 24 bits), WAV (16, 24 or 32 bits) or Ogg Vorbis (about 256 kbit/s), mono or stereo |
 | Converts | sample rate, bit depth, stereo to mono and back, DSD to PCM |
 
 Whatever is not asked for stays as the source has it, and audio that needs no
-converting comes out sample for sample. A track can start at an offset and stop
+converting comes out sample for sample, except as Vorbis. A sample rate can be
+fixed, an upper limit or one of a list. A track can start at an offset and stop
 after a given length, and can be one stretch of a longer FLAC or WAV file. DSD
 is converted with the same rate, filter and level choices as in the renderer.
 All of this is asked for per track, and nothing is kept between tracks.

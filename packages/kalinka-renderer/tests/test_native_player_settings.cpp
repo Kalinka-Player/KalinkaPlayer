@@ -396,6 +396,25 @@ TEST_F(CustomHdmiSettingsTest, SavedSelectionWithoutAes3StaysPlayableAfterStartu
   EXPECT_EQ(field(output(), "output.bit_depth")->value(), "Up to 32 bit");
 }
 
+TEST_F(NativePlayerSettingsTest, OnlyASoundServersAcceptedRatesAreStated) {
+  const auto playThrough = [&](const std::string &server) {
+    player_.reset();
+    player_ = std::make_shared<NativePlayer>(ioc_, [=](const std::string &) {
+      return AlsaOutput{std::nullopt, "stream", server};
+    });
+    renderer_pb::Capabilities capabilities;
+    player_->fillCapabilities(capabilities);
+    return capabilities;
+  };
+  const auto server = playThrough("pipewire");
+  EXPECT_TRUE(server.output_rates_hz().empty());
+  EXPECT_FALSE(server.accepted_rates_hz().empty());
+  EXPECT_EQ(field(output(), "output.sample_rate")->value(), "Set by the system");
+  EXPECT_EQ(field(output(), "output.bit_depth"), nullptr);
+
+  EXPECT_FALSE(playThrough("").output_rates_hz().empty());
+}
+
 TEST_F(NativePlayerSettingsTest, CardMixerIsRefusedForACardWithoutOne) {
   EXPECT_FALSE(player_->applyConfig("output.volume_mode", "hardware", error_));
   EXPECT_THAT(error_, ::testing::HasSubstr("no volume control"));

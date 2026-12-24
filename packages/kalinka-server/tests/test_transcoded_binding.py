@@ -1,18 +1,20 @@
 """The queue plays what a renderer cannot through the transcoder."""
 
 import asyncio
+from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
 from kalinka_plugin_sdk import EventEmitter, TrackUnavailableEvent
 from kalinka_plugin_sdk.datamodel import Album, EntityId, EntityType, PlayerStateEnum, Track
 from kalinka_plugin_sdk.inputmodule import DirectUrl, SmbUrl, TrackSource
-from kalinka_server.config_model import KalinkaConfig, TranscoderConfig
+from kalinka_server.config_model import KalinkaConfig
 from kalinka_server.media_formats import MediaFormat, PlayableFormats
 from kalinka_server.playqueue import PlayQueueImpl
 from kalinka_server.renderer_registry import RendererRegistry
 from kalinka_server.renderer_sessions import SessionPool
 from kalinka_server.transcoded_sources import TranscodedSources
+from kalinka_server.transcoding_settings import TranscodeMode, TranscodingSettings
 
 from tests.fake_track_sources import FakeTrackSources
 from tests.fake_transcoder import FakeTranscoder
@@ -57,8 +59,23 @@ def emitter():
 
 
 @pytest.fixture
-async def queue(renderer, transcoder, emitter):
-    transcoded = TranscodedSources(transcoder, TranscoderConfig, lambda _: None)
+def modes():
+    return {}
+
+
+@pytest.fixture
+def transcoded(transcoder, modes):
+    return TranscodedSources(
+        transcoder,
+        lambda renderer_id: TranscodingSettings(
+            mode=modes.get(renderer_id, TranscodeMode.automatic)
+        ),
+        lambda _: None,
+    )
+
+
+@pytest.fixture
+async def queue(renderer, transcoded, emitter):
     queue = PlayQueueImpl(
         KalinkaConfig(),
         emitter,
@@ -131,12 +148,52 @@ async def test_without_a_transcoder_the_track_is_passed_over_until_there_is_one(
     assert [source.uri for source in sent(renderer)] == ["http://h/flac"]
     assert refusals(emitter) == [
         "Sim Renderer cannot play DSD",
-        "Sim Renderer cannot read a network share without the transcoder",
+        "Sim Renderer needs the transcoder to play from a network share, "
+        "and it is off or not running",
     ]
 
     transcoder.become(True)
     await settled()
     assert not queue._unavailable_indices
+
+
+async def test_the_queues_track_tells_the_rate_a_plugin_leaves_out(
+    queue, renderer, transcoder
+):
+    queue._sources.keeps_format = lambda source: True
+    (track,) = _tracks("flac")
+    await queue.add([track.model_copy(update={"sample_rate": 192000})])
+    record = renderer.registry.get(renderer.registry.active_id())
+    renderer.registry.update_capabilities(
+        record.renderer_id,
+        record.session,
+        replace(record.capabilities, output_rates=(48000,)),
+    )
+    await queue.play()
+    await settled()
+    ((_, output),) = transcoder.opened
+    assert output.max_sample_rate_hz == 48000
+
+
+async def test_turning_it_off_and_on_again_holds_from_the_next_play(
+    queue, renderer, transcoder, transcoded, modes
+):
+    renderer_id = renderer.registry.active_id()
+    modes[renderer_id] = TranscodeMode.disabled
+    transcoded.settings_changed()
+    await queue.add(_tracks("dsd", "flac"))
+    await queue.play()
+    await settled()
+    assert [source.uri for source in sent(renderer)] == ["http://h/flac"]
+    assert queue._unavailable_indices
+
+    modes[renderer_id] = TranscodeMode.enabled
+    transcoded.settings_changed()
+    await settled()
+    assert not queue._unavailable_indices
+    await queue.play(1)
+    await settled()
+    assert [source.uri for source, _ in transcoder.opened] == ["http://h/flac"]
 
 
 async def test_the_state_joins_the_transcoders_and_the_renderers(queue, renderer):

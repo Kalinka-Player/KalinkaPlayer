@@ -294,6 +294,11 @@ message Capabilities {
   // names no card, as ALSA's "default" or PipeWire's does, and from a renderer
   // that predates it.
   OutputDevice output_device = 7;
+  // PCM rates played without resampling. Empty when unknown, as behind a sound
+  // server.
+  repeated uint32 output_rates_hz = 8;
+  // PCM rates taken, resampled on the way out or not. Empty when unknown.
+  repeated uint32 accepted_rates_hz = 9;
 }
 
 // A sound card, and whether it is there: a USB DAC switched off or unplugged

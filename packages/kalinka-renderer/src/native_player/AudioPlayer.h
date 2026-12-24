@@ -11,6 +11,7 @@
 #include "AlsaVolumeControl.h"
 #include "AudioFormat.h"
 #include "Config.h"
+#include "DsdFormat.h"
 #include "PlaybackEvents.h"
 #include "SignalPath.h"
 #include "dsp/output/SpeakerMap.h"
@@ -123,7 +124,12 @@ public:
                  std::shared_ptr<const FirFilterBank> fir = {});
 
   const std::vector<StreamAudioFormat> &outputFormats() const {
-    return deviceFormats;
+    return device.formats;
+  }
+
+  /// As OutputCapabilities::acceptedRates.
+  const std::vector<unsigned> &acceptedRates() const {
+    return device.acceptedRates;
   }
 
   const std::optional<std::vector<unsigned>> &outputChannelCounts() const {
@@ -154,7 +160,7 @@ private:
   std::shared_ptr<AlsaAudioEmitter> audioEmitter;
   std::shared_ptr<AudioStreamSwitcher> streamSwitcher;
   /// What the device was probed to take when the player started.
-  const std::vector<StreamAudioFormat> deviceFormats;
+  const OutputCapabilities device;
   const std::shared_ptr<LiveFir> liveFir;
   std::shared_ptr<DspStage> dspStage;
   /// Where software volume is applied, between the stage and the emitter.

@@ -14,16 +14,9 @@ from kalinka_plugin_sdk.inputmodule import (
 from kalinka_plugin_sdk.transcoder import (
     DsdToPcm,
     SmbAccount,
+    TranscodeOutput,
     TranscodeRefused,
     TranscoderUnavailable,
-)
-from kalinka_server.config_model import (
-    DsdFilter,
-    DsdGain,
-    DsdPcmRate,
-    TranscodeFormat,
-    TranscoderConfig,
-    TranscodeRate,
 )
 from kalinka_server.stream_state import (
     AudioFormatInfo,
@@ -36,9 +29,11 @@ from kalinka_server.stream_state import (
     StreamState,
 )
 from kalinka_server.transcoded_sources import TranscodedSources
+from kalinka_server.transcoding_settings import TranscodingSettings
 
 from tests.fake_transcoder import FakeTranscoder
 
+TO_FLAC = TranscodeOutput()
 SERVER = ("10.0.0.1", 8000)
 TRACK = TrackSource(source=DirectUrl(url="http://h/a.dsf?key=k"), format="audio/dsd")
 FAILED = StreamState(
@@ -61,40 +56,36 @@ def transcoder():
 
 
 @pytest.fixture
-def settings():
-    return TranscoderConfig()
-
-
-@pytest.fixture
 def modules():
     return {}
 
 
 @pytest.fixture
-async def sources(transcoder, settings, modules):
-    sources = TranscodedSources(transcoder, lambda: settings, modules.get)
+async def sources(transcoder, modules):
+    sources = TranscodedSources(
+        transcoder, lambda _: TranscodingSettings(), modules.get
+    )
     yield sources
     await sources.close()
 
 
 async def test_a_track_is_read_from_the_transcoder_itself(sources, transcoder):
-    route = await sources.bind(TRACK, "audio/flac", SERVER, 1500)
+    route = await sources.bind(TRACK, TO_FLAC, SERVER, 1500)
 
     assert route.url == "http://10.0.0.1:8010/stream/0"
     ((source, output),) = transcoder.opened
     assert (source.uri, source.mime_type) == ("http://h/a.dsf?key=k", "audio/dsd")
     assert source.start_offset_ms == 1500
-    assert output.media_type == "audio/flac"
-    assert output.sample_rate_hz is None
+    assert output == TO_FLAC
 
 
 async def test_an_ipv6_address_is_bracketed(sources):
-    route = await sources.bind(TRACK, "audio/flac", ("fd00::1", 8000))
+    route = await sources.bind(TRACK, TO_FLAC, ("fd00::1", 8000))
     assert route.url == "http://[fd00::1]:8010/stream/0"
 
 
 async def test_the_stream_is_closed_with_the_route(sources, transcoder):
-    route = await sources.bind(TRACK, "audio/flac", SERVER)
+    route = await sources.bind(TRACK, TO_FLAC, SERVER)
     await route.opened()
     sources.retire(route)
     sources.retire(route)
@@ -102,19 +93,18 @@ async def test_the_stream_is_closed_with_the_route(sources, transcoder):
     assert transcoder.streams[0].closed
 
 
-async def test_the_settings_hold_from_the_next_track(sources, transcoder, settings):
-    settings.sample_rate = TranscodeRate.r48000
-    settings.format = TranscodeFormat.wav
-    settings.dsd_pcm_rate = DsdPcmRate.x2
-    settings.dsd_filter = DsdFilter.wide
-    settings.dsd_gain_db = DsdGain.full
-    assert sources.preferred_format == "audio/wav"
+async def test_it_is_converted_to_what_was_asked_for(sources, transcoder):
+    wanted = TranscodeOutput("audio/ogg", dsd=DsdToPcm("2x"), max_sample_rate_hz=48000)
+    await sources.bind(TRACK, wanted, SERVER)
+    assert transcoder.opened[0][1] == wanted
 
-    await sources.bind(TRACK, "audio/wav", SERVER)
 
-    output = transcoder.opened[0][1]
-    assert (output.media_type, output.sample_rate_hz) == ("audio/wav", 48000)
-    assert output.dsd == DsdToPcm("2x", "wide", "6")
+def test_whoever_asked_hears_of_the_transcoder_and_of_the_settings(sources, transcoder):
+    heard = []
+    sources.on_changed(lambda: heard.append(1))
+    transcoder.become(False)
+    sources.settings_changed()
+    assert heard == [1, 1]
 
 
 @pytest.mark.parametrize(
@@ -143,7 +133,7 @@ async def test_a_modules_track_is_read_where_it_lies(
     track = TrackSource(
         source=ModuleAsset(module="mod", asset_id="1"), format="audio/dsd"
     )
-    await sources.bind(track, "audio/flac", SERVER)
+    await sources.bind(track, TO_FLAC, SERVER)
     source = transcoder.opened[0][0]
     assert source.uri == uri
     assert source.account == (info.smb.account if info.smb else None)
@@ -153,7 +143,7 @@ async def test_a_modules_manifest_is_read_through_the_server(sources, transcoder
     track = TrackSource(
         source=ModuleAsset(module="tidal", asset_id="1"), format="application/dash+xml"
     )
-    await sources.bind(track, "audio/flac", SERVER)
+    await sources.bind(track, TO_FLAC, SERVER)
     assert transcoder.opened[0][0].uri == "http://10.0.0.1:8000/content/tidal/1"
 
 
@@ -168,7 +158,7 @@ async def test_a_track_not_taken_in_fails_when_its_turn_comes(
     sources, transcoder, error
 ):
     transcoder.refusal = error
-    route = await sources.bind(TRACK, "audio/flac", SERVER)
+    route = await sources.bind(TRACK, TO_FLAC, SERVER)
     assert route.url == "http://10.0.0.1:8010/stream/none"
     assert await route.opened() is None
     assert route.seen_from_track(FAILED).error.message == str(error)
@@ -186,13 +176,13 @@ async def test_a_plugin_that_fails_to_say_where_a_track_is_fails_that_track(
     track = TrackSource(
         source=ModuleAsset(module="mod", asset_id="1"), format="audio/dsd"
     )
-    route = await sources.bind(track, "audio/flac", SERVER)
+    route = await sources.bind(track, TO_FLAC, SERVER)
     assert route.url.endswith("/stream/none")
 
 
 async def test_a_track_that_does_not_open_says_why(sources, transcoder):
     transcoder.unreadable = TranscodeRefused("unreadable", "No such file")
-    route = await sources.bind(TRACK, "audio/flac", SERVER)
+    route = await sources.bind(TRACK, TO_FLAC, SERVER)
     assert await route.opened() is None
     assert route.seen_from_track(FAILED).error.message == "No such file"
     assert route.seekable_position(5) == 5
@@ -216,7 +206,7 @@ async def test_a_stream_that_opens_as_the_route_goes_is_closed(sources, transcod
         return stream
 
     transcoder.begin = begin_slowly
-    route = await sources.bind(TRACK, "audio/flac", SERVER)
+    route = await sources.bind(TRACK, TO_FLAC, SERVER)
     await asyncio.sleep(0.01)
     sources.retire(route)
     await asyncio.sleep(0.01)
@@ -224,14 +214,14 @@ async def test_a_stream_that_opens_as_the_route_goes_is_closed(sources, transcod
 
 
 async def test_a_route_retired_at_once_closes_its_stream(sources, transcoder):
-    route = await sources.bind(TRACK, "audio/flac", SERVER)
+    route = await sources.bind(TRACK, TO_FLAC, SERVER)
     sources.retire(route)
     await asyncio.sleep(0.01)
     assert transcoder.streams[0].closed
 
 
 async def test_a_seek_lands_where_a_stream_can_start(sources):
-    route = await sources.bind(TRACK, "audio/flac", SERVER, 60_000)
+    route = await sources.bind(TRACK, TO_FLAC, SERVER, 60_000)
     assert route.seekable_position(-5) == 0
     assert route.seekable_position(900_000) == 900_000
     await route.opened()
@@ -242,14 +232,14 @@ async def test_a_seek_lands_where_a_stream_can_start(sources):
 async def test_a_source_that_cannot_be_sought_has_nowhere_to_seek_to(
     sources, transcoder
 ):
-    route = await sources.bind(TRACK, "audio/flac", SERVER)
+    route = await sources.bind(TRACK, TO_FLAC, SERVER)
     await route.opened()
     transcoder.streams[0].last_start_offset_ms = None
     assert route.seekable_position(30_000) is None
 
 
 async def test_state_is_told_as_it_is_true_of_the_track(sources, transcoder):
-    route = await sources.bind(TRACK, "audio/flac", SERVER, 60_000)
+    route = await sources.bind(TRACK, TO_FLAC, SERVER, 60_000)
     await route.opened()
     state = StreamState(
         state=AudioGraphNodeState.STREAMING,
@@ -273,7 +263,7 @@ async def test_state_is_told_as_it_is_true_of_the_track(sources, transcoder):
 
 
 async def test_an_error_names_what_went_wrong_in_the_transcoder(sources, transcoder):
-    route = await sources.bind(TRACK, "audio/flac", SERVER)
+    route = await sources.bind(TRACK, TO_FLAC, SERVER)
     stream = await route.opened()
     assert route.seen_from_track(FAILED).error.message == "transfer closed"
     stream.failure = "The share went away"

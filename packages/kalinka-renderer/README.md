@@ -268,8 +268,8 @@ the default is written to `config_overrides` in the state directory.
 | `renderer.name` | Announced name. Read-only for the run when `--name` was passed. |
 | `output.driver` | ALSA. The only choice today. |
 | `output.device` | ALSA PCM to open, chosen from the devices enumerated at request time. |
-| `output.bit_depth` | Read-only maximum significant PCM bit depth for the selected output, such as `Up to 24 bit`. |
-| `output.sample_rate` | Read-only maximum PCM sample rate for the selected output, such as `Up to 192 kHz`. |
+| `output.bit_depth` | Read-only maximum significant PCM bit depth for the selected output, such as `Up to 24 bit`. Left out behind a sound server. |
+| `output.sample_rate` | Read-only maximum PCM sample rate for the selected output, such as `Up to 192 kHz`, or `Set by the system` behind a sound server. |
 | `output.dsd_mode` | `auto` (default: native DSD where the DAC and Fixed volume allow, otherwise PCM), `native`, `dop`, `pcm` or `disabled`. Native DSD and DoP require fixed volume and direct hardware. Changing it stops playback, and every connected Core is told whether DSD is now taken. |
 | `output.dsd_pcm_rate` | The PCM rate converted DSD plays at: `auto` (default), or `1x`, `2x`, `4x` or `8x` of 44.1 or 48 kHz. |
 | `output.dsd_filter` | The low-pass filter DSD is converted with: `auto` (default: 30 kHz for DSD64, 50 kHz above), `30k`, `50k` or `wide`. |

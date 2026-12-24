@@ -350,8 +350,10 @@ async def test_renderer_settings_api_applies_volume_mode_before_replaygain(
         )
         assert response.status_code == 200
         assert all(o["applied"] for o in response.json()["outcomes"])
-        fields = (await client.get(url)).json()["sections"][-1]["fields"]
-        replaygain = next(f for f in fields if f["path"] == REPLAYGAIN_PATH)
+        sections = (await client.get(url)).json()["sections"]
+        replaygain = next(
+            f for s in sections for f in s["fields"] if f["path"] == REPLAYGAIN_PATH
+        )
         assert replaygain["value"] == "album"
         assert replaygain["read_only"] is False
 

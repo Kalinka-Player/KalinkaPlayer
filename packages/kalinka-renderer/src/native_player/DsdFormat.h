@@ -12,7 +12,12 @@ struct OutputCapabilities {
   /// Why the device could not be opened; set only when access is Unknown.
   std::string error;
   std::vector<StreamAudioFormat> formats;
+  /// PCM rates the device opens at, with ALSA's resampling where it has any.
+  std::vector<unsigned> acceptedRates;
 };
+
+/// The PCM sample rates among @p formats, ascending.
+std::vector<unsigned> pcmRates(std::span<const StreamAudioFormat> formats);
 
 snd_pcm_format_t alsaFormat(AudioSampleFormat format);
 /// Whether @p mode is one of the `output.dsd_mode` setting's values.

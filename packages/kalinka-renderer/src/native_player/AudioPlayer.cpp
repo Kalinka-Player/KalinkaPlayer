@@ -139,16 +139,14 @@ AudioPlayer::AudioPlayer(const Config &settings, std::shared_ptr<LiveFir> fir,
       audioEmitter(std::make_shared<AlsaAudioEmitter>(config, speakerMap)),
       streamSwitcher(std::make_shared<AudioStreamSwitcher>()),
       // Before PCM holds the device; queued DSD tracks choose from the cache.
-      deviceFormats(
-          probeOutput(
-              value_or(config, "output.alsa.device", std::string("default")),
-              speakerMap ? speakerMap->channels : kPcmDeviceChannels)
-              .formats),
+      device(probeOutput(
+          value_or(config, "output.alsa.device", std::string("default")),
+          speakerMap ? speakerMap->channels : kPcmDeviceChannels)),
       liveFir(std::move(fir)),
       dspStage(std::make_shared<DspStage>(
-          liveFir, dspProcessorFor(config, deviceFormats, liveFir))),
+          liveFir, dspProcessorFor(config, device.formats, liveFir))),
       outputStage(std::make_shared<OutputStage>(
-          deviceFormats, std::random_device{}(), std::move(firRates),
+          device.formats, std::random_device{}(), std::move(firRates),
           speakerMap,
           value_or(config, kSubwooferCutoff, kDefaultCrossoverHz))) {
   dspStage->connectTo(streamSwitcher);
@@ -240,7 +238,7 @@ void AudioPlayer::append(StreamId id, const std::string &url,
   const auto current = currentStreamConfig();
   StreamNodes newStream(
       id, url, current,
-      dsdOutput(current, deviceFormats,
+      dsdOutput(current, device.formats,
                 [emitter = std::weak_ptr<const AlsaAudioEmitter>(audioEmitter)] {
                   const auto alive = emitter.lock();
                   return alive && alive->dsdIsAllowed();

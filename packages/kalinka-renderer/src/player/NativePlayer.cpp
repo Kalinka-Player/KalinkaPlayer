@@ -930,6 +930,7 @@ void NativePlayer::chooseCardFixups() {
   }
   cardFixups_ = chosen;
   outputOpened_ = output.has_value();
+  playsToSoundServer_ = output && !output->soundServer.empty();
   for (const auto &[path, value] : cardSettings(chosen)) {
     if (!handSet_.contains(path)) {
       settings_.at(path) = value;
@@ -1483,47 +1484,7 @@ void NativePlayer::fillConfig(renderer_pb::ConfigSection &out) const {
     }
   }
 
-  unsigned maxBits = 0;
-  unsigned maxRate = 0;
-  // The graph has already probed this device. Opening it again to draw the
-  // settings page can compete with playback for an exclusive PCM handle.
-  const std::span<const StreamAudioFormat> formats =
-      player_ ? player_->outputFormats() : std::span<const StreamAudioFormat>{};
-  for (const auto &format : formats) {
-    if (isDsd(format.sampleFormat))
-      continue;
-    // A DAC's resolution: float's container says nothing about it.
-    if (!isFloat(format.sampleFormat))
-      maxBits = std::max(maxBits, format.bitsPerSample);
-    maxRate = std::max(maxRate, format.sampleRate);
-  }
-  auto addCapability = [&](const char *path, const char *title,
-                           const std::string &value) {
-    auto *field = out.add_fields();
-    field->set_path(path);
-    field->set_title(title);
-    field->set_type(renderer_pb::CONFIG_FIELD_TYPE_STRING);
-    field->set_read_only(true);
-    field->set_importance(renderer_pb::CONFIG_IMPORTANCE_SIMPLE);
-    field->set_value(value);
-  };
-  addCapability("output.bit_depth", "Bit depth",
-                maxBits ? "Up to " + std::to_string(maxBits) + " bit"
-                        : "Unavailable");
-  std::ostringstream sampleRate;
-  sampleRate << "Up to " << maxRate / 1000.0 << " kHz";
-  addCapability("output.sample_rate", "Sample rate",
-                maxRate ? sampleRate.str() : "Unavailable");
-
-  if (player_ && player_->outputChannelCounts()) {
-    std::ostringstream widths;
-    for (const unsigned count : *player_->outputChannelCounts()) {
-      if (widths.tellp() > 0)
-        widths << ", ";
-      widths << count;
-    }
-    addCapability("output.channel_counts", "PCM channel counts", widths.str());
-  }
+  fillOutputLimits(out);
 
   const auto defaults = this->defaults();
   declare(out, *findKnob(kDirect), settings_, defaults);
@@ -1949,9 +1910,71 @@ std::string NativePlayer::outputDevice() const {
   return settings_.at("output.device");
 }
 
+std::vector<unsigned> NativePlayer::outputRates() const {
+  if (!player_ || playsToSoundServer_)
+    return {};
+  return pcmRates(player_->outputFormats());
+}
+
+void NativePlayer::fillOutputLimits(renderer_pb::ConfigSection &out) const {
+  auto addLimit = [&](const char *path, const char *title,
+                      const std::string &value) {
+    auto *field = out.add_fields();
+    field->set_path(path);
+    field->set_title(title);
+    field->set_type(renderer_pb::CONFIG_FIELD_TYPE_STRING);
+    field->set_read_only(true);
+    field->set_importance(renderer_pb::CONFIG_IMPORTANCE_SIMPLE);
+    field->set_value(value);
+  };
+  if (playsToSoundServer_) {
+    // ALSA tells only what a sound server accepts, not what it plays.
+    addLimit("output.sample_rate", "Sample rate", "Set by the system");
+  } else {
+    unsigned maxBits = 0;
+    // The graph has already probed this device. Opening it again to draw the
+    // settings page can compete with playback for an exclusive PCM handle.
+    const std::span<const StreamAudioFormat> formats =
+        player_ ? player_->outputFormats()
+                : std::span<const StreamAudioFormat>{};
+    for (const auto &format : formats)
+      // A DAC's resolution: float's container says nothing about it.
+      if (!isDsd(format.sampleFormat) && !isFloat(format.sampleFormat))
+        maxBits = std::max(maxBits, format.bitsPerSample);
+    addLimit("output.bit_depth", "Bit depth",
+             maxBits ? "Up to " + std::to_string(maxBits) + " bit"
+                     : "Unavailable");
+    const auto rates = outputRates();
+    std::ostringstream rate;
+    if (rates.empty()) {
+      rate << "Unavailable";
+    } else {
+      rate << "Up to " << rates.back() / 1000.0 << " kHz";
+      if (std::ranges::max(player_->acceptedRates()) > rates.back())
+        rate << ". Higher rates are resampled to it.";
+    }
+    addLimit("output.sample_rate", "Sample rate", rate.str());
+  }
+
+  if (player_ && player_->outputChannelCounts()) {
+    std::ostringstream widths;
+    for (const unsigned count : *player_->outputChannelCounts()) {
+      if (widths.tellp() > 0)
+        widths << ", ";
+      widths << count;
+    }
+    addLimit("output.channel_counts", "PCM channel counts", widths.str());
+  }
+}
+
 void NativePlayer::fillCapabilities(renderer_pb::Capabilities &out) const {
   out.set_dsd(settings_.at("output.dsd_mode") != "disabled");
   out.set_live_pcm(1);
+  for (const unsigned rate : outputRates())
+    out.add_output_rates_hz(rate);
+  if (player_)
+    for (const unsigned rate : player_->acceptedRates())
+      out.add_accepted_rates_hz(rate);
   renderer_pb::DspCapabilities *dsp = out.mutable_dsp();
   dsp->set_dsd_to_pcm(!direct());
   for (const char *kind : signal_step::kAll) {

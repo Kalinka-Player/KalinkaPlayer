@@ -42,3 +42,7 @@ class RendererCapabilities:
     #: The sound card it plays through, and whether it is there; None when its
     #: output names no card, or from a renderer too old to say.
     output_device: Optional[RendererOutputDevice] = None
+    #: PCM rates played without resampling; empty when unknown.
+    output_rates: tuple[int, ...] = ()
+    #: PCM rates taken, resampled on the way out or not; empty when unknown.
+    accepted_rates: tuple[int, ...] = ()

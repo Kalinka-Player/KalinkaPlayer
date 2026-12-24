@@ -22,6 +22,7 @@ kalinka_add_protocol(kalinka_transcoder_proto
 target_link_libraries(kalinka_transcoder_proto PUBLIC kalinka_audio_proto)
 
 # --- kalinka_transcoder_core: all but main, for the tests to link ------------
+pkg_check_modules(VORBISENC REQUIRED IMPORTED_TARGET vorbisenc vorbis ogg)
 add_library(kalinka_transcoder_core STATIC
   src/AudioEncoder.cpp
   src/ControlLink.cpp
@@ -35,10 +36,11 @@ add_library(kalinka_transcoder_core STATIC
   src/Transcode.cpp
   src/TranscodeRequest.cpp
   src/TranscodeStore.cpp
+  src/VorbisEncoder.cpp
 )
 target_include_directories(kalinka_transcoder_core PUBLIC src)
 target_link_libraries(kalinka_transcoder_core
-  PUBLIC kalinka_audio_messages kalinka_transcoder_proto
+  PUBLIC kalinka_audio_messages kalinka_transcoder_proto PkgConfig::VORBISENC
   PRIVATE smb2)
 
 add_executable(kalinka-transcoder src/main.cpp)

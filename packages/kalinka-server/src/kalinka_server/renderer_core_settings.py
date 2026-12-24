@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from typing import Any, Awaitable, Callable, Mapping, Optional
+from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 
+from .renderer_core_fields import CoreSection, enum_field, outcome
 from .renderer_prefs import REPLAYGAIN_MODES, RendererPreferences
 from .replaygain import ADJUSTABLE_VOLUME_MODES
 
@@ -57,41 +58,6 @@ REPLAYGAIN_OPTIONS = [
 ]
 
 
-def _enum_field(
-    path: str,
-    title: str,
-    description: str,
-    value: str,
-    default: str,
-    options: list[dict],
-    read_only: bool,
-    help_details: str = "",
-    apply: str = "instant",
-) -> dict:
-    if read_only:
-        # The page shows a read-only field as its value, not as a chosen option.
-        value = next(
-            (option["label"] for option in options if option["value"] == value),
-            value,
-        )
-    return {
-        "path": path,
-        "title": title,
-        "description": description,
-        "help_details": help_details,
-        "type": "enum",
-        "value": value,
-        "default": default,
-        "options": options,
-        "apply": apply,
-        "read_only": read_only,
-        "importance": "simple",
-        "range": None,
-        "unit": "",
-        "widget": "",
-    }
-
-
 class CoreRendererSettings:
     def __init__(
         self,
@@ -101,6 +67,7 @@ class CoreRendererSettings:
         get_config: Optional[Callable[[str], Awaitable[dict]]] = None,
         reopen_output: Optional[Callable[[str], Awaitable[None]]] = None,
         release_delegate: Optional[Callable[[str, str], Awaitable[None]]] = None,
+        sections: Sequence[CoreSection] = (),
     ):
         self._prefs = prefs
         # (module id, label) of every module a renderer can be mapped to.
@@ -109,9 +76,12 @@ class CoreRendererSettings:
         self._get_config = get_config
         self._reopen_output = reopen_output
         self._release_delegate = release_delegate
+        self._sections = sections
 
     def owns(self, path: str) -> bool:
-        return path in (DEVICE_MODULE_PATH, REPLAYGAIN_PATH)
+        return path in (DEVICE_MODULE_PATH, REPLAYGAIN_PATH) or any(
+            section.owns(path) for section in self._sections
+        )
 
     def section(self, renderer_id: str) -> dict:
         candidates = self._candidates()
@@ -141,7 +111,7 @@ class CoreRendererSettings:
             "title": "Connected device",
             "description": "",
             "fields": [
-                _enum_field(
+                enum_field(
                     DEVICE_MODULE_PATH,
                     "Volume and power",
                     "The amplifier or receiver this renderer is connected to. "
@@ -158,10 +128,12 @@ class CoreRendererSettings:
         }
 
     def merge_into(self, snapshot: dict, renderer_id: str) -> dict:
-        """The renderer's payload with the Core's section on the end."""
+        """The renderer's payload with the Core's sections on the end."""
         section = self.section(renderer_id)
         section["fields"].append(self._replaygain_field(renderer_id, snapshot))
-        snapshot.setdefault("sections", []).append(section)
+        snapshot.setdefault("sections", []).extend(
+            [section, *(other.section(renderer_id) for other in self._sections)]
+        )
         snapshot["config_version"] = (
             f"{snapshot.get('config_version', '')}.{self.fingerprint()}"
         )
@@ -169,7 +141,7 @@ class CoreRendererSettings:
 
     def _replaygain_field(self, renderer_id: str, snapshot: dict) -> dict:
         available = self._replaygain_available(renderer_id, snapshot)
-        return _enum_field(
+        return enum_field(
             REPLAYGAIN_PATH,
             "ReplayGain",
             "Match loudness using ReplayGain tags, leaving untagged tracks as they "
@@ -199,7 +171,7 @@ class CoreRendererSettings:
     def fingerprint(self) -> str:
         """Folds into the renderer's config_version: the options change as
         modules come and go, and a page holding the old shape must know."""
-        blob = "replaygain-v1\x1f" + "\x1f".join(
+        blob = "transcoder-v1\x1f" + "\x1f".join(
             module for module, _ in self._candidates()
         )
         return hashlib.blake2s(blob.encode(), digest_size=4).hexdigest()
@@ -208,6 +180,11 @@ class CoreRendererSettings:
         self, renderer_id: str, changes: Mapping[str, Any]
     ) -> list[dict]:
         outcomes = []
+        changes = dict(changes)
+        for section in self._sections:
+            theirs = {p: changes.pop(p) for p in list(changes) if section.owns(p)}
+            if theirs:
+                outcomes += await section.apply(renderer_id, theirs)
         for path in sorted(changes, key=lambda path: path != DEVICE_MODULE_PATH):
             value = changes[path]
             outcomes.append(await self._apply_one(renderer_id, path, str(value)))
@@ -225,33 +202,23 @@ class CoreRendererSettings:
                 if not self._replaygain_available(renderer_id, snapshot):
                     error = "ReplayGain cannot change this renderer's volume"
             if error:
-                return {
-                    "path": path,
-                    "applied": False,
-                    "value": self._prefs.replaygain(renderer_id),
-                    "error": error,
-                }
+                return outcome(path, False, self._prefs.replaygain(renderer_id), error)
             self._prefs.set_replaygain(renderer_id, value)
             if self._on_changed is not None:
                 await self._on_changed()
-            return {"path": path, "applied": True, "value": value, "error": ""}
+            return outcome(path, True, value)
         current = self._prefs.volume_control(renderer_id) or RENDERER_ITSELF
         if not self.owns(path):
-            return {
-                "path": path,
-                "applied": False,
-                "value": current,
-                "error": "no such setting",
-            }
+            return outcome(path, False, current, "no such setting")
         if value != RENDERER_ITSELF and all(
             module != value for module, _ in self._candidates()
         ):
-            return {
-                "path": path,
-                "applied": False,
-                "value": current,
-                "error": f"'{value}' is not an enabled device module with volume control",
-            }
+            return outcome(
+                path,
+                False,
+                current,
+                f"'{value}' is not an enabled device module with volume control",
+            )
         self._prefs.set_volume_control(
             renderer_id, value if value != RENDERER_ITSELF else None
         )
@@ -268,7 +235,7 @@ class CoreRendererSettings:
         # A session keeps the volume policy it opened with.
         if value != current and self._reopen_output is not None:
             await self._reopen_output(renderer_id)
-        return {"path": path, "applied": True, "value": value, "error": ""}
+        return outcome(path, True, value)
 
     def _replaygain_available(self, renderer_id: str, snapshot: dict) -> bool:
         return bool(self._prefs.volume_control(renderer_id)) or any(

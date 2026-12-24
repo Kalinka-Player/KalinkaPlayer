@@ -76,21 +76,27 @@ message SmbCredentials {
 
 // Zero leaves a property as the source has it.
 message Output {
-  string media_type = 1;      // "audio/flac", "audio/wav"
+  // "audio/flac", "audio/wav" or "audio/ogg" (Vorbis)
+  string media_type = 1;
   uint32 sample_rate_hz = 2;  // unset, DSD gets the rate `dsd` says
   uint32 channels = 3;        // 1 mixes down, 2 plays mono on both
   // 16 or 24, and 32 for WAV. Unset: the source's own, at most 24 for FLAC;
   // 24 for DSD and for what decodes to floating point.
   uint32 bits_per_sample = 4;
   DsdToPcm dsd = 5;  // for a DSD source only
+  // Upper limit, used when sample_rate_hz is unset.
+  uint32 max_sample_rate_hz = 6;
+  // The rates it may have; empty for any. One that is not here becomes the
+  // closest that is.
+  repeated uint32 sample_rates_hz = 7;
 }
 
 // The values are those of the renderer's output.dsd_* settings; empty is the
 // default of each.
 message DsdToPcm {
   // "auto", or "1x", "2x", "4x", "8x" the base rate of the DSD's family, 44.1
-  // or 48 kHz. Automatic is what sample_rate_hz asks for when that is one of
-  // these, else 4x. A sample_rate_hz off the rate here is resampled to.
+  // or 48 kHz. Automatic is the output's rate when that is one of these, else
+  // 4x, resampled.
   string pcm_rate = 1;
   string filter = 2;  // "auto", "30k", "50k", "wide"
   string gain = 3;    // "safe" for +2.8 dB, "0", "6"

@@ -329,3 +329,72 @@ TEST(Transcode, DescribesDsdByItsConversion) {
   EXPECT_EQ(steps[0].kind, "dsd_to_pcm");
   EXPECT_EQ(steps.back().kind, "integer");
 }
+
+TEST(Transcode, ALimitLowersOnlyWhatIsAboveIt) {
+  auto request = fileRequest(testFile("tone440.flac"), FormatFlac);
+  const auto rateUnder = [&](unsigned limit) {
+    request.output.maxSampleRate = limit;
+    return Transcode(request, {}).description().output.sampleRate;
+  };
+  const auto own = decodeFlac(testFile("tone440.flac")).info.format.sampleRate;
+  EXPECT_EQ(rateUnder(192000), own);
+  EXPECT_EQ(rateUnder(own), own);
+  EXPECT_EQ(rateUnder(22050), 22050u);
+  request.output.sampleRate = 48000;
+  EXPECT_EQ(rateUnder(22050), 48000u);
+}
+
+TEST(Transcode, ARateTheOutputDoesNotTakeBecomesTheClosestItDoes) {
+  auto request = fileRequest(testFile("tone440.flac"), FormatFlac);
+  const auto rateAmong = [&](std::optional<unsigned> asked,
+                             std::vector<unsigned> taken) {
+    request.output.sampleRate = asked;
+    request.output.sampleRates = std::move(taken);
+    return Transcode(request, {}).description().output.sampleRate;
+  };
+  const auto own = decodeFlac(testFile("tone440.flac")).info.format.sampleRate;
+  EXPECT_EQ(rateAmong({}, {own, 96000}), own);
+  EXPECT_EQ(rateAmong(88200, {44100, 48000, 96000}), 44100u);
+  EXPECT_EQ(rateAmong(192000, {44100, 48000, 96000}), 96000u);
+  EXPECT_EQ(rateAmong(44100, {11025, 48000}), 48000u);
+  EXPECT_EQ(rateAmong(176400, {32000, 48000}), 48000u);
+  EXPECT_EQ(rateAmong(48000, {}), 48000u);
+  request.output.maxSampleRate = 48000;
+  EXPECT_EQ(rateAmong({}, {48000, 96000}), 48000u);
+}
+
+TEST(Transcode, DsdIsConvertedStraightToALimitItCanReach) {
+  ScratchDir dir;
+  const std::vector<double> silence(2822400 / 4);
+  const auto bits = harness::SigmaDelta(7, 64).modulate(silence);
+  auto request = fileRequest(
+      dir.write("a.dsf", harness::dsfFile(std::vector{bits, bits}, 2822400)),
+      FormatDsd);
+  struct Case {
+    unsigned limit, rate;
+    const char *conversion;
+  };
+  for (const auto &[limit, rate, conversion] :
+       {Case{48000, 48000, "176.4 kHz"}, Case{88200, 88200, "88.2 kHz"},
+        Case{192000, 176400, "176.4 kHz"}, Case{352800, 176400, "176.4 kHz"}}) {
+    SCOPED_TRACE(limit);
+    request.output.maxSampleRate = limit;
+    const auto described = Transcode(request, {}).description();
+    EXPECT_EQ(described.output.sampleRate, rate);
+    EXPECT_TRUE(described.path.steps[0].summary.contains(conversion));
+  }
+}
+
+TEST(Transcode, EncodesToVorbisAndSaysSo) {
+  auto request = fileRequest(testFile("tone440.flac"), FormatFlac);
+  request.output.codec = OutputCodec::Vorbis;
+  const auto source = decodeFlac(testFile("tone440.flac"));
+  const auto out = decodeVorbis(transcodeAll(request));
+  EXPECT_EQ(out.info.format.sampleRate, source.info.format.sampleRate);
+  EXPECT_EQ(out.pcm.size() / 2 / out.info.format.channels,
+            source.info.streamSize);
+  const auto steps = Transcode(request, {}).description().path.steps;
+  ASSERT_FALSE(steps.empty());
+  EXPECT_EQ(steps.back().kind, "encode");
+  EXPECT_FALSE(steps.back().bitPerfect);
+}

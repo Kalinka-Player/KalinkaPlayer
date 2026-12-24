@@ -1,5 +1,7 @@
 #include "AudioEncoder.h"
 
+#include "VorbisEncoder.h"
+
 #include <FLAC++/encoder.h>
 
 #include <array>
@@ -134,7 +136,13 @@ private:
 std::unique_ptr<AudioEncoder> makeEncoder(OutputCodec codec,
                                           const PcmFormat &format,
                                           std::optional<uint64_t> frames) {
-  if (codec == OutputCodec::Flac)
+  switch (codec) {
+  case OutputCodec::Flac:
     return std::make_unique<FlacEncoder>(format, frames);
+  case OutputCodec::Vorbis:
+    return std::make_unique<VorbisEncoder>(format);
+  case OutputCodec::Wav:
+    break;
+  }
   return std::make_unique<WavEncoder>(format, frames);
 }

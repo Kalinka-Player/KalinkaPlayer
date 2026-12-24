@@ -1,6 +1,7 @@
 #include "Transcode.h"
 
 #include "SmbInputNode.h"
+#include "VorbisEncoder.h"
 #include "dsp/DspStage.h"
 #include "dsp/dsd/DsdPcmRate.h"
 #include "dsp/dsd/DsdToPcmProcessor.h"
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -15,6 +17,9 @@ constexpr StreamId kStream = 1;
 constexpr size_t kBlockFrames = 4096;
 constexpr unsigned kComputedBits = 24;
 constexpr unsigned kMaxFlacBits = 24;
+constexpr unsigned kUsualDsdMultiple = 4;
+constexpr unsigned kFullBandRate = 44100;
+constexpr const char *kEncode = "encode";
 
 InputFactory inputFor(const TranscodeRequest &request) {
   return [credentials = request.smb, other = fileOrHttpInput({})](
@@ -30,11 +35,34 @@ StreamAudioFormat dsdToConvert(unsigned rate, unsigned channels) {
   return {rate / 8, channels, 1, DSD_RAW, rate};
 }
 
-/// The multiple of the DSD family's base rate that lands on @p wanted with no
-/// further resampling, if one does.
+/// The rate that keeps most of @p own among those the output may have.
+unsigned outputRate(const TranscodeOutput &output, unsigned own) {
+  const auto wanted = output.sampleRate.value_or(own);
+  const auto limit = output.sampleRate
+                         ? std::numeric_limits<unsigned>::max()
+                         : output.maxSampleRate.value_or(
+                               std::numeric_limits<unsigned>::max());
+  std::optional<unsigned> whole, higher, highest;
+  for (const unsigned rate : output.sampleRates) {
+    if (rate > limit)
+      continue;
+    if (wanted % rate == 0 && rate >= std::min(wanted, kFullBandRate))
+      whole = std::max(whole.value_or(0), rate);
+    if (rate > wanted)
+      higher = std::min(higher.value_or(rate), rate);
+    highest = std::max(highest.value_or(0), rate);
+  }
+  for (const auto &chosen : {whole, higher, highest})
+    if (chosen)
+      return *chosen;
+  return std::min(wanted, limit);
+}
+
+/// The multiple of the DSD base rate that needs no further resampling, if any.
 std::optional<unsigned> directMultiple(unsigned dsdRate,
-                                       std::optional<unsigned> wanted) {
+                                       const TranscodeOutput &output) {
   const auto base = dsdBaseRate(dsdRate);
+  const auto wanted = outputRate(output, base * kUsualDsdMultiple);
   for (const unsigned multiple : {1u, 2u, 4u, 8u})
     if (wanted == base * multiple)
       return multiple;
@@ -46,9 +74,9 @@ PcmFormat outputFormat(const TranscodeOutput &wanted,
   unsigned bits = isFloat(decoded.sampleFormat)
                       ? kComputedBits
                       : unsigned(sampleBits(decoded.sampleFormat));
-  if (wanted.codec == OutputCodec::Flac)
+  if (wanted.codec != OutputCodec::Wav)
     bits = std::min(bits, kMaxFlacBits);
-  return {wanted.sampleRate.value_or(decoded.sampleRate),
+  return {outputRate(wanted, decoded.sampleRate),
           wanted.channels.value_or(decoded.channels),
           wanted.bits.value_or(bits)};
 }
@@ -70,8 +98,7 @@ Transcode::Transcode(const TranscodeRequest &request, std::stop_token stop)
     const auto &wanted = request.output.dsd;
     auto multiple = wanted.rateMultiple;
     if (!multiple)
-      multiple =
-          directMultiple(format.dsdSampleRate, request.output.sampleRate);
+      multiple = directMultiple(format.dsdSampleRate, request.output);
     dsd = std::make_shared<DspStage>(std::make_shared<DsdToPcmProcessor>(
         std::vector<StreamAudioFormat>{}, multiple, wanted.filter));
     dsd->connectTo(source.output());
@@ -101,6 +128,9 @@ Transcode::Transcode(const TranscodeRequest &request, std::stop_token stop)
   const auto converting = converter->describe();
   described.path.steps.insert(described.path.steps.end(), converting.begin(),
                               converting.end());
+  if (request.output.codec == OutputCodec::Vorbis)
+    described.path.steps.push_back(
+        {kEncode, "Ogg Vorbis", VorbisEncoder::kSummary});
   encoder = makeEncoder(request.output.codec, output, frames);
 }
 

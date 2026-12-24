@@ -24,6 +24,8 @@ from typing import Literal, Optional, Protocol
 
 FLAC = "audio/flac"
 WAV = "audio/wav"
+#: Vorbis, lossy.
+OGG = "audio/ogg"
 
 
 class TranscoderUnavailable(Exception):
@@ -98,6 +100,10 @@ class TranscodeOutput:
     #: 16 or 24, and 32 for WAV.
     bits_per_sample: Optional[int] = None
     dsd: DsdToPcm = DsdToPcm()
+    #: Upper limit, used when sample_rate_hz is None.
+    max_sample_rate_hz: Optional[int] = None
+    #: The rates it may have, empty for any. One not here becomes the closest.
+    sample_rates_hz: tuple[int, ...] = ()
 
 
 class TranscodedAudio(Protocol):

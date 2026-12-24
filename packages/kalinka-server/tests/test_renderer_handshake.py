@@ -345,6 +345,16 @@ async def test_the_sound_card_hello_names_is_kept():
     )
 
 
+async def test_the_rates_hello_names_are_kept():
+    hello = _hello(PROTOCOL_VERSION, PROTOCOL_VERSION)
+    hello.hello.capabilities.output_rates_hz.append(48000)
+    hello.hello.capabilities.accepted_rates_hz.extend([44100, 48000])
+    _, registry = await _run([hello])
+    capabilities = registry.get("old-rid").capabilities
+    assert capabilities.output_rates == (48000,)
+    assert capabilities.accepted_rates == (44100, 48000)
+
+
 async def test_a_renderer_naming_no_sound_card_has_none():
     hello = _hello(PROTOCOL_VERSION, PROTOCOL_VERSION)
     hello.hello.capabilities.dsd = True

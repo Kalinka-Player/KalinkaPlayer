@@ -22,7 +22,7 @@ struct SmbCredentials {
   std::string domain;
 };
 
-enum class OutputCodec { Flac, Wav };
+enum class OutputCodec { Flac, Wav, Vorbis };
 
 /// How DSD becomes PCM; what is unset is chosen for the track.
 struct DsdConversion {
@@ -38,6 +38,8 @@ struct TranscodeOutput {
   std::optional<unsigned> channels;
   std::optional<unsigned> bits;
   DsdConversion dsd;
+  std::optional<unsigned> maxSampleRate; ///< Only when sampleRate is unset.
+  std::vector<unsigned> sampleRates;     ///< Those it may have; empty for any.
 };
 
 /// One track, and what to turn it into.

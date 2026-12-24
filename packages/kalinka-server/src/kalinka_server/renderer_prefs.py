@@ -1,5 +1,5 @@
-"""Per-renderer selection, volume ownership and ReplayGain policy, and a copy of
-the local renderer's own settings.
+"""Per-renderer selection, volume ownership, ReplayGain policy and transcoding, and
+a copy of the local renderer's own settings.
 
 Deliberately not part of the config-overrides file. Entries are keyed by
 renderer ids that appear and vanish at runtime, so they would churn the config
@@ -22,6 +22,8 @@ import os
 import tempfile
 from dataclasses import dataclass
 from typing import Any, Optional
+
+from .transcoding_settings import TranscodingSettings
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -94,6 +96,10 @@ class RendererPreferences:
             self._renderers.setdefault(renderer_id, {})["replaygain"] = mode
             self._save()
 
+    def transcoding(self, renderer_id: str) -> TranscodingSettings:
+        saved = self._renderers.get(renderer_id, {}).get("transcoding")
+        return TranscodingSettings.from_saved(saved if isinstance(saved, dict) else {})
+
     # ---------------------------------------------------------------- writing
     def set_selected(
         self, renderer_id: Optional[str], name: Optional[str] = None
@@ -112,11 +118,19 @@ class RendererPreferences:
     def set_volume_control(self, renderer_id: str, module: Optional[str]) -> None:
         if self.volume_control(renderer_id) == module:
             return
+        self._put(renderer_id, "volume_control", module)
+
+    def set_transcoding(self, renderer_id: str, settings: TranscodingSettings) -> None:
+        if self.transcoding(renderer_id) != settings:
+            self._put(renderer_id, "transcoding", settings.to_saved() or None)
+
+    def _put(self, renderer_id: str, key: str, value: Any) -> None:
+        """None removes the key."""
         entry = self._renderers.setdefault(renderer_id, {})
-        if module is None:
-            entry.pop("volume_control", None)
+        if value is None:
+            entry.pop(key, None)
         else:
-            entry["volume_control"] = module
+            entry[key] = value
         if not entry:
             del self._renderers[renderer_id]
         self._save()

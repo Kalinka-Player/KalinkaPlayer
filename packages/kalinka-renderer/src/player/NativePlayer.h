@@ -195,6 +195,9 @@ private:
   std::string volumeModeFor(const std::string &configured) const;
   /// Whether nothing in the renderer may alter the samples.
   bool direct() const;
+  void fillOutputLimits(kalinka::renderer::v1::ConfigSection &out) const;
+  /// The PCM rates played without resampling, ascending. Empty when unknown.
+  std::vector<unsigned> outputRates() const;
   /// Takes out of @p out what direct output forbids: software volume,
   /// conversion to PCM, and the DSD settings that only shape a conversion.
   static void restrictToDirect(kalinka::renderer::v1::ConfigSection &out);
@@ -210,6 +213,7 @@ private:
   std::string fixupsDevice_;
   /// Whether that device opened to say what it plays through.
   bool outputOpened_ = false;
+  bool playsToSoundServer_ = false;
   /// Settings an output decides that were written by hand.
   std::set<std::string> handSet_;
   std::map<std::string, std::string> settings_ = defaults();

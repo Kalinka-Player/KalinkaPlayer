@@ -72,7 +72,6 @@ from .config_secrets import secret_values
 from .content_route import register_content_route
 from .live_audio import register_live_audio_route
 from .repackaged_sources import register_repackaged_route
-from .transcoder_settings import register_transcoder_options
 from .demo_mode import (
     DEMO_QUEUE,
     DemoReadOnlyGate,
@@ -130,6 +129,7 @@ from .device_ws_handler import (
 from .renderer_link import RendererLink
 from .renderer_ws_handler import handle_renderer_connection
 from .transcoder_client import TranscoderClient
+from .transcoder_section import TranscoderSection
 from .dsp_profiles import DspProfiles, RewImport
 from .renderer_config import RendererConfigService
 from .output_capabilities import OutputCapabilityTracker
@@ -837,7 +837,6 @@ async def create_app(
             modules.prepared_input_modules, modules.prepared_devices,
         )
         app.state.options_registry = OptionsRegistry()
-        register_transcoder_options(app.state.options_registry)
         app.state.page_banners = page_banners(config)
         ok_in = {
             name: m.plugin_context.config
@@ -1710,6 +1709,13 @@ async def create_app(
         renderer_configs.get,
         app.state.player_context.playqueue.reopen_output,
         release_delegate=_release_delegate,
+        sections=[
+            TranscoderSection(
+                renderer_prefs,
+                lambda: app.state.transcoder.available,
+                app.state.player_context.transcoded.settings_changed,
+            )
+        ],
     )
 
     @app.get("/renderer/list")

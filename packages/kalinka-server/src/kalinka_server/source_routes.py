@@ -7,10 +7,12 @@ with the :class:`Delivery` until it is released.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Callable, Optional
 
 from kalinka_plugin_sdk.inputmodule import DirectUrl, DiscImage, SmbUrl, TrackSource
+from kalinka_plugin_sdk.transcoder import TranscodeOutput
 
 from .content_urls import content_url
 from .live_audio import LiveAudioRegistry, LiveRoute, route_url
@@ -19,10 +21,13 @@ from .repackaged_sources import RepackagedSources, repackaged_url
 from .source_delivery import (
     playable_image,
     repackaged_format,
-    transcoded_format,
+    transcode_output,
     unplayable_reason,
 )
 from .transcoded_sources import TranscodedRoute, TranscodedSources
+
+# Other commands to the renderer wait meanwhile.
+_OPEN_WAIT_S = 5.0
 
 
 @dataclass(eq=False)
@@ -76,7 +81,7 @@ class SourceRoutes:
         if (
             record is None
             or self._repackaged_format(source, record)
-            or self._transcoded_format(source, record)
+            or self._transcode_output(source, renderer_id, record)
         ):
             return None
         return unplayable_reason(source, record)
@@ -109,7 +114,7 @@ class SourceRoutes:
         self, source: TrackSource, renderer_id: str, start_offset_ms: int = 0
     ) -> Delivery:
         """The source in its own container, unless the renderer needs it in
-        another that this server or its transcoder can make of it.
+        another or its settings have every track transcoded.
 
         Raises :class:`RendererUnavailable` when there is no address to give.
         """
@@ -118,6 +123,12 @@ class SourceRoutes:
             return Delivery(
                 _own_address(source, record), source.format or "", start_offset_ms
             )
+        if output := self._transcode_output(source, renderer_id, record):
+            delivery = await self._deliver_transcoded(
+                source, output, record, start_offset_ms
+            )
+            if delivery is not None:
+                return delivery
         if image := playable_image(source, record):
             return Delivery(
                 content_url(
@@ -138,20 +149,41 @@ class SourceRoutes:
                 start_offset_ms,
                 on_release=lambda: repackaged.retire(route_id),
             )
-        if container := self._transcoded_format(source, record):
-            transcoded = self._transcoded
-            route = await transcoded.bind(
-                source, container, record.server_addr, start_offset_ms
-            )
-            # The stream itself starts at the offset.
-            return Delivery(
-                route.url,
-                container,
-                transcoded=route,
-                on_release=lambda: transcoded.retire(route),
-            )
         return Delivery(
             _own_address(source, record), source.format or "", start_offset_ms
+        )
+
+    async def _deliver_transcoded(
+        self,
+        source: TrackSource,
+        output: TranscodeOutput,
+        record: RendererRecord,
+        start_offset_ms: int,
+    ) -> Optional[Delivery]:
+        """None when it failed and the renderer can play the source without."""
+        transcoded = self._transcoded
+        route = await transcoded.bind(
+            source, output, record.server_addr, start_offset_ms
+        )
+        playable = (
+            unplayable_reason(source, record) is None
+            or self._repackaged_format(source, record) is not None
+        )
+        if playable:
+            try:
+                failed = await route.failed_within(_OPEN_WAIT_S)
+            except asyncio.CancelledError:
+                transcoded.retire(route)
+                raise
+            if failed:
+                transcoded.retire(route)
+                return None
+        # The stream itself starts at the offset.
+        return Delivery(
+            route.url,
+            output.media_type,
+            transcoded=route,
+            on_release=lambda: transcoded.retire(route),
         )
 
     def _repackaged_format(
@@ -161,16 +193,18 @@ class SourceRoutes:
             return None
         return repackaged_format(source, record)
 
-    def _transcoded_format(
-        self, source: TrackSource, record: RendererRecord
-    ) -> Optional[str]:
+    def _transcode_output(
+        self, source: TrackSource, renderer_id: str, record: RendererRecord
+    ) -> Optional[TranscodeOutput]:
         if (
             self._transcoded is None
             or not self._transcoded.available
             or record.server_addr is None
         ):
             return None
-        return transcoded_format(source, record, self._transcoded.preferred_format)
+        return transcode_output(
+            source, record, self._transcoded.settings_for(renderer_id)
+        )
 
 
 def _own_address(source: TrackSource, record: Optional[RendererRecord]) -> str:

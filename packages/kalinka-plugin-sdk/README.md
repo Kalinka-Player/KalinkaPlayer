@@ -548,7 +548,7 @@ Declare the oldest version you need in both `REQUIRES_SDK` and your package's de
 | 3.27 | Musepack files |
 | 3.28 | Track format fields, `FIXED_TRACK_FORMAT` |
 | 3.29 | `file_path`, `folder_id`, `DiscImage` |
-| 3.30 | Letter index, `context.transcoder`, `SmbUrl`, `Artist.loose_track_count` |
+| 3.30 | Letter index, `context.transcoder`, `SmbUrl`, `Artist.loose_track_count`, `TrackSource.sample_rate` |
 
 ## Contributing
 
