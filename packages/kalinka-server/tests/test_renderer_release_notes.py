@@ -96,7 +96,10 @@ def test_a_release_without_bundles_says_so(tmp_path):
 
 def test_the_notes_install_the_tagged_version(tmp_path):
     notes = _notes(_release(tmp_path, *BUNDLES)).stdout
-    assert "scripts/install-renderer.sh | sudo bash -s -- 1.2.3" in notes
+    assert (
+        f"curl -fsSL https://raw.githubusercontent.com/Kalinka-Player/KalinkaPlayer/{TAG}/"
+        "scripts/install-renderer.sh | sudo bash -s -- 1.2.3"
+    ) in notes.splitlines()
     assert "`kalinka-renderer-1.2.3.debian-13.arm64.deb`" in notes
     assert re.search(r"^Verify downloads with `sha256sum -c SHA256SUMS", notes, re.M)
     assert re.search(r"^## Install$", notes, re.M)
@@ -112,7 +115,9 @@ def test_the_readme_the_notes_link_is_in_the_repository(tmp_path):
 def test_the_notes_link_the_repository_the_workflow_runs_in(tmp_path):
     release = _release(tmp_path, *BUNDLES)
     notes = _run(TAG, str(release), repository="someone/fork").stdout
-    assert "raw.githubusercontent.com/someone/fork/main/" in notes
+    assert (
+        f"https://raw.githubusercontent.com/someone/fork/{TAG}/scripts/install-renderer.sh"
+    ) in notes
     assert "github.com/someone/fork/blob/main/" in notes
     assert "Kalinka-Player/KalinkaPlayer" not in notes
 
