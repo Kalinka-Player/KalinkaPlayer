@@ -33,7 +33,7 @@ plays through the local ALSA device.
 ## Install
 
 \`\`\`sh
-curl -fsSL https://raw.githubusercontent.com/$repo/main/scripts/install-renderer.sh | sudo bash -s -- $version
+curl -fsSL https://raw.githubusercontent.com/$repo/$tag/scripts/install-renderer.sh | sudo bash -s -- $version
 \`\`\`
 
 Picks the right package for this machine — deb on Debian/Ubuntu, rpm

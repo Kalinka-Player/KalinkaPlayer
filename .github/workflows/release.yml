@@ -161,7 +161,7 @@ jobs:
           ## Install / upgrade
 
           \`\`\`sh
-          curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/scripts/install-release.sh | sudo bash -s -- $VERSION
+          curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$TAG/scripts/install-release.sh | sudo bash -s -- $VERSION
           \`\`\`
 
           Downloads this release's packages and installs them with \`apt\` (drop the \`-s -- $VERSION\` to always get the latest release instead). All bundle packages are arch-independent (\`_all.deb\`) — the same artifacts install on any machine. It also pulls the browser player (\`kalinka-web\`) from the [app repo's latest release](https://github.com/Kalinka-Player/KalinkaAI/releases) — once installed, open \`http://<server-ip>:8000\` in any browser on your network to control playback — and the renderer that plays the audio, on this same machine.
@@ -171,7 +171,7 @@ jobs:
           **Renderers on other machines** run their own installer, which picks the package for that box:
 
           \`\`\`sh
-          curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/scripts/install-renderer.sh | sudo bash
+          curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$TAG/scripts/install-renderer.sh | sudo bash
           \`\`\`
 
           The renderer versions separately — see the [latest \`kalinka-renderer-v*\` release](https://github.com/$GITHUB_REPOSITORY/releases?q=kalinka-renderer-v&expanded=true).

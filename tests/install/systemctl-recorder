@@ -1,3 +1,13 @@
 #!/bin/sh
 # systemctl where no systemd runs: notes what a package asked for, for the cases to check.
 echo "$*" >> "$0.calls"
+
+# Exercise Reinstall's HTTP probe against the staged Core inside the disposable system.
+case "$*" in
+    "start kalinka.service")
+        if [ -f /run/systemd/system/kalinka.service.d/90-reinstall.conf ]; then
+            exec python3 /kalinka/tests/install/cases.py start-repaired-core
+        fi ;;
+    "show --property=MainPID --value kalinka.service")
+        cat /run/test-core.pid ;;
+esac

@@ -1,5 +1,6 @@
 """Run the renderer installer with local release fixtures and no system changes."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -61,6 +62,7 @@ import json, os, pathlib, sys
 root = pathlib.Path(os.environ["FIXTURE"])
 args = sys.argv[1:]
 url = next(a for a in args if a.startswith("https://"))
+assert ("-H" in args) == (url.startswith("https://api.github.com/") and bool(os.getenv("GITHUB_TOKEN")))
 with (root / "requests.jsonl").open("a") as log:
     log.write(json.dumps(url) + "\\n")
 if "api.github.com" in url:
@@ -84,7 +86,7 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
         self.command(
             "dpkg-deb",
             '#!/bin/sh\ncase "$3" in Package) echo kalinka-renderer;; '
-            "Version) echo 0.15.0;; esac\n",
+            'Architecture) echo "$DPKG_ARCH";; Version) echo 0.15.0;; esac\n',
         )
         self.command("dpkg-query", "#!/bin/sh\nexit 1\n")
         self.publish(
@@ -112,6 +114,10 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
                             {
                                 "name": name,
                                 "browser_download_url": f"https://example.test/{name}",
+                                "digest": "sha256:"
+                                + hashlib.sha256(
+                                    f"https://example.test/{name}".encode()
+                                ).hexdigest(),
                             }
                             for name in names
                         ],
@@ -127,6 +133,35 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
             if log.exists()
             else []
         )
+
+    @NEEDS_DPKG
+    def test_corrupt_or_mislabelled_renderer_never_reaches_apt(self):
+        self.platform("debian", "13")
+        path = self.root / "release.json"
+        data = json.loads(path.read_text())
+        for problem in ("wrong-package", "bad-checksum"):
+            with self.subTest(problem=problem):
+                if problem == "wrong-package":
+                    self.command("dpkg-deb", "#!/bin/sh\necho unrelated\n")
+                else:
+                    data[0]["assets"][0]["digest"] = "sha256:" + "0" * 64
+                    path.write_text(json.dumps(data))
+                result = self.run_installer()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(
+                    "checksum" if problem == "bad-checksum" else "does not match",
+                    result.stderr,
+                )
+                self.assertEqual(self.calls("apt"), [])
+
+    @NEEDS_DPKG
+    def test_refuses_a_renderer_older_than_the_installed_one(self):
+        self.platform("debian", "13")
+        self.command("dpkg-query", "#!/bin/sh\necho 0.16.0\n")
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to downgrade", result.stderr)
+        self.assertEqual(self.calls("apt"), [])
 
     def run_installer(self):
         for log in self.root.glob("*.jsonl"):
@@ -189,6 +224,7 @@ sys.exit(100 if os.environ["APT_FAILS"] == "1" else 0)
 
     @NEEDS_DPKG
     def test_debian_13_and_testing_install_the_debian_13_deb(self):
+        self.env["GITHUB_TOKEN"] = "test-only"
         for version in ["13", ""]:
             with self.subTest(version=version or "testing"):
                 self.platform("debian", version)

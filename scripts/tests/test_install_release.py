@@ -1,5 +1,6 @@
 """Run the bundle installer with local release fixtures and no system changes."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -55,20 +56,38 @@ class ReleaseInstallerTests(unittest.TestCase):
         self.installed = {}
         self.refused = {BLUETOOTH: UBUNTU_2404_REFUSAL}
         self.installer = self.root / "install-release.sh"
-        # Only redirect the OS identity file and the system's Python, which is
-        # the real one unless a test stands one in; run the full installer unchanged.
+        # Keep the host's OS identity, Python path and repair inventory out of fixtures.
         self.installer.write_text(
             INSTALLER.read_text()
             .replace("/etc/os-release", str(self.root / "os-release"))
             .replace("/usr/bin/python3", str(self.bin / "python3"))
+            .replace("/var/lib/kalinka-repair", str(self.root / "repair"))
+            .replace("/var/lib/kalinka/server_id", str(self.root / "server_id"))
         )
         self.platform("ubuntu", "24.04")
         self.command("id", "#!/bin/sh\necho 0\n")
+        self.command(
+            "dpkg-deb",
+            """#!/bin/sh
+file=${2##*/}
+case "$3" in
+    Package) echo "${file%%_*}" ;;
+    Version) rest=${file#*_}; echo "${rest%_*}" ;;
+    Architecture) echo all ;;
+esac
+""",
+        )
         self.command(
             "dpkg-query",
             """#!/usr/bin/env python3
 import json, os, pathlib, sys
 status = pathlib.Path(os.environ["FIXTURE"]) / "status.json"
+if sys.argv[1] == "-W" and len(sys.argv) == 3:
+    for name, state in json.loads(status.read_text()).items():
+        word, version = state.split()
+        abbrev = "hi " if name in os.environ["HELD"].split() else "ii "
+        print(f"{name}\\t{abbrev}\\t{version}\\tall")
+    sys.exit(0)
 state = json.loads(status.read_text()).get(sys.argv[-1])
 formats = ("-f=${db:Status-Status}", "-f=${db:Status-Status} ${Version}")
 if state is None or sys.argv[1] != "-W" or sys.argv[2] not in formats:
@@ -83,6 +102,7 @@ import json, os, pathlib, sys
 root = pathlib.Path(os.environ["FIXTURE"])
 args = sys.argv[1:]
 url = next(a for a in args if a.startswith("https://"))
+assert ("-H" in args) == (url.startswith("https://api.github.com/") and bool(os.getenv("GITHUB_TOKEN")))
 with (root / "requests.jsonl").open("a") as log:
     log.write(json.dumps(url) + "\\n")
 if "api.github.com" in url:
@@ -174,6 +194,10 @@ status.write_text(json.dumps(states))
             "dpkg",
             """#!/usr/bin/env python3
 import json, os, pathlib, sys
+if sys.argv[1] == "--audit":
+    sys.exit(0)
+if sys.argv[1] == "--compare-versions":
+    sys.exit(0 if tuple(map(int,sys.argv[2].split("."))) >= tuple(map(int,sys.argv[4].split("."))) else 1)
 root = pathlib.Path(os.environ["FIXTURE"])
 with (root / "dpkg.jsonl").open("a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
@@ -217,7 +241,14 @@ status.write_text(json.dumps(states))
         return {
             "tag_name": tag,
             "assets": [
-                {"name": name, "browser_download_url": f"https://example.test/{name}"}
+                {
+                    "name": name,
+                    "browser_download_url": f"https://example.test/{name}",
+                    "digest": "sha256:"
+                    + hashlib.sha256(
+                        f"https://example.test/{name}".encode()
+                    ).hexdigest(),
+                }
                 for name in names
             ],
         }
@@ -252,6 +283,8 @@ status.write_text(json.dumps(states))
             f"""#!{sys.executable}
 import runpy, sys
 sys.version_info = {(*version, "final", 0)!r}
+if sys.argv[1] == "-I":
+    del sys.argv[1]
 if sys.argv[1] == "-c":
     code, sys.argv = sys.argv[2], ["-c", *sys.argv[3:]]
     exec(code, {{"__name__": "__main__"}})
@@ -517,6 +550,7 @@ else:
         self.assert_packages(self.base_names + [self.web], left_out=[self.bluetooth])
 
     def test_an_installed_supervisor_is_upgraded_by_an_override_installer(self):
+        self.env["GITHUB_TOKEN"] = "test-only"
         self.env["SKIP_SUPERVISOR"] = "0"
         self.env["KALINKA_SUPERVISOR_INSTALLER"] = (
             "https://example.test/custom-installer"
@@ -545,6 +579,114 @@ else:
                 )
                 self.assertNotIn("the renderer could not be installed", result.stderr)
                 self.assertNotIn("no renderer package for Ubuntu", result.stderr)
+
+    def test_installed_player_cannot_downgrade_even_by_tag(self):
+        for package, version in [
+            ("kalinka-server", "5.18.0"),
+            ("kalinka-plugin-sdk", "4.0.0"),
+            ("kalinka-web", "0.26.0"),
+        ]:
+            for args in [(), ("5.17.0",)]:
+                with self.subTest(package=package, args=args):
+                    self.installed = {package: f"installed {version}"}
+                    result = self.run_installer(*args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("refusing to downgrade " + package, result.stderr)
+                    self.assertEqual(self.calls("apt"), [])
+
+    def test_unsafe_release_does_not_run_a_child_installer(self):
+        for problem in (
+            "draft",
+            "prerelease",
+            "duplicate",
+            "checksum",
+            "missing-sdk",
+            "wrong-url",
+        ):
+            with self.subTest(problem=problem):
+                self.release = self.asset_release("kalinka-v5.17.0", self.base_names)
+                assets = self.release["assets"]
+                if problem == "duplicate":
+                    assets.append(assets[0])
+                elif problem == "missing-sdk":
+                    assets.pop(1)
+                elif problem == "checksum":
+                    assets[0]["digest"] = "sha256:" + "0" * 64
+                elif problem == "wrong-url":
+                    assets[0].update(
+                        browser_download_url=assets[1]["browser_download_url"],
+                        digest=assets[1]["digest"],
+                    )
+                else:
+                    self.release[problem] = True
+                self.feed()
+                result = self.run_installer("5.17.0")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.calls("apt"), [])
+
+    def test_uncertain_core_state_cannot_enable_fresh_install_fallback(self):
+        for state in ("unpacked", "half-configured", "missing", "unreadable"):
+            with self.subTest(state=state):
+                if state == "missing":
+                    self.installed = {}
+                    (self.root / "server_id").touch()
+                elif state == "unreadable":
+                    (self.root / "server_id").unlink()
+                    self.command("dpkg-query", "#!/bin/sh\nexit 2\n")
+                else:
+                    self.installed = {"kalinka-server": f"{state} 5.17.0"}
+                result = self.run_installer()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.calls("requests"), [])
+                self.assertEqual(self.calls("dpkg"), [])
+                self.assertEqual(self.calls("apt"), [])
+
+    def test_upgrade_rejects_an_omitted_installed_plugin(self):
+        self.installed = {
+            "kalinka-server": "installed 5.16.0",
+            "kalinka-plugin-upnp": "installed 5.16.0",
+        }
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("release omits installed plugins", result.stderr)
+        self.assertIn("kalinka-plugin-upnp", result.stderr)
+        self.assertEqual(self.calls("apt"), [])
+
+    def test_ordinary_upgrade_records_floor_before_apt_can_start_core(self):
+        self.installed = {"kalinka-server": "installed 5.16.0"}
+        self.env["FAIL_BUNDLE"] = "1"
+        result = self.run_installer()
+        self.assertIn("APT failed during upgrade", result.stderr)
+        saved = self.root / "repair" / "versions.json"
+        self.assertEqual(json.loads(saved.read_text())["kalinka-server"], "5.17.0")
+        self.release = self.asset_release(
+            "kalinka-v5.16.0", ["kalinka-server_5.16.0_all.deb", self.base_names[1]]
+        )
+        self.feed()
+        self.env["FAIL_BUNDLE"] = "0"
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to downgrade kalinka-server", result.stderr)
+        self.assertEqual(self.calls("apt"), [])
+
+    def test_upgrade_checks_the_recorded_floor_even_if_dpkg_is_older(self):
+        self.installed = {"kalinka-server": "installed 5.16.0"}
+        record = self.root / "repair" / "inventory.json"
+        record.parent.mkdir()
+        for version, message in (
+            ("5.18.0", "downgrade"),
+            ("5.17.0", "published bytes changed"),
+        ):
+            with self.subTest(version=version):
+                record.write_text(
+                    json.dumps(
+                        {"packages": {"kalinka-server": [version, "all", "0" * 64]}}
+                    )
+                )
+                result = self.run_installer()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(self.calls("apt"), [])
 
     def test_old_bundles_work_with_latest_and_each_supported_version_spelling(self):
         self.release = self.asset_release("kalinka-v5.17.0", self.base_names)
@@ -617,7 +759,7 @@ else:
         self.assertNotIn(">> Done", result.stdout)
 
     def test_an_upgrade_that_leaves_the_previous_server_fails_the_install(self):
-        """dpkg -i waits for no lock, and a repair with nothing unpacked succeeds."""
+        """An APT failure after simulation must not fall back to unlocked dpkg."""
         self.installed = {
             "kalinka-server": "installed 5.16.0",
             "kalinka-plugin-sdk": "installed 3.20.0",
@@ -625,13 +767,35 @@ else:
         self.env.update(FAIL_BUNDLE="1", DPKG_LOCKED="1")
         result = self.run_installer()
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertTrue(any("-f" in call for call in self.calls("apt")))
-        self.assertIn(
-            "error: kalinka-v5.17.0 is not installed: dpkg reports kalinka-server "
-            "as 'installed 5.16.0', not 'installed 5.17.0'.",
-            result.stderr,
-        )
+        self.assertEqual(self.calls("dpkg"), [])
+        self.assertFalse(any("-f" in call for call in self.calls("apt")))
+        self.assertIn("APT failed during upgrade", result.stderr)
         self.assertNotIn(">> Done", result.stdout)
+
+    def test_refused_upgrade_never_runs_child_installers(self):
+        self.env.update(SKIP_SUPERVISOR="0", KALINKA_RENDERER="1")
+        for script in ("install-supervisor.sh", "install-renderer.sh"):
+            (self.root / script).write_text("echo ran-child >&2\n")
+        self.installed = {
+            "kalinka-server": "installed 5.16.0",
+            "kalinka-supervisor": "installed 1.4.0",
+        }
+        for case in ("conflict", "held", "removal"):
+            with self.subTest(case=case):
+                self.env.update(HELD="", APT_REMOVES="")
+                self.refused = {}
+                if case == "conflict":
+                    self.refused["kalinka-server"] = ["Depends: missing"]
+                elif case == "held":
+                    self.installed[BLUETOOTH] = "installed 5.16.0"
+                    self.env["HELD"] = BLUETOOTH
+                else:
+                    self.env["APT_REMOVES"] = "kalinka-supervisor"
+                result = self.run_installer()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("ran-child", result.stderr)
+                self.assertEqual(self.calls("apt"), [])
+                self.assertEqual(self.calls("dpkg"), [])
 
     def test_another_package_the_repair_removes_is_named_and_the_server_runs(self):
         """apt's simulation accepts the plugin, and its install can still fail."""
@@ -662,7 +826,7 @@ else:
             ],
         )
 
-    def test_a_package_left_at_its_older_version_is_named(self):
+    def test_failed_web_upgrade_cannot_succeed_when_core_is_current(self):
         self.installed = {
             name.split("_")[0]: f"installed {name.split('_')[1]}"
             for name in self.base_names
@@ -670,12 +834,10 @@ else:
         self.installed["kalinka-web"] = "installed 0.24.0"
         self.env.update(FAIL_BUNDLE="1", DPKG_LOCKED="1")
         result = self.run_installer()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(
-            ">> note: kalinka-web did not install: dpkg reports it as "
-            "'installed 0.24.0', not 'installed 0.25.0'.",
-            result.stderr,
-        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("APT failed during upgrade", result.stderr)
+        self.assertIn("--no-remove", self.calls("apt")[0])
+        self.assertEqual(self.calls("dpkg"), [])
 
     def test_a_python_older_than_the_servers_is_refused_before_any_lookup(self):
         for name, version in [

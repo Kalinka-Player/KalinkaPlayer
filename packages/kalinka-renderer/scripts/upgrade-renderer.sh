@@ -5,15 +5,10 @@
 # writes the version it was told to install into the trigger file, and this
 # installs it.
 #
-# The installer is fetched from the repo rather than run from a package-shipped
-# copy, so installer fixes reach a box without waiting for a renderer release —
-# the same reasoning as the server's upgrade.sh. Downloaded to a temp file, not
-# piped, so a truncated download cannot execute half a script.
+# The website pins the installer independently of package releases.
+# Download the complete launcher before running it.
 set -euo pipefail
 
-# The website's stable short URL, a redirect to the repo's install-renderer.sh
-# on main — the same indirection the server's upgrade.sh uses, so the script
-# stays current and the URL survives the repo moving.
 URL="${KALINKA_RENDERER_INSTALLER:-https://kalinkaplayer.com/install-renderer.sh}"
 TRIGGER="${KALINKA_RENDERER_UPGRADE_TRIGGER:-/run/kalinka-renderer/upgrade-request}"
 
