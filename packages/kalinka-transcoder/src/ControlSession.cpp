@@ -6,6 +6,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <system_error>
 #include <utility>
 
 namespace transcoder_pb = kalinka::transcoder::v1;
@@ -103,16 +104,21 @@ void ControlSession::open(const transcoder_pb::Open &message) {
   if (!taken)
     return send(refused(id, taken.error()));
 
-  streams[id] = std::jthread([this, id, transcode = std::move(*taken)] {
-    try {
-      const auto description = transcode->prepare();
-      send(opened(id, transcode->request.output.codec, description));
-    } catch (const Transcode::Cancelled &) {
-    } catch (const std::exception &error) {
-      store.close(id);
-      send(refused(id, {Refusal::Reason::Unreadable, error.what()}));
-    }
-  });
+  try {
+    streams[id] = std::jthread([this, id, transcode = std::move(*taken)] {
+      try {
+        const auto description = transcode->prepare();
+        send(opened(id, transcode->request.output.codec, description));
+      } catch (const Transcode::Cancelled &) {
+      } catch (const std::exception &error) {
+        store.close(id);
+        send(refused(id, {Refusal::Reason::Unreadable, error.what()}));
+      }
+    });
+  } catch (const std::system_error &error) {
+    store.close(id);
+    send(refused(id, {Refusal::Reason::Busy, error.what()}));
+  }
 }
 
 void ControlSession::close(const std::string &id) {

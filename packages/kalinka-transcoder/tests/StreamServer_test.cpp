@@ -9,6 +9,10 @@
 #include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
 
+#include <fcntl.h>
+#include <sys/resource.h>
+#include <unistd.h>
+
 #include <future>
 #include <thread>
 
@@ -21,7 +25,33 @@ namespace transcoder_pb = kalinka::transcoder::v1;
 
 namespace {
 const std::string kId = "0123456789abcdefABCDEF_-";
-}
+
+/// Holds every descriptor the process may still open.
+class DescriptorShortage {
+public:
+  DescriptorShortage() {
+    getrlimit(RLIMIT_NOFILE, &before);
+    auto few = before;
+    few.rlim_cur = 128;
+    setrlimit(RLIMIT_NOFILE, &few);
+    for (int one; (one = ::open("/dev/null", O_RDONLY | O_CLOEXEC)) >= 0;)
+      held.push_back(one);
+  }
+  ~DescriptorShortage() {
+    while (!held.empty())
+      giveOneBack();
+    setrlimit(RLIMIT_NOFILE, &before);
+  }
+  void giveOneBack() {
+    ::close(held.back());
+    held.pop_back();
+  }
+
+private:
+  rlimit before{};
+  std::vector<int> held;
+};
+} // namespace
 
 class StreamServerTest : public ::testing::Test {
 protected:
@@ -280,6 +310,36 @@ TEST_F(StreamServerTest, ThePreparedRunGoesToTheFirstReader) {
   EXPECT_GT(source.requestsTo("/whole"), asked);
 }
 
+TEST_F(StreamServerTest, OutlastsAShortageOfDescriptors) {
+  serve();
+  openFile(testFile("tone440.flac"), FormatFlac);
+  tcp::socket early(client, tcp::v4());
+  {
+    DescriptorShortage shortage;
+    // Enough to accept this one, and nothing to be ready for the next.
+    shortage.giveOneBack();
+    early.connect({asio::ip::address_v4::loopback(), port});
+    std::this_thread::sleep_for(300ms);
+  }
+  EXPECT_EQ(fetch("/stream/" + kId).status, 200u);
+}
+
+TEST_F(StreamServerTest, StopsDuringAShortageOfDescriptors) {
+  const tcp::socket readied(ioc);
+  DescriptorShortage shortage;
+  // Enough to listen, and nothing to be ready for a client.
+  shortage.giveOneBack();
+  serve();
+
+  // The next attempt falls due before the stop, but runs after it.
+  asio::post(ioc, [this] {
+    std::this_thread::sleep_for(250ms);
+    asio::post(ioc, [this] { server->stop(); });
+  });
+  loop.join();
+  server.reset();
+}
+
 /// A Core's end of the connection.
 class StreamServerCoreTest : public StreamServerTest {
 protected:
@@ -352,6 +412,21 @@ TEST_F(StreamServerCoreTest, WhatACoreOpenedEndsWithItsConnectionAlone) {
     std::this_thread::sleep_for(5ms);
   EXPECT_EQ(fetch("/stream/leaving-0123456789").status, 404u);
   EXPECT_EQ(fetch("/stream/staying-0123456789").status, 200u);
+}
+
+TEST_F(StreamServerCoreTest, AReaderMayOutliveTheCoreThatOpenedItsStream) {
+  serve();
+  auto core = connectCore();
+  open(core, kId, "file://" + testFile("tone440.flac"));
+  hear(core);
+  auto reading = store->find(kId);
+  ASSERT_TRUE(reading);
+
+  asio::post(ioc, asio::use_future([this] { server->stop(); })).get();
+
+  EXPECT_FALSE(store->find(kId));
+  reading->failed("The source broke off");
+  reading.reset();
 }
 
 TEST_F(StreamServerCoreTest, IsNotForWebPagesNorPlainRequests) {

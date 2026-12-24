@@ -50,4 +50,8 @@ private:
   std::list<std::unique_ptr<Connection>> connections;
 
   void accept();
+  /// After a pause, for what is short to be given back.
+  void acceptLater();
+  /// Serves @p incoming, or hangs up on it when there is no room or thread.
+  void take(std::unique_ptr<Connection> incoming);
 };
