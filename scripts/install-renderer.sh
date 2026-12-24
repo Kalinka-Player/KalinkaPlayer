@@ -24,7 +24,7 @@
 #   KALINKA_SUPERVISOR set to 1 to install the supervisor too, so the app can set
 #                      up this box's sound card (64-bit Debian-based systems only)
 #   KALINKA_SUPERVISOR_INSTALLER  URL of the supervisor installer to use instead of
-#                      the one beside this script or on main
+#                      the one beside this script or on kalinkaplayer.com
 #
 # The download runs as your user; only the install step uses sudo. Running the
 # whole script under sudo is fine too.
@@ -86,19 +86,19 @@ fi
 
 have python3 || die "python3 is required to parse the release metadata"
 
-AUTH=()
-[ -n "${GITHUB_TOKEN:-}" ] && AUTH=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
-
 fetch() {  # fetch <url> -> stdout
-  local url="$1"
-  if have curl; then curl -fsSL "${AUTH[@]}" "$url"
+  local url="$1" auth=()
+  if [[ "$url" == https://api.github.com/* && -n "${GITHUB_TOKEN:-}" ]]; then
+    auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+  fi
+  if have curl; then curl -q -fsSL "${auth[@]}" "$url"
   elif have wget; then wget -qO- "$url"
   else die "need 'curl' or 'wget' to download"; fi
 }
 
 download() {  # download <url> <dest>
   local url="$1" dest="$2"
-  if have curl; then curl -fSL "${AUTH[@]}" -o "$dest" "$url"
+  if have curl; then curl -q -fSL -o "$dest" "$url"
   else wget -O "$dest" "$url"; fi
 }
 
@@ -114,6 +114,7 @@ release_unreadable() {  # release_unreadable <why>
 }
 
 # --- resolve the release ------------------------------------------------------
+TAG=""
 if [ -n "$REQUEST" ]; then
   case "$REQUEST" in
     kalinka-renderer-v*) TAG="$REQUEST" ;;
@@ -128,7 +129,7 @@ else
 fi
 
 # Prints the tag, native package URL, matching Flatpak URL, this machine's
-# Flatpak arch and the arches the release has bundles for on separate lines. Debs are
+# Flatpak arch, arches with bundles and the deb digest on separate lines. Debs are
 # platform-specific (built against one distro's sonames): prefer the exact
 # distro match, then another release of the same distro, then any deb of the
 # right arch — apt's dependency check will refuse it if the sonames don't fit.
@@ -138,8 +139,8 @@ cleanup() { rm -rf "$PARSER" ${TMPDIR_DL:+"$TMPDIR_DL"}; }
 trap cleanup EXIT
 
 cat > "$PARSER" <<'PY'
-import sys, json
-fmt, arch, platform = sys.argv[1:4]
+import sys, json, re
+fmt, arch, platform, requested = sys.argv[1:5]
 data = json.load(sys.stdin)
 rel = None
 if isinstance(data, list):
@@ -151,17 +152,28 @@ if isinstance(data, list):
             break
 elif isinstance(data, dict) and data.get("assets") is not None:
     rel = data
-if not rel:
+if not rel or rel.get("draft") or rel.get("prerelease"):
     sys.stderr.write("no kalinka-renderer-v* release found\n")
     sys.exit(1)
-names = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
+tag = rel["tag_name"]
+if not re.fullmatch(r"kalinka-renderer-v\d+\.\d+\.\d+", tag) or (requested and tag != requested):
+    sys.exit("unexpected renderer release tag")
+assets = {a["name"]: a for a in rel.get("assets", [])}
+if len(assets) != len(rel.get("assets", [])):
+    sys.exit("duplicate renderer release asset")
+names = {name: a["browser_download_url"] for name, a in assets.items()}
 choice = None
+digest = ""
 if fmt == "deb":
     debs = sorted(n for n in names if n.endswith(f".{arch}.deb"))
     exact = [n for n in debs if n.endswith(f".{platform}.{arch}.deb")]
     family = [n for n in debs if f".{platform.split('-')[0]}-" in n]
     pick = next(iter(exact or family or debs), None)
     choice = names[pick] if pick else None
+    if pick:
+        if choice.rsplit("/", 1)[-1] != pick:
+            sys.exit("renderer asset URL does not match its filename")
+        digest = assets[pick].get("digest") or ""
     if pick and not exact:
         sys.stderr.write(
             f"note: this release has no deb built for {platform}; trying {pick},\n"
@@ -178,8 +190,9 @@ print(choice or "")
 print(names.get(f"kalinka-renderer-{bundle_arch}.flatpak", ""))
 print(bundle_arch)
 print(" and ".join(covered))
+print(digest)
 PY
-parsed="$(printf '%s' "$json" | python3 "$PARSER" "$FORMAT" "$ARCH" "$PLATFORM")" \
+parsed="$(printf '%s' "$json" | python3 "$PARSER" "$FORMAT" "$ARCH" "$PLATFORM" "${TAG:-}")" \
   || release_unreadable "failed to pick a package from the release"
 
 mapfile -t fields <<< "$parsed"
@@ -217,7 +230,19 @@ download "$URL" "$TMPDIR_DL/$NAME"
 
 # --- install ------------------------------------------------------------------
 if [ "$FORMAT" = deb ]; then
-  APT_OPTS=(-o DPkg::Lock::Timeout=300)
+  checksum="${fields[5]:-}"
+  [[ "$checksum" =~ ^sha256:[a-f0-9]{64}$ ]] && \
+    [ "$(sha256sum "$TMPDIR_DL/$NAME" | cut -d' ' -f1)" = "${checksum#sha256:}" ] \
+    || die "checksum missing or incorrect for $NAME"
+  version="$(dpkg-deb -f "$TMPDIR_DL/$NAME" Version)"
+  [ "$(dpkg-deb -f "$TMPDIR_DL/$NAME" Package)" = kalinka-renderer ] && \
+    [ "$(dpkg-deb -f "$TMPDIR_DL/$NAME" Architecture)" = "$ARCH" ] && \
+    [ "$version" = "${TAG#kalinka-renderer-v}" ] || die "renderer package does not match $TAG for $ARCH"
+  current="$(dpkg-query -W -f='${Version}' kalinka-renderer 2>/dev/null)" \
+    || [ "$?" = 1 ] || die "cannot read the installed renderer version"
+  [ -z "$current" ] || dpkg --compare-versions "$version" ge "$current" \
+    || die "refusing to downgrade kalinka-renderer from $current to $version"
+  APT_OPTS=(-o DPkg::Lock::Timeout=300 --no-remove)
   [ "${KALINKA_REINSTALL:-0}" != 1 ] || APT_OPTS+=(--reinstall)
   echo ">> Installing with apt ..."
   apt_install() {
@@ -265,7 +290,7 @@ if [ "${KALINKA_SUPERVISOR:-0}" = 1 ]; then
   if [ -n "${KALINKA_SUPERVISOR_INSTALLER:-}" ] || [ ! -f "${BASH_SOURCE[0]:-}" ] \
      || [ ! -r "$supervisor_script" ]; then
     supervisor_script="$TMPDIR_DL/install-supervisor.sh"
-    fetch "${KALINKA_SUPERVISOR_INSTALLER:-https://raw.githubusercontent.com/$REPO/main/scripts/install-supervisor.sh}" > "$supervisor_script"
+    fetch "${KALINKA_SUPERVISOR_INSTALLER:-https://kalinkaplayer.com/install-supervisor.sh}" > "$supervisor_script"
   fi
   KALINKA_REPO="$REPO" bash "$supervisor_script"
 fi

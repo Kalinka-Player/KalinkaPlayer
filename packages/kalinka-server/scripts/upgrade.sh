@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 #
 # Run by the root-owned kalinka-upgrade.service when the server requests an
-# upgrade. Fetches the CURRENT published installer from the website's stable
-# URL (a redirect to the repo's scripts/install-release.sh on main) instead
-# of running a deb-shipped copy, so installer fixes apply immediately without
-# waiting for a new server release. Downloaded to a temp file, not piped, so
-# a truncated download can't execute half a script.
+# upgrade. The website pins the installer independently of package releases.
+# Download the complete launcher before running it.
 set -euo pipefail
 
 URL="${KALINKA_INSTALL_SCRIPT_URL:-https://kalinkaplayer.com/install.sh}"

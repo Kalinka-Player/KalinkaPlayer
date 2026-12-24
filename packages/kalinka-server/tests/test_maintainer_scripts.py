@@ -16,6 +16,7 @@ Core's own server_id_file.
 """
 
 import configparser
+import hashlib
 import json
 import os
 import re
@@ -23,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import uuid
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -331,7 +333,7 @@ EITHER_PATH = pytest.mark.parametrize(
 
 _RELEASE_STUBS = {
     # A fetch prints the release, and so does a lookup saved to a file, as
-    # install-supervisor.sh makes; a download leaves an empty .deb behind, or
+    # install-supervisor.sh makes; a download contains the name of its .deb, or
     # an installer that logs its own run.
     "curl": """#!/usr/bin/env bash
 out="" url=""
@@ -345,26 +347,36 @@ while [ $# -gt 0 ]; do
   shift
 done
 echo "$url" >> "$STUB_STATE/curl.log"
+if [[ "$url" == http://127.0.0.1:8000/server/version ]]; then
+  printf '{"server_version":"%s"}\\n' "${STUB_CORE_VERSION:-9.9.9}"
+  exit
+elif [[ "$url" == http://127.0.0.1:8000/renderer/sessions ]]; then
+  printf '{"server_id":"%s"}\\n' "${STUB_CORE_ID:-$(cat "$STUB_STATE/../var/lib/kalinka/server_id")}"
+  exit
+fi
 case "$out" in
   "") cat "$STUB_STATE/release.json" ;;
   *.json) cat "$STUB_STATE/release.json" > "$out" ;;
   *.sh) echo 'echo "${0##*/}" >> "$STUB_STATE/scripts.log"' > "$out" ;;
-  *) : > "$out" ;;
+  *) printf '%s' "${url##*/}" > "$out" ;;
 esac
 """,
     # Records what it installed by name, and apart from that the bundle's
     # packages with their versions, the way dpkg-query below reads them; a
-    # repair configures what dpkg -i unpacked. A simulation takes no lock and
-    # installs nothing, so it is not logged.
+    # repair configures what dpkg -i unpacked. Only Reinstall logs simulations
+    # so the tests can check the order of the three APT phases.
     "apt-get": """#!/usr/bin/env bash
-if [ "$1" = -s ]; then
+if [[ " $* " == *" --reinstall "* && "$*" == *kalinka-server_*.deb* ]]; then
+  echo "$*" >> "$STUB_STATE/apt-get.log"
+  exec repair-transaction "$@"
+fi
+if [[ " $* " == *" -s "* ]]; then
   grep -qxF "${!#}" "$STUB_STATE/unknown" && exit 100
   exit 0
 fi
 echo "$*" >> "$STUB_STATE/apt-get.log"
 repair=0
 [[ " $* " == *" -f "* ]] && repair=1
-[ "${STUB_REPAIR_FAILS:-0}" = 1 ] && [ "$repair" = 1 ] && exit 100
 names=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -390,8 +402,42 @@ done
 [ "$repair" = 1 ] && cat "$STUB_STATE/unpacked" >> "$STUB_STATE/bundle" 2>/dev/null
 exit 0
 """,
+    # Repair only reconfigures the two already-installed fixture packages.
+    # Feed the real installer hook APT's v3 stream before reporting success.
+    "repair-transaction": r"""#!/usr/bin/env bash
+set -eu
+if [[ " $* " == *" -s "* ]]; then
+  [ "$STUB_BUNDLE_FAILS" = 0 ] || exit 100
+  for path in "$@"; do
+    [[ "$path" == *.deb ]] || continue
+    file=${path##*/} pkg=${file%%_*}
+    echo "Inst $pkg [9.9.9] (9.9.9 local-deb [all])"
+    echo "Conf $pkg (9.9.9 local-deb [all])"
+  done
+  exit 0
+fi
+[[ " $* " == *" --download-only "* ]] && exit 0
+for arg in "$@"; do
+  case "$arg" in
+    DPkg::Pre-Install-Pkgs::=*) read -r -a hook <<< "${arg#*=}" ;;
+  esac
+done
+{
+  printf 'VERSION 3\n\n'
+  for path in "$@"; do
+    [[ "$path" == *.deb ]] || continue
+    file=${path##*/} pkg=${file%%_*}
+    printf '%s 9.9.9 all none = 9.9.9 all none %s\n' "$pkg" "$path" "$pkg" '**CONFIGURE**'
+  done
+} | "${hook[@]}"
+""",
     "dpkg": """#!/usr/bin/env bash
 [ "$1" = --print-architecture ] && { echo arm64; exit 0; }
+[ "$1" = --audit ] && exit 0
+if [ "$1" = --compare-versions ]; then
+  [ "$2" = "$4" ] && [ "$3" = ge ]
+  exit $?
+fi
 echo "$*" >> "$STUB_STATE/dpkg.log"
 for name in "$@"; do
   case "$name" in
@@ -400,8 +446,32 @@ for name in "$@"; do
 done
 exit 1
 """,
+    "dpkg-deb": r"""#!/usr/bin/env bash
+set -eu
+file=${2##*/}
+IFS=_ read -r pkg version arch <<< "${file%.deb}"
+if [[ "$file" == kalinka-renderer-*.deb ]]; then
+  pkg=kalinka-renderer version=9.9.9 arch=arm64
+fi
+case "$1" in
+  -f)
+    case "$3" in
+      Package) echo "$pkg" ;;
+      Version) echo "$version" ;;
+      Architecture) echo "$arch" ;;
+    esac ;;
+  -x) mkdir -p "$3/opt/kalinka/wheels"
+      cp "$STUB_STATE/${pkg//-/_}-"*.whl "$3/opt/kalinka/wheels/"
+      echo "kalinka-server==${STUB_CORE_PIN:-9.9.9}" > "$3/opt/kalinka/constraints.txt" ;;
+  --fsys-tarfile) tar -cf - -C "$STUB_STATE" "${pkg//-/_}-$version-py3-none-any.whl" ;;
+esac
+""",
     # What was installed by name is at 9.9.9.
     "dpkg-query": """#!/usr/bin/env bash
+if [[ "$2" == *db:Status-Abbrev* ]]; then
+  while read -r name; do printf '%s\\tii \\t9.9.9\\tall\\n' "$name"; done < "$STUB_STATE/installed"
+  exit 0
+fi
 pkg="${!#}" version=""
 while read -r name v; do [ "$name" = "$pkg" ] && version="$v"; done < "$STUB_STATE/bundle"
 if [ -z "$version" ]; then
@@ -410,13 +480,17 @@ if [ -z "$version" ]; then
 fi
 case "$2" in
   *'${db:Status-Status} ${Version}') printf 'installed %s' "$version" ;;
+  *'${Version}') printf '%s' "$version" ;;
   *db:Status-Status*) printf installed ;;
   *Status*) printf 'install ok installed' ;;
   *) echo "   $pkg $version" ;;
 esac
 """,
     "sudo": '#!/usr/bin/env bash\nexec "$@"\n',
-    "systemctl": '#!/usr/bin/env bash\necho "$*" >> "$STUB_STATE/systemctl.log"\n',
+    "systemctl": """#!/usr/bin/env bash
+echo "$*" >> "$STUB_STATE/systemctl.log"
+if [ "$1" = show ]; then echo 123; fi
+""",
 }
 
 
@@ -433,7 +507,11 @@ def _published(tmp_path, tag, *assets, unknown=(), installed=()):
     release = {
         "tag_name": tag,
         "assets": [
-            {"name": n, "browser_download_url": f"https://x.invalid/{n}"}
+            {
+                "name": n,
+                "browser_download_url": f"https://x.invalid/{n}",
+                "digest": "sha256:" + hashlib.sha256(n.encode()).hexdigest(),
+            }
             for n in assets
         ],
     }
@@ -450,6 +528,36 @@ def _github_lookups(state):
         for url in (state / "curl.log").read_text().splitlines()
         if url.startswith("https://api.github.com/")
     ]
+
+
+def _repair_player(root, state):
+    """Give the repair its own identity, dpkg database and tiny offline wheels."""
+    for directory in ("var/cache", "var/lib/kalinka", "var/lib/dpkg"):
+        (root / directory).mkdir(parents=True)
+    (root / "var/lib/dpkg/status").touch()
+    (root / "var/lib/kalinka/server_id").write_text(str(uuid.uuid4()))
+    for package in ("kalinka_server", "kalinka_plugin_sdk"):
+        name = f"{package}-9.9.9"
+        info = f"{name}.dist-info"
+        with zipfile.ZipFile(state / f"{name}-py3-none-any.whl", "w") as wheel:
+            wheel.writestr(
+                f"{info}/WHEEL",
+                "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+            )
+            wheel.writestr(
+                f"{info}/METADATA",
+                f"Metadata-Version: 2.1\nName: {package}\nVersion: 9.9.9\n",
+            )
+            if package == "kalinka_server":
+                wheel.writestr("kalinka_server.py", "def main(): pass\n")
+                wheel.writestr(
+                    f"{info}/entry_points.txt",
+                    "[console_scripts]\nkalinka-server = kalinka_server:main\n",
+                )
+            wheel.writestr(
+                f"{info}/RECORD",
+                "".join(f"{path},,\n" for path in [*wheel.namelist(), f"{info}/RECORD"]),
+            )
 
 
 def _install_release(
@@ -488,11 +596,17 @@ def _install_release(
         unknown=unknown,
         installed=installed,
     )
-    # A reinstall removes the server's environment and a display edits the boot
-    # config, so the script only reaches their copies here.
+    if (env or {}).get("KALINKA_REINSTALL") == "1":
+        _repair_player(tmp_path, state)
+    # Keep the real preflight, APT hook and venv rebuild inside this fixture.
     script = tmp_path / "install-release.sh"
     text = (
         INSTALL_RELEASE.read_text()
+        .replace("/usr/bin/python3", sys.executable)
+        .replace("/var/", f"{tmp_path}/var/")
+        .replace("/run/systemd/", f"{tmp_path}/run/systemd/")
+        .replace("/etc/systemd/", f"{tmp_path}/etc/systemd/")
+        .replace("/etc/kalinka/", f"{tmp_path}/etc/kalinka/")
         .replace("/opt/kalinka", f"{tmp_path}/opt/kalinka")
         .replace("/boot/firmware", f"{tmp_path}/boot/firmware")
     )
@@ -513,6 +627,11 @@ def _install_release(
             "STUB_STATE": str(state),
             "STUB_BUNDLE_FAILS": "1" if bundle_fails else "0",
             "STUB_NAMES_FAIL": "1" if names_fail else "0",
+            "NO_APT_UPDATE": "0",
+            "PIP_NO_INDEX": "1",
+            "PIP_CONFIG_FILE": os.devnull,
+            "PIP_NO_CACHE_DIR": "1",
+            "KALINKA_REINSTALL": "0",
             "KALINKA_WEB": "0",
             "KALINKA_RENDERER": "0",
             **(env or {}),
@@ -806,45 +925,122 @@ def test_a_supervisor_box_installs_however_the_installer_is_run(piped, tmp_path)
 
 
 def test_a_reinstall_repairs_a_box_already_on_the_release(tmp_path):
-    """The supervisor's Reinstall: apt skips a deb at the installed version
-    unless told otherwise, and bootstrap only recreates an environment that
-    is missing, so a plain rerun would leave a broken box broken."""
+    """A same-version repair replaces the damaged venv before Core starts."""
     venv = tmp_path / "opt" / "kalinka" / "venv"
-    (venv / "bin").mkdir(parents=True)
+    venv.mkdir(parents=True)
+    (venv / "broken").touch()
 
-    result, calls, _ = _install_release(tmp_path, env={"KALINKA_REINSTALL": "1"})
+    result, calls, _ = _install_release(
+        tmp_path,
+        installed=("kalinka-server", "kalinka-plugin-sdk"),
+        env={"KALINKA_REINSTALL": "1"},
+    )
 
     assert result.returncode == 0, result.stderr
     bundle = [c for c in calls if any(a.endswith(".deb") for a in c)]
     assert bundle and all("--reinstall" in c for c in bundle)
     assert not any("--reinstall" in c for c in calls if c not in bundle)
-    assert not venv.exists()
+    assert len(bundle) == 3
+    assert "-s" in bundle[0] and "--download-only" in bundle[1]
+    assert all("--no-remove" in c for c in bundle)
+    assert not (venv / "broken").exists()
+    assert (venv / "bin/kalinka-server").is_file()
+    assert (tmp_path / "var/lib/kalinka-repair/inventory.json").is_file()
     systemctl = (tmp_path / "state" / "systemctl.log").read_text().splitlines()
-    assert systemctl[0] == "stop kalinka.service"
-    assert systemctl[-1] == "--no-block start kalinka.service"
+    assert systemctl.index("stop kalinka.service") < systemctl.index("start kalinka.service")
+    assert "is-active --quiet kalinka.service" in systemctl
 
 
-def test_a_failed_reinstall_does_not_leave_the_server_stopped(tmp_path):
-    """Both apt and the dpkg fallback refuse: the script fails, but the server
-    is started again, and its bootstrap rebuilds the environment it lost."""
-    (tmp_path / "opt" / "kalinka" / "venv").mkdir(parents=True)
-
-    result, _, _ = _install_release(
+def test_invalid_core_port_fails_before_any_package_or_service_changes(tmp_path):
+    config = tmp_path / "etc/kalinka/kalinka_conf.cfg"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"base_config.server.port": 70000}')
+    result, calls, _ = _install_release(
         tmp_path,
-        bundle_fails=True,
-        env={"KALINKA_REINSTALL": "1", "STUB_REPAIR_FAILS": "1"},
+        installed=("kalinka-server", "kalinka-plugin-sdk"),
+        env={"KALINKA_REINSTALL": "1"},
+    )
+    assert result.returncode != 0
+    assert "invalid Core port" in result.stderr
+    assert calls == []
+    assert not (tmp_path / "state/systemctl.log").exists()
+
+
+def test_reinstall_honours_package_constraints_before_stopping_core(tmp_path):
+    result, calls, _ = _install_release(
+        tmp_path,
+        installed=("kalinka-server", "kalinka-plugin-sdk"),
+        env={"KALINKA_REINSTALL": "1", "STUB_CORE_PIN": "8.8.8"},
     )
 
     assert result.returncode != 0
-    systemctl = (tmp_path / "state" / "systemctl.log").read_text().splitlines()
-    assert systemctl[-1] == "--no-block start kalinka.service"
+    assert "conflict" in result.stderr.lower()
+    assert not (tmp_path / "state/systemctl.log").exists()
+    assert not (tmp_path / "var/lib/kalinka-repair/attempt.json").exists()
+    assert all("-s" in c or "--download-only" in c for c in calls if "install" in c)
+
+
+@pytest.mark.parametrize(
+    "override, reason",
+    [
+        ({"STUB_CORE_VERSION": "8.8.8"}, "unexpected Core version"),
+        ({"STUB_CORE_ID": "another-player"}, "unexpected player identity"),
+    ],
+)
+def test_failed_start_keeps_previous_environment_and_blocks_normal_boot(tmp_path, override, reason):
+    old = tmp_path / "opt/kalinka/venv/original"
+    old.parent.mkdir(parents=True)
+    old.touch()
+    result, _, _ = _install_release(
+        tmp_path,
+        installed=("kalinka-server", "kalinka-plugin-sdk"),
+        env={"KALINKA_REINSTALL": "1", **override},
+    )
+
+    assert result.returncode != 0
+    assert reason in result.stderr
+    assert (tmp_path / "opt/kalinka/.venv-before-repair/original").exists()
+    records = tmp_path / "var/lib/kalinka-repair"
+    assert (records / "attempt.json").is_file()
+    assert not (records / "inventory.json").exists()
+    guard = tmp_path / "etc/systemd/system/kalinka.service.d/90-reinstall-guard.conf"
+    override = tmp_path / "run/systemd/system/kalinka.service.d/90-reinstall.conf"
+    assert f"ConditionPathExists=|!{records}/attempt.json" in guard.read_text()
+    assert f"ConditionPathExists=|{override}" in guard.read_text()
+    assert not override.exists()
+    actions = (tmp_path / "state/systemctl.log").read_text().splitlines()
+    assert actions[-2:] == ["stop kalinka.service", "daemon-reload"]
+
+
+def test_a_refused_reinstall_leaves_the_server_running(tmp_path):
+    """A failed simulation must leave the old server and venv untouched."""
+    sentinel = tmp_path / "opt/kalinka/venv/untouched"
+    sentinel.parent.mkdir(parents=True)
+    sentinel.touch()
+
+    result, calls, _ = _install_release(
+        tmp_path,
+        bundle_fails=True,
+        installed=("kalinka-server", "kalinka-plugin-sdk"),
+        env={"KALINKA_REINSTALL": "1"},
+    )
+
+    assert result.returncode != 0
+    assert "APT refused the repair plan" in result.stderr
+    [simulation] = [c for c in calls if "install" in c]
+    assert "-s" in simulation
+    assert sentinel.exists()
+    assert not (tmp_path / "state/systemctl.log").exists()
+    assert not (tmp_path / "state/dpkg.log").exists()
 
 
 def test_an_upgrade_keeps_the_environment(tmp_path):
     venv = tmp_path / "opt" / "kalinka" / "venv"
     (venv / "bin").mkdir(parents=True)
 
-    result, calls, _ = _install_release(tmp_path)
+    result, calls, _ = _install_release(
+        tmp_path, installed=("kalinka-server", "kalinka-plugin-sdk")
+    )
 
     assert result.returncode == 0, result.stderr
     assert not any("--reinstall" in c for c in calls)
@@ -853,34 +1049,25 @@ def test_an_upgrade_keeps_the_environment(tmp_path):
 
 
 def test_a_reinstall_installs_the_renderer_again(tmp_path):
-    binv = _stub_bin(tmp_path, installed_version="0.4.0")
-    log = tmp_path / "apt-get.log"
-    (binv / "apt-get").write_text(f'#!/usr/bin/env bash\necho "$*" >> "{log}"\n')
-    text = INSTALL_RENDERER.read_text()
-    start = text.index("  APT_OPTS=(-o DPkg::Lock::Timeout=300)")
-    end = text.index("else\n  echo \">> Installing with dnf ...\"")
-    harness = tmp_path / "block.sh"
-    harness.write_text(
-        "#!/usr/bin/env bash\nset -euo pipefail\n"
-        'die() { echo "error: $*" >&2; exit 1; }\n'
-        'SUDO=""\nTMPDIR_DL="/tmp"\nNAME="kalinka-renderer-0.4.0.debian-13.arm64.deb"\n'
-        'PLATFORM="debian-13"\nARCH="arm64"\nTAG="kalinka-renderer-v0.4.0"\n'
-        + text[start:end]
+    binv, state = _published(
+        tmp_path,
+        "kalinka-renderer-v9.9.9",
+        "kalinka-renderer-9.9.9.debian-13.arm64.deb",
+        installed=("kalinka-renderer",),
     )
-
-    result = subprocess.run(
-        ["bash", str(harness)],
-        capture_output=True,
-        text=True,
+    result = _run(
+        INSTALL_RENDERER,
         env={
-            **os.environ,
             "PATH": f"{binv}:{os.environ['PATH']}",
+            "STUB_STATE": str(state),
             "KALINKA_REINSTALL": "1",
+            "KALINKA_SUPERVISOR": "0",
         },
     )
 
     assert result.returncode == 0, result.stderr
-    assert "--reinstall" in log.read_text().split()
+    args = (state / "apt-get.log").read_text().split()
+    assert {"--reinstall", "--no-remove"} <= set(args)
 
 
 FETCH_AND_RUN = {

@@ -188,7 +188,7 @@ A Raspberry Pi 1, Pi 2 or original Pi Zero is not among them, but it can be an o
 
 The server needs Python 3.11 or newer, which all of these have: on an older system, such as Ubuntu 22.04, the script stops before it downloads anything.
 
-A plugin that apt cannot install on your system is left out, and the script quotes what apt says it is missing. On Bookworm and Ubuntu 24.04 that is the Bluetooth plugin, as their BlueZ is too old for it.
+On a fresh install, the script skips plugins that APT cannot install and explains why. On Bookworm and Ubuntu 24.04 that includes Bluetooth because their BlueZ is too old. On an existing player, the upgrade stops if APT cannot keep an installed plugin. Check the reported dependency or package hold before retrying. If Core cannot start, use [Supervisor Reinstall](#the-control-page) to repair the same release or install a newer fix.
 
 `cat /etc/os-release` tells you which one you have. Open a terminal on that computer, or log in to it over SSH, and run:
 
@@ -389,7 +389,7 @@ The images include it. On a streamer you installed with a command, add it as bel
 This works on any streamer that runs Debian 13, Raspberry Pi OS (64-bit), DietPi or Ubuntu 26.04, with the server, a renderer, or both. You do not need to flash anything. On that streamer, run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Kalinka-Player/KalinkaPlayer/main/scripts/install-supervisor.sh | sudo bash
+curl -fsSL https://kalinkaplayer.com/install-supervisor.sh | sudo bash
 ```
 
 On the server's own machine you can do it from the app instead: turn on **Manage this streamer** in the advanced settings and apply. Kalinka restarts while the supervisor is installed; the computer itself does not.

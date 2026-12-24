@@ -57,6 +57,7 @@ for pair in "$@"; do
   if "$engine" run --pull=never --rm \
       -v "$root/scripts:/kalinka/scripts:ro,z" \
       -v "$root/tests/install:/kalinka/tests/install:ro,z" \
+      -v "$root/packages/kalinka-supervisor/reinstall.sh:/kalinka/reinstall.sh:ro,z" \
       -e DEBIAN_FRONTEND=noninteractive -e GITHUB_TOKEN -e KALINKA_REPO -e KALINKA_WEB_REPO \
       "$image" bash /kalinka/tests/install/system.sh "$system" 2>&1 | tee "$log"; then
     echo "== $system: passed"

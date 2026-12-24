@@ -99,6 +99,23 @@ The on-device display (`kalinka-kiosk_*_<arch>.deb`, arm64 only for now) comes f
 
 ---
 
+## Promote the website installers
+
+Core upgrades and Supervisor Reinstall both fetch `https://kalinkaplayer.com/install.sh`.
+Renderer upgrades fetch `https://kalinkaplayer.com/install-renderer.sh`. The
+website pins the scripts and their helpers to a release commit. Publishing a
+package still makes that package available immediately to the existing scripts.
+
+Test the candidate script with the current packages and the candidate packages,
+including a fresh piped install, an ordinary upgrade, a failed first start and
+a successful retry through Supervisor. See [Reinstall recovery](docs/reinstall.md).
+After the player release is published, use `tools/pin_installers.py` in the
+website checkout to promote its exact commit. Review both launchers and
+`_redirects` together. Verify the website responses after deployment.
+A site rollback changes the installer used for the next invocation. It cannot
+undo package changes or data migrations. Keep an installer that understands
+any outstanding repair records available until those repairs finish.
+
 ## Release the renderer
 
 1. Tag and push from the commit you want to ship:
@@ -110,9 +127,8 @@ The on-device display (`kalinka-kiosk_*_<arch>.deb`, arm64 only for now) comes f
    Ubuntu 26.04, each on arm64 and amd64), the Fedora 44 RPMs (both
    arches) and the flatpak bundles, and publishes them to the tag's own
    release — never marked "latest" (that slot belongs to `kalinka-v*`).
-   Users install with `scripts/install-renderer.sh` (served from `main`,
-   like `install-release.sh`), which picks deb vs rpm and the right
-   distro and arch for the machine it runs on.
+   The website pins `scripts/install-renderer.sh` to a reviewed release.
+   It picks the appropriate deb or rpm for the machine and architecture.
 
    Publishing this release reaches existing installs on its own:
    `install-release.sh` runs the renderer installer for the machine it is

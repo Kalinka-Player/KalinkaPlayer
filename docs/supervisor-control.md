@@ -372,21 +372,28 @@ queued. That oneshot unit ships with the supervisor package, not with Core,
 so it works when Core's own files are what is broken:
 
 1. It fetches the published installer from `https://kalinkaplayer.com/install.sh`.
-2. It runs it with `KALINKA_REINSTALL=1`, which turns the installer from an
-   upgrade into a repair:
-   - Every Kalinka package, the renderer included, is installed again at the
-     release's version: `apt-get --reinstall`, which restores their files and
-     reruns their maintainer scripts.
-   - The server is stopped and its Python environment removed. The server's
-     postinst starts it again, and `bootstrap.sh` rebuilds the environment
-     from the shipped wheels. If the install fails, the installer still
-     starts the server on its way out, so the streamer is never left with it
-     stopped.
-   - Settings, the library and the music are kept.
-   - Optional extras that were installed into the environment come back the
-     next time the server is restarted from the app.
-   - The supervisor itself is upgraded only when a newer one exists, as on
-     any upgrade.
+2. It runs the installer with `KALINKA_REINSTALL=1`. The website chooses
+   the installer revision independently of the latest available packages.
+   The following checks apply once the website promotes this installer.
+   - Reinstall checks the installed packages, saved versions, holds, checksums,
+     package dependencies, disk space and Python wheels while Core can still
+     run. It refuses an older release even when package removal has erased the
+     installed version from dpkg. An unknown starting version needs inspection.
+   - APT checks the final package actions and bytes under its locks. The
+     installer saves the old Python environment and blocks package-triggered
+     starts of Core across reboots. Supervisor remains available. Reinstall
+     leaves the boot configuration, music, settings and library in place.
+   - The new environment uses staged wheels and the incoming release's
+     dependency pins. The first start skips queued optional installs and
+     disables automatic restarts. Reinstall checks the Core version and player
+     ID over local HTTP and waits for the process to stay up before committing
+     the repair. A successful start alone cannot verify library migrations
+     or playback.
+   - If validation fails, Core stays stopped and the saved environment and
+     repair record remain for a retry. Check the log, resolve the reported
+     problem and use Reinstall again. An interrupted dpkg transaction needs
+     local inspection first. Ordinary upgrades stay blocked until recovery
+     succeeds. See [Reinstall recovery](reinstall.md).
 3. Its output goes to `/var/log/kalinka-supervisor/reinstall.log`. When it
    ends, the unit writes its result to
    `/var/lib/kalinka-supervisor/reinstall-result`. systemd forgets a oneshot's
