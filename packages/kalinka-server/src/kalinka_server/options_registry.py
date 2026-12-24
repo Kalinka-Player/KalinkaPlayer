@@ -110,7 +110,7 @@ def _coerce_options(raw: Any) -> list[OptionSpec]:
             out.append(entry)
             continue
         # A plugin answers in the SDK's own option type, which carries the
-        # same three fields under a class the server does not import.
+        # same fields under a class the server does not import.
         if isinstance(entry, BaseModel):
             entry = entry.model_dump()
         # A malformed entry (e.g. dict missing the required value/label)

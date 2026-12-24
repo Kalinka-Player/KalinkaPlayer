@@ -20,6 +20,7 @@ from kalinka_plugin_sdk.ext_device_events import (
 import ifaddr
 from ssdpy import SSDPClient
 
+from kalinka_plugin_sdk import ConfigOption
 from kalinka_plugin_sdk.api import EventEmitter, EventListener
 from kalinka_plugin_sdk.events import PlayQueueEvent, PlayQueueEventType, PlayQueueState
 from kalinka_plugin_sdk.ext_device import (
@@ -28,6 +29,7 @@ from kalinka_plugin_sdk.ext_device import (
     SupportedFunction,
 )
 from .config_model import KalinkaPluginMusiccastConfig
+from .options import ReceiverOptions, zone_options
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -96,75 +98,57 @@ def get_network_interfaces():
 
 def discover_musiccast_devices(
     iface: str, timeout_seconds=10
-) -> Optional[Dict[str, Any]]:
-    """
-    Discover MusicCast devices using SSDP via the ssdpy library.
-    Much more compact and reliable than manual SSDP implementation.
-    """
-    # Kept at debug — when the device is offline we retry on a slow loop and
-    # the worker only logs at info on state transitions to avoid spamming.
-    logger.debug("Starting SSDP MusicCast device discovery...")
-
-    # Create SSDP client with specified timeout
+) -> list[dict[str, Any]]:
+    """Collect every verified Yamaha receiver on one interface."""
     client = SSDPClient(iface=iface.encode("utf-8"), timeout=timeout_seconds)
-
-    # Search for MediaRenderer devices (per MusicCast specification)
-    logger.debug("Sending SSDP M-SEARCH for MediaRenderer devices...")
-    responses = client.m_search(
-        "urn:schemas-upnp-org:device:MediaRenderer:1", mx=timeout_seconds
-    )
-
-    logger.debug(f"Received {len(responses)} SSDP responses")
-
-    # Process each response to find MusicCast devices
+    try:
+        responses = client.m_search(
+            "urn:schemas-upnp-org:device:MediaRenderer:1", mx=min(timeout_seconds, 3)
+        )
+    finally:
+        client.sock.close()
+    found = []
+    seen = set()
     for response in responses:
-        logger.debug(f"Processing SSDP response: {response}")
-
-        # Extract location URL for device description
         location = response.get("location")
-        if not location:
-            logger.debug("No location header in SSDP response")
+        if not location or location in seen:
             continue
-
-        # Parse device IP from response source
-        device_ip = None
-        if "source" in response:
-            # ssdpy includes source IP in some versions
-            device_ip = response["source"][0]
-        else:
-            # Extract from location URL as fallback
-            parsed_url = urllib.parse.urlparse(location)
-            device_ip = parsed_url.hostname
-
-        if not device_ip:
-            logger.debug("Could not determine device IP")
-            continue
-
-        logger.debug(f"Fetching device description from: {location}")
-
-        # Fetch and parse device description XML
+        seen.add(location)
         try:
-            http_response = httpx.get(location, timeout=5)
-            if http_response.status_code != 200:
-                logger.debug(
-                    f"Failed to fetch device description: HTTP {http_response.status_code}"
-                )
+            device_ip = urllib.parse.urlparse(location).hostname
+            if not device_ip:
                 continue
-
-            device_desc_xml = http_response.text
-            logger.debug(f"Device description XML:\n{device_desc_xml}")
-
-            # Parse XML to check for Yamaha MusicCast device
-            device_info = parse_device_description(device_desc_xml, device_ip)
+            response = httpx.get(location, timeout=2)
+            response.raise_for_status()
+            device_info = parse_device_description(response.text, device_ip)
             if device_info:
-                return device_info
+                found.append(device_info)
+        except (ValueError, httpx.HTTPError, httpx.InvalidURL) as exc:
+            logger.debug("Could not read receiver description (%s)", type(exc).__name__)
+    return found
 
-        except Exception as e:
-            logger.debug(f"Error fetching device description from {location}: {e}")
+
+async def find_receivers(timeout_seconds: int) -> dict[str, dict[str, Any]]:
+    """Scan interfaces concurrently and collapse duplicate SSDP announcements."""
+    interfaces = {name for name, _ in get_network_interfaces()}
+    results = await asyncio.gather(
+        *(
+            asyncio.to_thread(discover_musiccast_devices, name, timeout_seconds)
+            for name in sorted(interfaces)
+        ),
+        return_exceptions=True,
+    )
+    receivers = {}
+    for result in results:
+        if isinstance(result, BaseException):
+            logger.debug("MusicCast discovery failed (%s)", type(result).__name__)
             continue
-
-    logger.debug("No MusicCast devices found via SSDP discovery")
-    return None
+        for info in result:
+            # Older YXC firmware predates getDeviceInfo.device_id.
+            key = info.get("device_id") or info.get("udn")
+            if isinstance(key, str) and key.strip():
+                receivers.setdefault(key.strip(), info)
+    return receivers
 
 
 def parse_device_description(
@@ -287,6 +271,50 @@ def safe_urljoin(base: str, path: str) -> str:
     return urllib.parse.urljoin(base, path)
 
 
+async def read_inputs(
+    client: httpx.AsyncClient,
+    base_url: str,
+    headers: dict[str, str] | None = None,
+) -> list[ConfigOption]:
+    """Missing labels or a failed capability probe must not interrupt playback."""
+
+    async def read(endpoint: str) -> dict:
+        try:
+            url = safe_urljoin(base_url, f"system/{endpoint}")
+            response = await client.get(url, headers=headers, timeout=1)
+            response.raise_for_status()
+            data = response.json()
+            if isinstance(data, dict) and data.get("response_code") == 0:
+                return data
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.debug("Could not read %s (%s)", endpoint, type(exc).__name__)
+        return {}
+
+    features = await read("getFeatures")
+    return zone_options(features, await read("getNameText")) if features else []
+
+
+async def refresh_inputs(
+    options: ReceiverOptions,
+    device: Optional["KalinkaPluginMusiccastDevice"] = None,
+) -> None:
+    """Read each receiver's menus without selecting a zone or changing playback."""
+
+    async def probe(key: str, url: str) -> None:
+        if device and url == device.base_url:
+            async with device._request_lock:
+                zones = await read_inputs(device.session, url, device._event_headers())
+        else:
+            async with httpx.AsyncClient() as client:
+                zones = await read_inputs(client, url)
+        if zones:
+            options.zones[key] = zones
+
+    await asyncio.gather(
+        *(probe(key, info["api_base_url"]) for key, info in options.receivers.items())
+    )
+
+
 def verify_musiccast_api(api_base_url: str) -> Optional[Dict[str, Any]]:
     """
     Verify the device responds to MusicCast Extended Control API
@@ -349,6 +377,7 @@ class KalinkaPluginMusiccastDevice(ExternalOutputDevice):
         self.ready = False
 
         self.config = config
+        self.options = ReceiverOptions(config)
         self.base_url = None
         self.tasks = []
         self._discovery_task = None
@@ -422,71 +451,21 @@ class KalinkaPluginMusiccastDevice(ExternalOutputDevice):
         if self._pending_power_on:
             await self.power_on()
 
-    async def run_discovery(self) -> bool:
+    async def run_discovery(self, *, quick: bool = False) -> bool:
         """Run SSDP discovery. Returns True if a device was found and
         get_ready() succeeded."""
-        interfaces = get_network_interfaces()
-        if not interfaces:
-            logger.debug("No network interfaces found for discovery")
+        receivers = await find_receivers(1 if quick else self.config.discovery_timeout)
+        self.options.discovered(receivers)
+        key = self.config.device_id or self.options.automatic_id
+        if key not in receivers:
             return False
-
-        for iface_name, iface_ip in interfaces:
-            logger.debug(f"Running discovery on interface {iface_name} ({iface_ip})")
-            # Blocking SSDP + sync HTTP; off the loop or every retry cycle
-            # freezes the whole server for discovery_timeout seconds.
-            device_info = await asyncio.to_thread(
-                discover_musiccast_devices,
-                iface=iface_name,
-                timeout_seconds=self.config.discovery_timeout,
-            )
-            if device_info:
-                logger.debug(f"Device control URL: {device_info['api_base_url']}")
-                self.base_url = device_info["api_base_url"]
-                try:
-                    await self.get_ready()
-                except Exception as e:
-                    logger.debug(f"get_ready() failed after discovery: {e}")
-                    return False
-                return True
-
-        logger.debug("MusicCast device discovery failed on all interfaces")
-        return False
-
-    async def _connect_once(self) -> bool:
-        """Single connection attempt. Uses the configured address if set,
-        otherwise falls back to SSDP."""
-        if self.config.device_addr and self.config.device_addr.strip():
-            if not self.base_url:
-                yxc_control_url = "/YamahaExtendedControl/v1/"
-                self.base_url = (
-                    f"http://{self.config.device_addr}:{self.config.device_port}"
-                    f"{yxc_control_url}"
-                )
-            try:
-                await self.get_ready()
-                return True
-            except (httpx.ConnectError, httpx.TimeoutException, ConnectionError) as e:
-                logger.debug(f"Configured-device connection failed: {e}")
-                return False
-            except Exception as e:
-                logger.debug(f"Configured-device get_ready failed: {e}")
-                return False
-
-        try:
-            return await self.run_discovery()
-        except Exception as e:
-            logger.debug(f"Discovery error: {e}")
-            return False
+        self.base_url = receivers[key]["api_base_url"]
+        await self.get_ready()
+        return True
 
     async def start(self):
         """Start the MusicCast device and initialize tasks."""
         logger.info("Starting MusicCast device...")
-
-        if self.config.device_addr and self.config.device_addr.strip():
-            logger.info(
-                f"Using configured MusicCast device: "
-                f"{self.config.device_addr}:{self.config.device_port}"
-            )
 
         # Allocate the UDP listener port up-front so the event-loop worker
         # can bind as soon as get_ready() flips self.ready to True.
@@ -715,8 +694,9 @@ class KalinkaPluginMusiccastDevice(ExternalOutputDevice):
                             f"len={len(data)}"
                         )
 
-                        # Validate that the event came from the expected device
-                        if client_address[0] != device_addr:
+                        # DHCP can move the same receiver while this socket stays open.
+                        device_addr = urllib.parse.urlparse(self.base_url).hostname
+                        if not self.ready or client_address[0] != device_addr:
                             logger.warning(
                                 f"[udp] dropping packet — source {client_address[0]} "
                                 f"!= expected {device_addr}"
@@ -908,10 +888,11 @@ class KalinkaPluginMusiccastDevice(ExternalOutputDevice):
 
             log(f"MusicCast connection attempt {attempt}")
             try:
-                if await self._connect_once():
-                    logger.info(
-                        f"MusicCast device available (attempt {attempt})"
-                    )
+                connected = await self.run_discovery(quick=attempt == 1)
+                if connected:
+                    logger.info(f"MusicCast device available (attempt {attempt})")
+                await refresh_inputs(self.options, self)
+                if connected and self.ready:
                     return
             except asyncio.CancelledError:
                 raise

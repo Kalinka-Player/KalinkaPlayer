@@ -27,6 +27,9 @@ class ConfigOption(BaseModel):
     @param description A dim second line, for what distinguishes this option
         from its neighbours — an address behind a hostname, a filesystem
         behind a mount point.
+    @param child_options SDK 3.30. Choices for the dropdown whose
+        ``options_from`` names this field, while this option is selected.
+        An empty list means no choices. None keeps the ordinary field list.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -34,6 +37,7 @@ class ConfigOption(BaseModel):
     value: str
     label: str
     description: Optional[str] = None
+    child_options: list[ConfigOption] | None = None
 
 
 class IssueSeverity(str, Enum):

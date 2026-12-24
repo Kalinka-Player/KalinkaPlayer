@@ -157,9 +157,13 @@ class PluginBase(ABC, Generic[PLUGIN_CLASS, CTX_TYPE]):
         named by the collection and its path within an entry
         ("music_sources.location.host"), whichever entry is being edited.
 
-        Suggestions, not a closed set: the user may pick one or type
-        something else entirely, so returning nothing is an ordinary
-        answer and never an error.
+        Text fields allow free entry alongside these suggestions. Dropdowns
+        offer only the listed choices. For linked dropdowns set
+        ``"options_from": "receiver"`` on the dependent field, using its
+        sibling's name. Return each receiver's choices in its
+        ``ConfigOption.child_options`` so the client can switch lists before
+        saving. Also resolve the dependent field for the saved configuration
+        to support older clients.
 
         @note Called on every read of the settings page, so it must answer
             from state the plugin already holds. A plugin whose answer needs

@@ -418,6 +418,8 @@ def get_version() -> str:
 # their own; it is empty for what is listed ahead of the letters. A `total`
 # other than a page's says the listing has changed since. 404 for a listing
 # without an index. localfiles has one for its albums, artists and tracks.
+# A dropdown can name another field in options_from. The selected option's
+# child_options supply this field's choices before saving.
 REST_API_VERSION = "0.32"
 
 
