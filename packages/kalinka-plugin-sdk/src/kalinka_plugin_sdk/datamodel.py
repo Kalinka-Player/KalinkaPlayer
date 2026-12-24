@@ -722,11 +722,16 @@ class LetterIndex(BaseModel):
         total (int): How many items the listing held when it was indexed. A
             page reporting another ``total`` is of a listing changed since.
         letters (List[LetterStart]): Only letters something is listed under,
-            in listing order. Each runs up to the next one's offset.
+            in listing order. Each runs up to the next one's offset, the last
+            to ``tracks_offset`` or the end.
+        tracks_offset (Optional[int]): Where the tracks of a folder start,
+            when they follow its subfolders in an order of their own. None
+            where nothing follows the letters.
     """
 
     total: int
     letters: List[LetterStart]
+    tracks_offset: Optional[int] = None
 
 
 def EmptyList(offset, limit) -> BrowseItemList:

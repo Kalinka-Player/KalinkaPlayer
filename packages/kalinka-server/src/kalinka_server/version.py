@@ -412,12 +412,15 @@ def get_version() -> str:
 # and from a renderer that predates it.
 # 0.32: a catalog listed by name may carry `letter_index` true, and GET
 # /browse/{id}/index[?filter=] then says where each letter starts in it:
-# {total, letters: [{letter, offset}]}, only letters in use, in listing order,
+# {total, letters: [{letter, offset}], tracks_offset}, only letters in use, in
+# listing order,
 # the offsets being those /browse/{id} takes under the same filter. `letter`
 # is one character without accents, a capital where it has one, digits each
-# their own; it is empty for what is listed ahead of the letters. A `total`
-# other than a page's says the listing has changed since. 404 for a listing
-# without an index. localfiles has one for its albums, artists and tracks.
+# their own; it is empty for what is listed ahead of the letters.
+# `tracks_offset` is where a folder's own tracks start, after its subfolders;
+# null where nothing follows the letters. A `total` other than a page's says
+# the listing has changed since. 404 for a listing without an index. localfiles
+# has one for its albums, artists, tracks and folders.
 REST_API_VERSION = "0.32"
 
 

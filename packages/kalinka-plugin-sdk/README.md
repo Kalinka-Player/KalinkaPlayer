@@ -270,7 +270,7 @@ The server tells other clients about each change with a `FavoriteChangedEvent`. 
 
 A letter index lets a client jump to "M" in a list of thousands of items. Set `Catalog.letter_index` on a catalog that is sorted by name, then return a `LetterIndex` from `letter_index(catalog_id, filter)`.
 
-Each entry holds a letter and the position where it starts. Those positions must match what `browse` lists under the same filter, so take the letters from the same key you sort by. List only letters that are in use, in list order. Use an empty `letter` for anything that comes before the letters.
+Each entry holds a letter and the position where it starts. Those positions must match what `browse` lists under the same filter, so take the letters from the same key you sort by. List only letters that are in use, in list order. Use an empty `letter` for anything that comes before the letters. If a folder lists its own tracks after its subfolders, index the subfolders and set `tracks_offset` to where the tracks start.
 
 ### Root layout
 
