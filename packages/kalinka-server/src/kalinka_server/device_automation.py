@@ -12,7 +12,7 @@ import logging
 from typing import Optional
 
 from kalinka_eventbus import EventBus
-from kalinka_plugin_sdk.api import PlayQueueController
+from kalinka_plugin_sdk.api import PlayQueueController, ReplayEvent
 from kalinka_plugin_sdk.datamodel import PlayerStateEnum, PlaybackState
 from kalinka_plugin_sdk.events import (
     PlayQueueEvent,
@@ -29,9 +29,13 @@ from kalinka_plugin_sdk.ext_device_events import (
 )
 
 from .config_model import DeviceAutomationConfig
+from .module_timeout import PLUGIN_CALL_TIMEOUT_S
 from .output_device_router import OutputDeviceRouter
+from .renderer_sessions import PlaybackSession
 
 logger = logging.getLogger(__name__.split(".")[-1])
+
+_ACTIVE = (PlayerStateEnum.BUFFERING, PlayerStateEnum.PLAYING)
 
 
 class DeviceAutomation:
@@ -77,7 +81,8 @@ class DeviceAutomation:
         # powered off later even if the active renderer has changed since.
         self._in_use: Optional[str] = None
         self._in_use_device: Optional[ExternalOutputDevice] = None
-        self._subscription = None
+        self._tone: Optional[tuple[str, ExternalOutputDevice]] = None
+        self._power_lock = asyncio.Lock()
         self._stream_task: Optional[asyncio.Task] = None
         self._device_stream_task: Optional[asyncio.Task] = None
         # Set when device powers off externally; suppresses the auto-off timer until
@@ -94,19 +99,61 @@ class DeviceAutomation:
     def _device_name(self) -> str:
         return self._router.current_name() if self._router else ""
 
-    def forget(self, name: str) -> None:
-        """Drop every reference to the module ``name``, which is being
-        unloaded: its auto-off timer must not power it off through an
-        instance that is gone."""
-        task = self._auto_off_tasks.pop(name, None)
-        if task is not None:
-            task.cancel()
-        if self._in_use == name:
-            self._in_use = self._in_use_device = None
+    async def release_delegate(self, name: str) -> None:
+        """Hand off active playback, leaving idle devices on their standby timers."""
+        if self._in_use == name and self._last_state in _ACTIVE:
+            await self.forget(name)
 
-    @staticmethod
-    def _can(device: ExternalOutputDevice, function: SupportedFunction) -> bool:
-        return function in device.supported_functions()
+    async def forget(self, name: str) -> None:
+        """Release the outgoing device after its events have been disconnected."""
+        self._cancel_auto_off_timer(name)
+        outgoing = None
+        if self._tone is not None and self._tone[0] == name:
+            outgoing = self._tone[1]
+            self._tone = None
+        if self._in_use == name:
+            if self._last_state in _ACTIVE:
+                outgoing = self._in_use_device
+            self._in_use = self._in_use_device = None
+        await self._set_power(outgoing, on=False)
+
+    async def prepare_test_tone(self, session: PlaybackSession) -> None:
+        """Keep the test renderer's amplifier awake without taking over the queue."""
+        if self._router is None:
+            return
+        target = self._router.delegate_for(session.renderer_id)
+        if target is None:
+            return
+        name, device = target
+        self._tone = target
+        managed = name in self._auto_off_tasks or (
+            self._in_use == name and self._last_state in _ACTIVE
+        )
+        self._cancel_auto_off_timer(name)
+        if name == self._device_name():
+            self._device_externally_off = False
+
+        def finished(_session, _reason):
+            if self._tone is not target:
+                return
+            self._tone = None
+            if self._in_use == name and self._last_state in _ACTIVE:
+                return
+            if managed:
+                self._start_auto_off_timer(name, device)
+
+        try:
+            if await self._set_power(device, on=True):
+                managed = True
+                # A device can accept power_on while it is still connecting.
+                async with asyncio.timeout(2):
+                    if SupportedFunction.IS_POWER_ON in device.supported_functions():
+                        while not await device.is_power_on():
+                            await asyncio.sleep(0.2)
+        except Exception as exc:
+            logger.debug("Could not confirm speaker test power (%s)", type(exc).__name__)
+        finally:
+            session.on_closed(finished)
 
     async def start(self):
         """Start the device automation module."""
@@ -131,7 +178,11 @@ class DeviceAutomation:
                     [ExtDeviceEventType.DevicePowerStateChanged]
                 ) as stream:
                     async for event in stream:
-                        if isinstance(event, DevicePowerStateChangedEvent):
+                        if isinstance(event, ReplayEvent):
+                            # The router publishes a snapshot when a new owner becomes ready.
+                            if self._last_state in _ACTIVE:
+                                await self._on_active()
+                        elif isinstance(event, DevicePowerStateChangedEvent):
                             if not event.power_on:
                                 await self._on_device_power_off()
                             else:
@@ -150,7 +201,7 @@ class DeviceAutomation:
         """Handle device power-off or input switch — stop playback immediately."""
         logger.info("Device powered off or input switched — stopping playback")
         self._device_externally_off = True
-        self._cancel_auto_off_timer()
+        self._cancel_auto_off_timer(self._device_name())
         try:
             current_state = await self.playqueue.get_playback_state()
             if current_state.state in (
@@ -174,6 +225,10 @@ class DeviceAutomation:
                     async for event in stream:
                         if isinstance(event, PlaybackStateChangedEvent):
                             await self._handle_playback_state_change(event.state)
+                        elif isinstance(event, ReplayEvent):
+                            playback = event.state.playback_state
+                            if self._last_state is not None or playback.state in _ACTIVE:
+                                await self._handle_playback_state_change(playback)
             except asyncio.CancelledError:
                 logger.debug("Device automation event listener cancelled")
                 raise
@@ -193,19 +248,10 @@ class DeviceAutomation:
         new_state = state.state
         logger.debug(f"Playback state changed: {self._last_state} -> {new_state}")
 
-        if new_state in (PlayerStateEnum.BUFFERING, PlayerStateEnum.PLAYING):
-            self._cancel_auto_off_timer(self._device_name())
-            # Only fire _on_active on the *transition* into the active group.
-            # Without this guard, BUFFERING → PLAYING (~600 ms apart on a fresh
-            # track) triggers power_on twice in quick succession; the first
-            # call has often not flipped the receiver fully on yet, so the
-            # second is_power_on() check returns False and we redundantly fire
-            # setPower=on again.
-            if self._last_state not in (
-                PlayerStateEnum.BUFFERING,
-                PlayerStateEnum.PLAYING,
-            ):
-                await self._on_active()
+        was_active = self._last_state in _ACTIVE
+        self._last_state = new_state
+        if new_state in _ACTIVE:
+            await self._on_active(resuming=not was_active)
 
         elif new_state in (PlayerStateEnum.PAUSED, PlayerStateEnum.STOPPED):
             name = self._in_use if self._in_use is not None else self._device_name()
@@ -214,46 +260,58 @@ class DeviceAutomation:
             )
             self._start_auto_off_timer(name, device)
 
-        self._last_state = new_state
-
-    async def _on_active(self):
-        """Handle transition to an active state (buffering or playing)."""
-        self._device_externally_off = False
+    async def _on_active(self, *, resuming: bool = False):
+        """Power up once per playback and output instance, including a replacement."""
         name = self._device_name()
+        device = self.device
+        self._cancel_auto_off_timer(name)
+        if not resuming and (device is None or device is self._in_use_device):
+            return
+        self._device_externally_off = False
         # Playback moved to a device we were not using — the previous one is
         # now idle, so let it power down on its own timer rather than leaving
         # it on forever because something else started playing.
         previous, previous_device = self._in_use, self._in_use_device
-        self._in_use, self._in_use_device = name, self.device
+        self._in_use, self._in_use_device = name, device
         if previous is not None and previous != name:
             self._start_auto_off_timer(previous, previous_device)
 
-        if not self.config.auto_power_on:
-            return
+        await self._set_power(device, on=True)
 
-        device = self._in_use_device
-        if device is None or not self._can(device, SupportedFunction.POWER_ON):
-            logger.debug("Device power on not available")
-            return
+    async def _set_power(
+        self, device: Optional[ExternalOutputDevice], *, on: bool
+    ) -> bool:
+        """Return whether a command was sent, so a test leaves an already-on amp alone."""
+        enabled = self.config.auto_power_on if on else self.config.auto_power_off
+        if not enabled or device is None:
+            return False
 
+        command = SupportedFunction.POWER_ON if on else SupportedFunction.POWER_OFF
         try:
-            if self._can(device, SupportedFunction.IS_POWER_ON):
-                is_on = await device.is_power_on()
-                if is_on:
-                    logger.debug("Device is already powered on")
-                    return
-
-            logger.info("Auto power on: Turning on device")
-            await device.power_on()
-
+            async with self._power_lock, asyncio.timeout(PLUGIN_CALL_TIMEOUT_S):
+                functions = device.supported_functions()
+                if command not in functions:
+                    return False
+                if SupportedFunction.IS_POWER_ON in functions:
+                    if await device.is_power_on() == on:
+                        return False
+                logger.info("Device automation: %s", command.value)
+                if on:
+                    await device.power_on()
+                else:
+                    await device.power_off()
+                return True
         except Exception as e:
-            logger.error(f"Failed to auto power on device: {e}", exc_info=True)
+            logger.warning("Device %s failed (%s)", command.value, type(e).__name__)
+            return False
 
     def _start_auto_off_timer(
         self, name: str, device: Optional[ExternalOutputDevice]
     ):
         """Start the auto-off grace period for one device."""
         if not self.config.auto_power_off or device is None:
+            return
+        if self._tone is not None and self._tone[0] == name:
             return
 
         timeout = self.config.auto_off_timeout_seconds
@@ -314,18 +372,7 @@ class DeviceAutomation:
                 self.config.auto_off_timeout_seconds,
                 name,
             )
-            if self._can(device, SupportedFunction.POWER_OFF):
-                try:
-                    if self._can(device, SupportedFunction.IS_POWER_ON):
-                        if not await device.is_power_on():
-                            logger.debug("Device is already powered off")
-                            return
-
-                    logger.info("Auto power off: Turning off device")
-                    await device.power_off()
-
-                except Exception as e:
-                    logger.error(f"Failed to auto power off device: {e}", exc_info=True)
+            await self._set_power(device, on=False)
 
         except asyncio.CancelledError:
             logger.debug("Auto-off timer cancelled")
@@ -335,7 +382,8 @@ class DeviceAutomation:
         finally:
             # Only the bookkeeping: a cancelled timer means playback resumed on
             # this device, so it stays the one in use.
-            self._auto_off_tasks.pop(name, None)
+            if self._auto_off_tasks.get(name) is asyncio.current_task():
+                self._auto_off_tasks.pop(name)
 
     def _cancel_auto_off_timer(self, name: Optional[str] = None):
         """Cancel pending power-offs — one device's, or every one."""

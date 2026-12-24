@@ -96,12 +96,15 @@ class TonePlayer:
         pool: SessionPool,
         release_playback: Callable[[str], Awaitable[Any]],
         *,
+        prepare_output: Optional[Callable[[PlaybackSession], Awaitable[None]]] = None,
         hold_s: float = _HOLD_S,
     ):
         self._registry = registry
         self._pool = pool
         self._release_playback = release_playback
+        self._prepare_output = prepare_output
         self._hold_s = hold_s
+        self._play_lock = asyncio.Lock()
         self._session: Optional[PlaybackSession] = None
         self._release_task: Optional[asyncio.Task] = None
 
@@ -115,10 +118,20 @@ class TonePlayer:
         not connected, RendererBusy when another Core has it, SessionOpenFailed
         or asyncio.TimeoutError when it does not answer.
         """
-        await self._release_playback(renderer_id)
-        session = await self._session_for(renderer_id)
-        await session.set_source(source_url, mime_type=TONE_MIME_TYPE)
-        self._arm_release()
+        # A second channel can arrive while the first is still waking the amp.
+        async with self._play_lock:
+            await self._release_playback(renderer_id)
+            session = await self._session_for(renderer_id)
+            try:
+                if session is not self._session:
+                    self._session = session
+                    if self._prepare_output is not None:
+                        await self._prepare_output(session)
+                await session.set_source(source_url, mime_type=TONE_MIME_TYPE)
+            except BaseException:
+                await session.close()
+                raise
+            self._arm_release()
         logger.info("Test tone (%s) on renderer %s", channel, renderer_id)
 
     async def shutdown(self) -> None:
@@ -139,10 +152,10 @@ class TonePlayer:
         session = await self._pool.open(renderer_id, announce=False)
         session.on_state(self._on_state)
         session.on_closed(self._on_closed)
-        self._session = session
         return session
 
     async def _close(self) -> None:
+        self._cancel_release()
         session, self._session = self._session, None
         if session is not None and session.state is not SessionState.CLOSED:
             await session.close(CloseReason.CLOSED_BY_SERVER)

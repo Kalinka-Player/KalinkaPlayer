@@ -100,6 +100,7 @@ class CoreRendererSettings:
         on_changed: Optional[Callable[[], Awaitable[None]]] = None,
         get_config: Optional[Callable[[str], Awaitable[dict]]] = None,
         reopen_output: Optional[Callable[[str], Awaitable[None]]] = None,
+        release_delegate: Optional[Callable[[str, str], Awaitable[None]]] = None,
     ):
         self._prefs = prefs
         # (module id, label) of every module a renderer can be mapped to.
@@ -107,6 +108,7 @@ class CoreRendererSettings:
         self._on_changed = on_changed
         self._get_config = get_config
         self._reopen_output = reopen_output
+        self._release_delegate = release_delegate
 
     def owns(self, path: str) -> bool:
         return path in (DEVICE_MODULE_PATH, REPLAYGAIN_PATH)
@@ -253,6 +255,9 @@ class CoreRendererSettings:
         self._prefs.set_volume_control(
             renderer_id, value if value != RENDERER_ITSELF else None
         )
+        # The old delegate's standby event must no longer reach playback.
+        if current != value and current != RENDERER_ITSELF and self._release_delegate:
+            await self._release_delegate(renderer_id, current)
         logger.info(
             "Renderer %s volume control: %s",
             renderer_id,

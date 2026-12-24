@@ -296,3 +296,28 @@ def test_the_generated_tone_uri_still_matches_what_renderers_parse():
     command = pb.Command()
     command.set_source.source.uri = tone_uri("right")
     assert command.set_source.source.uri == "tone://right?freq=440&duration_ms=3000"
+
+
+async def test_second_channel_waits_for_output_preparation(renderers, queue):
+    registry, pool, first, _ = renderers
+    started, ready = asyncio.Event(), asyncio.Event()
+
+    async def prepare(session):
+        assert session.renderer_id == "rid-a"
+        started.set()
+        await ready.wait()
+
+    player = TonePlayer(registry, pool, queue.release_renderer, prepare_output=prepare)
+    try:
+        async with asyncio.timeout(2):
+            left = asyncio.create_task(player.play("rid-a", "left", _tone("left")))
+            await started.wait()
+            right = asyncio.create_task(player.play("rid-a", "right", _tone("right")))
+            await asyncio.sleep(0)
+            assert _sources(first) == []
+            ready.set()
+            await asyncio.gather(left, right)
+            assert _sources(first) == [_tone("left"), _tone("right")]
+    finally:
+        ready.set()
+        await player.shutdown()

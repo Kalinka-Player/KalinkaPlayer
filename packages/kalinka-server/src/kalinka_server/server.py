@@ -144,6 +144,7 @@ from .renderer_prefs import RendererPreferences
 from .playqueue import ResumePoint
 from .renderer_registry import RendererRegistry, RendererUnavailable
 from .renderer_sessions import (
+    PlaybackSession,
     RendererBusy,
     SessionNotActive,
     SessionOpenFailed,
@@ -917,7 +918,15 @@ async def create_app(
     )
     arbiter = player_context.playback_arbiter
     assert arbiter is not None  # setup() always builds one
-    test_tone = TonePlayer(renderer_registry, renderer_sessions, arbiter.vacate)
+
+    async def _prepare_tone(session: PlaybackSession) -> None:
+        automation = internal_modules.device_automation
+        if automation is not None:
+            await automation.prepare_test_tone(session)
+
+    test_tone = TonePlayer(
+        renderer_registry, renderer_sessions, arbiter.vacate, prepare_output=_prepare_tone
+    )
     app.state.test_tone = test_tone
 
     @app.get("/queue/list")
@@ -1681,6 +1690,11 @@ async def create_app(
         await app.state.replaygain.refresh()
         await device_router.resync()
 
+    async def _release_delegate(renderer_id: str, name: str) -> None:
+        automation = internal_modules.device_automation
+        if automation is not None and renderer_registry.serving_id() == renderer_id:
+            await automation.release_delegate(name)
+
     core_renderer_settings = CoreRendererSettings(
         renderer_prefs,
         lambda: [
@@ -1689,6 +1703,7 @@ async def create_app(
         _output_settings_changed,
         renderer_configs.get,
         app.state.player_context.playqueue.reopen_output,
+        release_delegate=_release_delegate,
     )
 
     @app.get("/renderer/list")

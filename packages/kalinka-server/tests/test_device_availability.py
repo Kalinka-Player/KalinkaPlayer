@@ -9,8 +9,11 @@ import pytest
 from pydantic import Field
 
 from kalinka_plugin_sdk import DeviceVolume, ModuleHealthState, ModuleState, paths
+from kalinka_plugin_sdk.datamodel import PlaybackState, PlayerStateEnum
+from kalinka_plugin_sdk.events import PlaybackStateChangedEvent
 from kalinka_plugin_sdk.ext_device import SupportedFunction
 from kalinka_plugin_sdk.ext_device_events import (
+    DevicePowerStateChangedEvent,
     ExtDeviceEventType,
     ExtDeviceState,
     VolumeChangedEvent,
@@ -32,6 +35,7 @@ from tests.sim_renderer import SimRenderer
 class _Config(ModuleConfig):
     name: str = Field(default="delegate", frozen=True, exclude=True)
     enabled: bool = True
+    connected_input: str = "one"
 
 
 class _Delegate(OutputDevicePlugin):
@@ -47,9 +51,13 @@ class _Delegate(OutputDevicePlugin):
         if self.fail_setup:
             raise RuntimeError("Device unavailable")
         self.emitter = context.emitter
+        self.connected_input = context.config.connected_input
+        self.powered = False
+        self.switched_on = asyncio.Event()
+        self.switched_off = asyncio.Event()
         self.volume_reads = 0
         self.emitter.set_initial_state(
-            ExtDeviceState(power_on=True, volume=await self.get_volume())
+            ExtDeviceState(power_on=self.powered, volume=await self.get_volume())
         )
 
     def get_interface(self):
@@ -66,19 +74,25 @@ class _Delegate(OutputDevicePlugin):
         pass
 
     async def power_on(self):
-        pass
+        self.powered = True
+        self.switched_on.set()
+        self.emitter.dispatch(DevicePowerStateChangedEvent(power_on=True))
 
     async def power_off(self):
-        pass
+        self.powered = False
+        self.switched_off.set()
+        self.emitter.dispatch(DevicePowerStateChangedEvent(power_on=False))
 
     async def is_power_on(self):
-        return True
+        return self.powered
 
     def supported_functions(self):
         return [
             SupportedFunction.GET_VOLUME,
             SupportedFunction.SET_VOLUME,
             SupportedFunction.IS_POWER_ON,
+            SupportedFunction.POWER_ON,
+            SupportedFunction.POWER_OFF,
         ]
 
 
@@ -222,6 +236,167 @@ async def test_config_disable_and_reenable_resync_before_returning(isolated):
             )
             assert response.status_code == 200, response.text
             assert _volume(app).supported is enabled
+
+
+@pytest.mark.parametrize("state", [PlayerStateEnum.PLAYING, PlayerStateEnum.BUFFERING])
+async def test_input_change_transfers_power_without_stopping_playback(
+    isolated, monkeypatch, state
+):
+    app = await _app(isolated)
+    async with running(app) as client:
+        context = app.state.player_context
+        stop = AsyncMock()
+        monkeypatch.setattr(context.playqueue, "stop", stop)
+        playback = PlaybackState(state=state)
+        monkeypatch.setattr(
+            context.playqueue, "get_playback_state", AsyncMock(return_value=playback)
+        )
+        old = app.state.device_router.current()
+        context.playqueue_eventbus.dispatch(PlaybackStateChangedEvent(state=playback))
+        await asyncio.wait_for(old.switched_on.wait(), 2)
+
+        response = await client.put(
+            "/server/config",
+            json={
+                "schema_version": app.state.schema_version,
+                "changes": {"devices.delegate.connected_input": "two"},
+            },
+        )
+        assert response.status_code == 200, response.text
+        new = app.state.device_router.current()
+        assert new is not old and new.connected_input == "two"
+        assert not old.powered
+        await asyncio.wait_for(new.switched_on.wait(), 2)
+        stop.assert_not_awaited()
+
+
+async def test_a_late_delegate_powers_on_for_playback_already_under_way(
+    isolated, monkeypatch
+):
+    monkeypatch.setattr(_Delegate, "health", ModuleHealthState.WARNING)
+    app = await _app(isolated)
+    async with running(app):
+        plugin = player_setup.modules.prepared_devices["delegate"].plugin_instance
+        app.state.player_context.playqueue_eventbus.dispatch(
+            PlaybackStateChangedEvent(state=PlaybackState(state=PlayerStateEnum.PLAYING))
+        )
+        await asyncio.sleep(0.05)
+        assert not plugin.powered
+        plugin.health = ModuleHealthState.READY
+        await asyncio.wait_for(plugin.switched_on.wait(), 2)
+
+
+async def test_tone_powers_only_its_renderers_delegate_after_claiming_it(isolated):
+    app = await _app(isolated)
+    async with running(app) as client:
+        registry, sessions = app.state.renderer_registry, app.state.renderer_sessions
+        target = SimRenderer(registry, sessions, renderer_id="renderer")
+        other = SimRenderer(registry, sessions, renderer_id="other")
+        target.connect()
+        other.connect()
+        amp = app.state.device_router.current()
+        response = await client.post("/server/test_tone", json={"renderer_id": "other"})
+        assert response.status_code == 200
+        assert not amp.powered
+
+        registry.select("other")
+        target.accept = False
+        payload = {"renderer_id": "renderer", "channel": "left"}
+        response = await client.post("/server/test_tone", json=payload)
+        assert response.status_code == 409
+        assert not amp.powered
+
+        target.accept = True
+        response = await client.post("/server/test_tone", json=payload)
+        assert response.status_code == 200
+        assert amp.powered
+        assert registry.active_id() == "other"
+        assert target.commands[-1].set_source.source.uri.endswith("left.flac")
+
+
+@pytest.mark.parametrize("auto_on, already_on", [(True, True), (False, False)])
+async def test_tone_respects_existing_power_and_auto_power_preference(
+    isolated, monkeypatch, auto_on, already_on
+):
+    app = await _app(isolated)
+    registry, sessions = app.state.renderer_registry, app.state.renderer_sessions
+    target = SimRenderer(registry, sessions, "renderer")
+    target.connect()
+    amp = app.state.device_router.current()
+    amp.powered = already_on
+    app.state.config.device_automation.auto_power_on = auto_on
+    power_on = AsyncMock()
+    monkeypatch.setattr(amp, "power_on", power_on)
+    # Keep the queue's startup STOPPED and its existing standby timer elsewhere.
+    other = SimRenderer(registry, sessions, "other")
+    other.connect()
+    registry.select("other")
+    async with running(app) as client:
+        response = await client.post(
+            "/server/test_tone", json={"renderer_id": "renderer"}
+        )
+        assert response.status_code == 200
+        power_on.assert_not_awaited()
+        await app.state.test_tone.shutdown()
+        assert "delegate" not in server.internal_modules.device_automation._auto_off_tasks
+
+
+async def test_power_follows_the_serving_renderers_mapping_in_both_directions(
+    isolated, monkeypatch
+):
+    monkeypatch.setattr(PlayQueueImpl, "reopen_output", AsyncMock())
+    app = await _app(isolated)
+    async with running(app) as client:
+        registry, sessions = app.state.renderer_registry, app.state.renderer_sessions
+        for renderer_id in ("renderer", "other"):
+            SimRenderer(registry, sessions, renderer_id=renderer_id).connect()
+
+        async def assign(renderer_id, name):
+            response = await client.put(
+                f"/renderer/{renderer_id}/config",
+                json={"changes": {"core.output.device_module": name}},
+            )
+            assert response.status_code == 200, response.text
+
+        amp = app.state.device_router.current()
+        app.state.player_context.playqueue_eventbus.dispatch(
+            PlaybackStateChangedEvent(state=PlaybackState(state=PlayerStateEnum.PLAYING))
+        )
+        await asyncio.wait_for(amp.switched_on.wait(), 2)
+        amp.switched_on.clear()
+        await assign("other", "delegate")
+        await assign("other", "")
+        assert amp.powered
+        await assign("renderer", "")
+        assert not amp.powered
+        await assign("renderer", "delegate")
+        await asyncio.wait_for(amp.switched_on.wait(), 2)
+        assert amp.powered
+
+
+async def test_both_channels_share_one_wake_and_wait_for_power(isolated, monkeypatch):
+    app = await _app(isolated)
+    app.state.config.device_automation.auto_off_timeout_seconds = 1
+    sim = SimRenderer(
+        app.state.renderer_registry, app.state.renderer_sessions, "renderer"
+    )
+    sim.connect()
+    amp = app.state.device_router.current()
+    requested = asyncio.Event()
+    wake = AsyncMock(side_effect=requested.set)
+    monkeypatch.setattr(amp, "power_on", wake)
+    async with running(app) as client:
+        async with asyncio.timeout(4):
+            left = asyncio.create_task(client.post("/server/test_tone"))
+            await requested.wait()
+            assert not any(command.HasField("set_source") for command in sim.commands)
+            amp.powered = True
+            assert (await left).status_code == 200
+            right = await client.post("/server/test_tone", json={"channel": "right"})
+            assert right.status_code == 200
+            wake.assert_awaited_once()
+            sim.finish_current()
+            await amp.switched_off.wait()
 
 
 async def test_a_changed_mapping_reopens_the_output(isolated, monkeypatch):

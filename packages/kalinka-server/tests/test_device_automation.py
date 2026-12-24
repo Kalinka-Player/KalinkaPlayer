@@ -532,6 +532,23 @@ async def test_auto_off_resumes_after_device_powers_back_on(
         await automation.shutdown()
 
 
+async def test_reassigning_an_idle_device_keeps_its_standby_timer(
+    config, mock_playqueue, playqueue_eventbus, ext_device_eventbus, mock_device
+):
+    automation = await make_automation(
+        config, mock_playqueue, playqueue_eventbus, ext_device_eventbus, mock_device
+    )
+    try:
+        for state in (PlayerStateEnum.PLAYING, PlayerStateEnum.STOPPED):
+            await automation._handle_playback_state_change(PlaybackState(state=state))
+        timer = automation._auto_off_tasks["kalinka-renderer"]
+        await automation.release_delegate("kalinka-renderer")
+        assert automation._auto_off_tasks["kalinka-renderer"] is timer
+        mock_device.power_off.assert_not_awaited()
+    finally:
+        await automation.shutdown()
+
+
 async def test_a_forgotten_device_is_not_powered_off_by_its_timer(
     config, mock_playqueue, playqueue_eventbus, ext_device_eventbus, mock_device
 ):
@@ -549,12 +566,36 @@ async def test_a_forgotten_device_is_not_powered_off_by_its_timer(
         await asyncio.sleep(0.1)
         assert _pending(automation)
 
-        automation.forget("kalinka-renderer")
+        await automation.forget("kalinka-renderer")
 
         await asyncio.sleep(0.05)
         assert not _pending(automation)
         assert automation._in_use is None
         await asyncio.sleep(1.2)
+        mock_device.power_off.assert_not_awaited()
+    finally:
+        await automation.shutdown()
+
+
+async def test_power_replay_is_once_per_active_instance(
+    config, mock_playqueue, playqueue_eventbus, ext_device_eventbus, mock_device
+):
+    playqueue_eventbus.set_initial_state(make_playqueue_state(PlayerStateEnum.BUFFERING))
+    automation = await make_automation(
+        config, mock_playqueue, playqueue_eventbus, ext_device_eventbus, mock_device
+    )
+    try:
+        mock_device.power_on.assert_awaited_once()
+        ext_device_eventbus.set_initial_state(make_ext_device_state())
+        await automation._handle_playback_state_change(
+            PlaybackState(state=PlayerStateEnum.PLAYING)
+        )
+        await asyncio.sleep(0.05)
+        mock_device.power_on.assert_awaited_once()
+
+        mock_device.is_power_on.return_value = True
+        config.auto_power_off = False
+        await automation.forget("kalinka-renderer")
         mock_device.power_off.assert_not_awaited()
     finally:
         await automation.shutdown()
