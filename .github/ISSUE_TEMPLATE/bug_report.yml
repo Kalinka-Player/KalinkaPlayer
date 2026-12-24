@@ -15,6 +15,7 @@ body:
         - label: This is a server issue, not an app/UI issue
           required: true
   - type: textarea
+    id: what-happened
     attributes:
       label: What happened?
       description: What went wrong, and what did you expect instead?
@@ -29,6 +30,7 @@ body:
     validations:
       required: false
   - type: input
+    id: kalinka-server-version
     attributes:
       label: Kalinka server version
       placeholder: e.g. 3.0.0
