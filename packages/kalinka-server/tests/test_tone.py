@@ -98,15 +98,23 @@ async def test_the_tone_reaches_the_named_renderer(tones, renderers):
 
 
 async def test_both_channels_share_one_session(tones, renderers):
-    """left then right, two seconds apart: the second replaces the first."""
+    """The renderer plays both channels in order in a single session."""
     _registry, _pool, _first, second = renderers
 
     await tones.play("rid-b", "left", _tone("left"))
     session_id = second.session_id
     await tones.play("rid-b", "right", _tone("right"))
 
-    assert _sources(second) == [_tone("left"), _tone("right")]
+    assert _sources(second) == [_tone("left")]
+    assert second.commands[-1].enqueue_source.source.uri == _tone("right")
     assert second.session_id == session_id
+    assert second.current == "left"
+    assert second.queued == ["right"]
+    second.finish_current()
+    assert second.current == "right"
+    second.finish_current()
+    await asyncio.sleep(0.05)
+    assert second.session_id is None
 
 
 def test_an_unknown_channel_falls_back_to_both():
@@ -317,7 +325,12 @@ async def test_second_channel_waits_for_output_preparation(renderers, queue):
             assert _sources(first) == []
             ready.set()
             await asyncio.gather(left, right)
-            assert _sources(first) == [_tone("left"), _tone("right")]
+            assert _sources(first) == [_tone("left")]
+            assert first.commands[-1].enqueue_source.source.uri == _tone("right")
+            assert first.current == "left"
+            assert first.queued == ["right"]
+            first.finish_current()
+            assert first.current == "right"
     finally:
         ready.set()
         await player.shutdown()

@@ -11,8 +11,8 @@ target renderer is stopped first, deliberately and visibly, and the tone's
 session is closed as soon as the tone ends — the queue can claim the renderer
 again straight after.
 
-Two tones arrive per test, `left` then `right` two seconds apart. The second
-reuses the first's session, where set_source replaces what is sounding.
+Clients can request the right channel while the amplifier is still waking.
+Queue it behind the left channel so the renderer plays both in full.
 """
 
 from __future__ import annotations
@@ -106,6 +106,7 @@ class TonePlayer:
         self._hold_s = hold_s
         self._play_lock = asyncio.Lock()
         self._session: Optional[PlaybackSession] = None
+        self._last_channel: Optional[str] = None
         self._release_task: Optional[asyncio.Task] = None
 
     async def play(self, renderer_id: str, channel: str, source_url: str) -> None:
@@ -127,11 +128,15 @@ class TonePlayer:
                     self._session = session
                     if self._prepare_output is not None:
                         await self._prepare_output(session)
-                await session.set_source(source_url, mime_type=TONE_MIME_TYPE)
+                queued = self._last_channel == "left" and channel == "right"
+                self._last_channel = channel
+                send = session.enqueue_source if queued else session.set_source
+                await send(source_url, mime_type=TONE_MIME_TYPE, source_token=channel)
             except BaseException:
                 await session.close()
                 raise
-            self._arm_release()
+            if session is self._session:
+                self._arm_release(queued)
         logger.info("Test tone (%s) on renderer %s", channel, renderer_id)
 
     async def shutdown(self) -> None:
@@ -144,6 +149,7 @@ class TonePlayer:
             session is not None
             and session.renderer_id == renderer_id
             and session.state is SessionState.ACTIVE
+            and self._last_channel is not None
         ):
             return session
         # A tone still sounding on a different renderer, or a session that has
@@ -156,6 +162,7 @@ class TonePlayer:
 
     async def _close(self) -> None:
         self._cancel_release()
+        self._last_channel = None
         session, self._session = self._session, None
         if session is not None and session.state is not SessionState.CLOSED:
             await session.close(CloseReason.CLOSED_BY_SERVER)
@@ -167,18 +174,27 @@ class TonePlayer:
             return
         state = from_snapshot(snapshot)
         if state is not None and state.state in _DONE_STATES:
+            if (
+                state.state is AudioGraphNodeState.FINISHED
+                and snapshot.get("source_token") == "left"
+                and self._last_channel == "right"
+            ):
+                return
+            self._last_channel = None
             self._cancel_release()
-            detach(self._close())
+            detach(session.close())
 
     def _on_closed(self, session: PlaybackSession, reason: CloseReason) -> None:
         if session is self._session:
             self._session = None
+            self._last_channel = None
             self._cancel_release()
 
-    def _arm_release(self) -> None:
+    def _arm_release(self, queued: bool) -> None:
         self._cancel_release()
+        delay = self._hold_s + (TONE_DURATION_MS / 1000 if queued else 0)
         self._release_task = asyncio.get_running_loop().create_task(
-            self._release_after(self._hold_s)
+            self._release_after(delay)
         )
 
     async def _release_after(self, delay: float) -> None:

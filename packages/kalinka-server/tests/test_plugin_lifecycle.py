@@ -534,7 +534,8 @@ async def test_a_gone_package_leaves_nothing_behind(bus, fakes):
     fakes.storage.refresh.assert_awaited_once()
 
 
-async def test_a_device_being_unloaded_is_forgotten_by_automation(bus, fakes):
+@pytest.mark.parametrize("resuming", [True, False])
+async def test_a_device_being_unloaded_is_forgotten_by_automation(bus, fakes, resuming):
     instance = _Device()
     context = SimpleNamespace(
         config=_Config(name="amp"), listener=ScopedListener(bus, "amp"), plugin_id="amp"
@@ -548,9 +549,13 @@ async def test_a_device_being_unloaded_is_forgotten_by_automation(bus, fakes):
     )
     collection = PreparedModuleCollection(prepared_devices={"amp": prepared})
 
-    await _lifecycle(collection, fakes).unload("amp", gone=False)
+    lifecycle = _lifecycle(collection, fakes)
+    if resuming:
+        await lifecycle.suspend("amp")
+    else:
+        await lifecycle.unload("amp", gone=False)
 
-    fakes.automation.forget.assert_awaited_once_with("amp")
+    fakes.automation.forget.assert_awaited_once_with("amp", resuming=resuming)
     fakes.router.resync.assert_awaited()
     fakes.replaygain.refresh.assert_awaited()
     fakes.playqueue.drop_source.assert_not_awaited()

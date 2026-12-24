@@ -280,7 +280,8 @@ class DeviceAutomationConfig(BaseModel):
         default=60,
         title="Pause timeout",
         json_schema_extra={
-            "help": "Stop playback if paused for this many seconds (0 = disabled)",
+            "help": "Stop paused playback after this many seconds. Zero disables "
+            "the timer and all automatic power-off, including when switching devices.",
             "constraints": {"unit": "s"},
             **_SIMPLE,
         },

@@ -9,6 +9,7 @@ This module provides automatic device management features such as:
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from typing import Optional
 
 from kalinka_eventbus import EventBus
@@ -29,13 +30,22 @@ from kalinka_plugin_sdk.ext_device_events import (
 )
 
 from .config_model import DeviceAutomationConfig
-from .module_timeout import PLUGIN_CALL_TIMEOUT_S
 from .output_device_router import OutputDeviceRouter
 from .renderer_sessions import PlaybackSession
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
 _ACTIVE = (PlayerStateEnum.BUFFERING, PlayerStateEnum.PLAYING)
+_POWER_REQUEST_TIMEOUT_S = 6.0
+# A wake can involve three successive five-second requests for status, power and input.
+_WAKE_TIMEOUT_S = 16.0
+
+
+@dataclass
+class _TonePower:
+    name: str
+    device: Optional[ExternalOutputDevice]
+    managed: bool
 
 
 class DeviceAutomation:
@@ -81,7 +91,7 @@ class DeviceAutomation:
         # powered off later even if the active renderer has changed since.
         self._in_use: Optional[str] = None
         self._in_use_device: Optional[ExternalOutputDevice] = None
-        self._tone: Optional[tuple[str, ExternalOutputDevice]] = None
+        self._tone: Optional[_TonePower] = None
         self._power_lock = asyncio.Lock()
         self._stream_task: Optional[asyncio.Task] = None
         self._device_stream_task: Optional[asyncio.Task] = None
@@ -104,18 +114,23 @@ class DeviceAutomation:
         if self._in_use == name and self._last_state in _ACTIVE:
             await self.forget(name)
 
-    async def forget(self, name: str) -> None:
-        """Release the outgoing device after its events have been disconnected."""
+    async def forget(self, name: str, *, resuming: bool = False) -> None:
+        """Drop the outgoing instance. A reload leaves the amplifier playing."""
         self._cancel_auto_off_timer(name)
         outgoing = None
-        if self._tone is not None and self._tone[0] == name:
-            outgoing = self._tone[1]
-            self._tone = None
+        if self._tone is not None and self._tone.name == name:
+            if resuming:
+                self._tone.device = None
+            else:
+                if self._tone.managed:
+                    outgoing = self._tone.device
+                self._tone = None
         if self._in_use == name:
             if self._last_state in _ACTIVE:
                 outgoing = self._in_use_device
             self._in_use = self._in_use_device = None
-        await self._set_power(outgoing, on=False)
+        if not resuming:
+            await self._set_power(outgoing, on=False)
 
     async def prepare_test_tone(self, session: PlaybackSession) -> None:
         """Keep the test renderer's amplifier awake without taking over the queue."""
@@ -125,30 +140,36 @@ class DeviceAutomation:
         if target is None:
             return
         name, device = target
-        self._tone = target
         managed = name in self._auto_off_tasks or (
             self._in_use == name and self._last_state in _ACTIVE
         )
+        tone = _TonePower(name, device, managed)
+        self._tone = tone
         self._cancel_auto_off_timer(name)
         if name == self._device_name():
             self._device_externally_off = False
 
-        def finished(_session, _reason):
-            if self._tone is not target:
+        def finished(closed, _reason):
+            if self._tone is not tone:
                 return
             self._tone = None
+            if not tone.managed:
+                return
             if self._in_use == name and self._last_state in _ACTIVE:
                 return
-            if managed:
-                self._start_auto_off_timer(name, device)
+            if tone.device is None:
+                replacement = self._router.delegate_for(closed.renderer_id)
+                if replacement is None or replacement[0] != name:
+                    return
+                tone.device = replacement[1]
+            self._start_auto_off_timer(name, tone.device)
 
         try:
-            if await self._set_power(device, on=True):
-                managed = True
+            if await self._set_power(device, on=True, tone=tone):
                 # A device can accept power_on while it is still connecting.
                 async with asyncio.timeout(2):
                     if SupportedFunction.IS_POWER_ON in device.supported_functions():
-                        while not await device.is_power_on():
+                        while tone.device is device and not await device.is_power_on():
                             await asyncio.sleep(0.2)
         except Exception as exc:
             logger.debug("Could not confirm speaker test power (%s)", type(exc).__name__)
@@ -278,46 +299,82 @@ class DeviceAutomation:
 
         await self._set_power(device, on=True)
 
-    async def _set_power(
-        self, device: Optional[ExternalOutputDevice], *, on: bool
+    def _auto_off_enabled(self) -> bool:
+        return self.config.auto_power_off and self.config.auto_off_timeout_seconds > 0
+
+    @staticmethod
+    async def _needs_power_command(
+        device: ExternalOutputDevice, command: SupportedFunction, *, retry: bool
     ) -> bool:
-        """Return whether a command was sent, so a test leaves an already-on amp alone."""
-        enabled = self.config.auto_power_on if on else self.config.auto_power_off
+        functions = device.supported_functions()
+        if command not in functions:
+            return False
+        if SupportedFunction.IS_POWER_ON not in functions:
+            return not retry
+        async with asyncio.timeout(_POWER_REQUEST_TIMEOUT_S):
+            return await device.is_power_on() != (command is SupportedFunction.POWER_ON)
+
+    async def _set_power(
+        self,
+        device: Optional[ExternalOutputDevice],
+        *,
+        on: bool,
+        tone: Optional[_TonePower] = None,
+    ) -> bool:
+        """True once a command was attempted, even if the reply was lost."""
+        enabled = self.config.auto_power_on if on else self._auto_off_enabled()
         if not enabled or device is None:
             return False
 
         command = SupportedFunction.POWER_ON if on else SupportedFunction.POWER_OFF
-        try:
-            async with self._power_lock, asyncio.timeout(PLUGIN_CALL_TIMEOUT_S):
-                functions = device.supported_functions()
-                if command not in functions:
-                    return False
-                if SupportedFunction.IS_POWER_ON in functions:
-                    if await device.is_power_on() == on:
-                        return False
-                logger.info("Device automation: %s", command.value)
-                if on:
-                    await device.power_on()
-                else:
-                    await device.power_off()
-                return True
-        except Exception as e:
-            logger.warning("Device %s failed (%s)", command.value, type(e).__name__)
-            return False
+        timeout = _WAKE_TIMEOUT_S if on else _POWER_REQUEST_TIMEOUT_S
+        attempted = False
+        for retry in (False, True):
+            try:
+                async with self._power_lock:
+                    if not await self._needs_power_command(
+                        device, command, retry=retry
+                    ):
+                        break
+                    if tone is not None:
+                        if tone.device is not device or self._tone is not tone:
+                            break
+                        tone.managed = True
+                    elif on and (
+                        self._in_use_device is not device or self.device is not device
+                    ):
+                        break
+                    if retry:
+                        playback = self.playqueue_eventbus.get_snapshot().playback_state
+                        if playback.state not in _ACTIVE:
+                            break
+
+                    logger.info("Device automation: %s", command.value)
+                    attempted = True
+                    async with asyncio.timeout(timeout):
+                        if on:
+                            await device.power_on()
+                        else:
+                            await device.power_off()
+                    break
+            except Exception as exc:
+                logger.warning(
+                    "Device %s failed (%s)", command.value, type(exc).__name__
+                )
+                if not on or tone is not None or self.device is not device:
+                    break
+        return attempted
 
     def _start_auto_off_timer(
         self, name: str, device: Optional[ExternalOutputDevice]
     ):
         """Start the auto-off grace period for one device."""
-        if not self.config.auto_power_off or device is None:
+        if not self._auto_off_enabled() or device is None:
             return
-        if self._tone is not None and self._tone[0] == name:
+        if self._tone is not None and self._tone.name == name:
             return
 
         timeout = self.config.auto_off_timeout_seconds
-        if timeout <= 0:
-            logger.debug("Auto-off timeout disabled")
-            return
 
         # Only for the device currently in charge: one playback has moved away
         # from is idle regardless of why the current one went quiet.
