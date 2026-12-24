@@ -239,10 +239,12 @@ async def test_config_disable_and_reenable_resync_before_returning(isolated):
 
 
 @pytest.mark.parametrize("state", [PlayerStateEnum.PLAYING, PlayerStateEnum.BUFFERING])
-async def test_input_change_transfers_power_without_stopping_playback(
-    isolated, monkeypatch, state
+@pytest.mark.parametrize("auto_on", [True, False])
+async def test_input_change_reapplies_power_without_standby_or_stopping_playback(
+    isolated, monkeypatch, state, auto_on
 ):
     app = await _app(isolated)
+    app.state.config.device_automation.auto_power_on = auto_on
     async with running(app) as client:
         context = app.state.player_context
         stop = AsyncMock()
@@ -252,8 +254,12 @@ async def test_input_change_transfers_power_without_stopping_playback(
             context.playqueue, "get_playback_state", AsyncMock(return_value=playback)
         )
         old = app.state.device_router.current()
+        old.powered = not auto_on
         context.playqueue_eventbus.dispatch(PlaybackStateChangedEvent(state=playback))
-        await asyncio.wait_for(old.switched_on.wait(), 2)
+        async with asyncio.timeout(2):
+            while server.internal_modules.device_automation._in_use_device is not old:
+                await asyncio.sleep(0.01)
+        assert old.powered
 
         response = await client.put(
             "/server/config",
@@ -265,9 +271,29 @@ async def test_input_change_transfers_power_without_stopping_playback(
         assert response.status_code == 200, response.text
         new = app.state.device_router.current()
         assert new is not old and new.connected_input == "two"
-        assert not old.powered
-        await asyncio.wait_for(new.switched_on.wait(), 2)
+        assert old.powered
+        assert not old.switched_off.is_set()
+        async with asyncio.timeout(2):
+            while server.internal_modules.device_automation._in_use_device is not new:
+                await asyncio.sleep(0.01)
+        assert new.switched_on.is_set() == auto_on
         stop.assert_not_awaited()
+
+
+async def test_failed_plugin_update_leaves_the_playing_amp_on(isolated):
+    app = await _app(isolated)
+    async with running(app):
+        amp = app.state.device_router.current()
+        app.state.player_context.playqueue_eventbus.dispatch(
+            PlaybackStateChangedEvent(
+                state=PlaybackState(state=PlayerStateEnum.PLAYING)
+            )
+        )
+        await asyncio.wait_for(amp.switched_on.wait(), 2)
+        await app.state.plugin_lifecycle.suspend("delegate")
+        await app.state.plugin_lifecycle.abandon("delegate", "Update failed")
+        assert amp.powered
+        assert not amp.switched_off.is_set()
 
 
 async def test_a_late_delegate_powers_on_for_playback_already_under_way(
@@ -374,7 +400,43 @@ async def test_power_follows_the_serving_renderers_mapping_in_both_directions(
         assert amp.powered
 
 
-async def test_both_channels_share_one_wake_and_wait_for_power(isolated, monkeypatch):
+@pytest.mark.parametrize("reload", [True, False])
+@pytest.mark.parametrize("already_on", [True, False])
+async def test_only_unloading_an_amp_woken_by_the_test_sends_standby(
+    isolated, reload, already_on
+):
+    app = await _app(isolated)
+    registry, sessions = app.state.renderer_registry, app.state.renderer_sessions
+    SimRenderer(registry, sessions, "renderer").connect()
+    amp = app.state.device_router.current()
+    amp.powered = already_on
+    SimRenderer(registry, sessions, "other").connect()
+    registry.select("other")
+    async with running(app) as client:
+        response = await client.post(
+            "/server/test_tone", json={"renderer_id": "renderer"}
+        )
+        assert response.status_code == 200
+        assert amp.powered
+        change = {"connected_input": "two"} if reload else {"enabled": False}
+        response = await client.put(
+            "/server/config",
+            json={
+                "schema_version": app.state.schema_version,
+                "changes": {f"devices.delegate.{k}": v for k, v in change.items()},
+            },
+        )
+        assert response.status_code == 200
+        assert amp.powered == (reload or already_on)
+        await app.state.test_tone.shutdown()
+        timers = server.internal_modules.device_automation._auto_off_tasks
+        assert ("delegate" in timers) == (reload and not already_on)
+
+
+@pytest.mark.parametrize("timed_out", [False, True])
+async def test_both_channels_share_one_wake_and_wait_for_power(
+    isolated, monkeypatch, timed_out
+):
     app = await _app(isolated)
     app.state.config.device_automation.auto_off_timeout_seconds = 1
     sim = SimRenderer(
@@ -383,18 +445,31 @@ async def test_both_channels_share_one_wake_and_wait_for_power(isolated, monkeyp
     sim.connect()
     amp = app.state.device_router.current()
     requested = asyncio.Event()
-    wake = AsyncMock(side_effect=requested.set)
+    monkeypatch.setattr("kalinka_server.device_automation._WAKE_TIMEOUT_S", 0.02)
+
+    async def request_power():
+        requested.set()
+        if timed_out:
+            await asyncio.Event().wait()
+
+    wake = AsyncMock(side_effect=request_power)
     monkeypatch.setattr(amp, "power_on", wake)
     async with running(app) as client:
         async with asyncio.timeout(4):
-            left = asyncio.create_task(client.post("/server/test_tone"))
+            left = asyncio.create_task(
+                client.post("/server/test_tone", json={"channel": "left"})
+            )
             await requested.wait()
+            await asyncio.sleep(0.05)
             assert not any(command.HasField("set_source") for command in sim.commands)
             amp.powered = True
             assert (await left).status_code == 200
             right = await client.post("/server/test_tone", json={"channel": "right"})
             assert right.status_code == 200
             wake.assert_awaited_once()
+            sim.finish_current()
+            assert sim.current == "right"
+            assert not amp.switched_off.is_set()
             sim.finish_current()
             await amp.switched_off.wait()
 

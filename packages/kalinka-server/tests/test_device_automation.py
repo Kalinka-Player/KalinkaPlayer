@@ -577,6 +577,97 @@ async def test_a_forgotten_device_is_not_powered_off_by_its_timer(
         await automation.shutdown()
 
 
+@pytest.mark.parametrize("handoff", [False, True])
+async def test_zero_timeout_disables_standby_on_unload_and_handoff(
+    config,
+    mock_playqueue,
+    playqueue_eventbus,
+    ext_device_eventbus,
+    mock_device,
+    handoff,
+):
+    config.auto_off_timeout_seconds = 0
+    automation = await make_automation(
+        config, mock_playqueue, playqueue_eventbus, ext_device_eventbus, mock_device
+    )
+    try:
+        await automation._handle_playback_state_change(
+            PlaybackState(state=PlayerStateEnum.PLAYING)
+        )
+        mock_device.is_power_on.return_value = True
+        release = automation.release_delegate if handoff else automation.forget
+        await release("kalinka-renderer")
+        mock_device.power_off.assert_not_awaited()
+    finally:
+        await automation.shutdown()
+
+
+async def test_slow_wake_can_finish_selecting_the_input(
+    config, mock_playqueue, playqueue_eventbus, ext_device_eventbus, mock_device
+):
+    selected = asyncio.Event()
+
+    async def slow_wake():
+        await asyncio.sleep(3.1)
+        selected.set()
+
+    mock_device.power_on.side_effect = slow_wake
+    automation = await make_automation(
+        config, mock_playqueue, playqueue_eventbus, ext_device_eventbus, mock_device
+    )
+    try:
+        await automation._handle_playback_state_change(
+            PlaybackState(state=PlayerStateEnum.PLAYING)
+        )
+        assert selected.is_set()
+        mock_device.power_on.assert_awaited_once()
+    finally:
+        await automation.shutdown()
+
+
+@pytest.mark.parametrize(
+    "already_on, stopped, requests",
+    [(True, False, 1), (False, False, 2), (False, True, 1)],
+)
+async def test_uncertain_playback_wake_rechecks_before_retrying(
+    config,
+    mock_playqueue,
+    playqueue_eventbus,
+    ext_device_eventbus,
+    mock_device,
+    already_on,
+    stopped,
+    requests,
+):
+    async def wake():
+        if mock_device.power_on.await_count == 1:
+            if stopped:
+                playqueue_eventbus.dispatch(
+                    PlaybackStateChangedEvent(
+                        state=PlaybackState(state=PlayerStateEnum.STOPPED)
+                    )
+                )
+            raise TimeoutError()
+
+    mock_device.power_on.side_effect = wake
+    mock_device.is_power_on.side_effect = [False, already_on]
+    automation = await make_automation(
+        config, mock_playqueue, playqueue_eventbus, ext_device_eventbus, mock_device
+    )
+    try:
+        playqueue_eventbus.dispatch(
+            PlaybackStateChangedEvent(
+                state=PlaybackState(state=PlayerStateEnum.PLAYING)
+            )
+        )
+        async with asyncio.timeout(1):
+            while mock_device.is_power_on.await_count < 2:
+                await asyncio.sleep(0.01)
+        assert mock_device.power_on.await_count == requests
+    finally:
+        await automation.shutdown()
+
+
 async def test_power_replay_is_once_per_active_instance(
     config, mock_playqueue, playqueue_eventbus, ext_device_eventbus, mock_device
 ):
