@@ -2361,12 +2361,8 @@ class LocalFilesInputModule(InputModule):
             name=artist_display_name(artist["name"]),
             album_count=artist.get("album_count") or None,
             loose_track_count=artist.get("loose_track_count") or None,
+            image=self._get_artist_image_urls(artist),
         )
-
-        # Add image if available
-        image_path = self._get_artist_image_urls(artist["id"])
-        if image_path:
-            artist_obj.image = image_path
 
         sections_obj = [
             BrowseItem(
@@ -2490,15 +2486,13 @@ class LocalFilesInputModule(InputModule):
         """Track-level cover: a single on unknown_album carries its own art."""
         return self._resource_image_urls("track", track.get("image_url"))
 
-    def _get_artist_image_urls(self, artist_id: str) -> Optional[CoverImage]:
+    def _get_artist_image_urls(self, artist: Dict) -> Optional[CoverImage]:
         """An artist's picture, or a mosaic of its covers when no source had
         one."""
-        artist = self.db_manager.get_artist_by_id(artist_id)
-        if artist is None:
-            return None
         own = self._resource_image_urls("artist", artist.get("image_url"))
         if own is not None:
             return own
+        artist_id = artist["id"]
         covers = self._covers_of_artist(artist_id)
         return self._artist_covers.cover_of(artist_id, covers) if covers else None
 

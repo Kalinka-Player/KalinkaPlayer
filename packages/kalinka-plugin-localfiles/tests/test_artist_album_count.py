@@ -42,21 +42,25 @@ def _seed(db_path: str) -> None:
 
 
 @pytest.fixture
-def db(tmp_path):
-    cfg = LocalFilesConfig(
+def config(tmp_path):
+    return LocalFilesConfig(
         db_path=str(tmp_path / "test.db"),
         artwork_path=str(tmp_path / "artwork"),
     )
-    asyncio.run(init_db(cfg.db_path))
-    _seed(cfg.db_path)
-    return LocalFilesInputModuleDb(cfg)
+
+
+@pytest.fixture
+def db(config):
+    asyncio.run(init_db(config.db_path))
+    _seed(config.db_path)
+    return LocalFilesInputModuleDb(config)
 
 
 class _NoArtwork:
     """Enough db for the browse item: it looks up an image, finds none."""
 
-    def get_artist_by_id(self, artist_id):
-        return None
+    def get_artist_covers(self, artist_id, limit):
+        return []
 
 
 def _by_name(rows):
@@ -69,6 +73,17 @@ def test_artist_listing_counts_albums(db):
     assert counts["Air"] == 2
     assert counts["Queen"] == 1
     assert counts["Loose Ends"] == 0
+
+
+def test_browsing_artist_artwork_does_not_repeat_the_counts(config, db, monkeypatch):
+    def unexpected_lookup(artist_id):
+        pytest.fail(f"Listing already fetched {artist_id}")
+
+    monkeypatch.setattr(db, "get_artist_by_id", unexpected_lookup)
+    module = LocalFilesInputModule(config, db)
+    page = module._browse_kind("artist", 0, 50)
+    loose = next(item.artist for item in page.items if item.name == "Loose Ends")
+    assert loose.loose_track_count == 1
 
 
 def test_artist_search_counts_albums(db):

@@ -573,7 +573,7 @@ class TestTheMosaic:
             _cover(artwork, "album", f"album_000000000000000{index}", colour)
         _cover(artwork, "track", "track_00000000000000f1", (255, 255, 0))
 
-        image = module._get_artist_image_urls(ABBA)
+        image = module._artist_get(ABBA).artist.image
         resource = image.large.split("?", 1)[0].removeprefix("/resource/")
 
         assert resource.startswith(f"artist-mosaic/{ABBA}/")
@@ -584,7 +584,7 @@ class TestTheMosaic:
     def test_one_cover_is_shown_alone(self, config, module):
         _cover(config.artwork_path, "album", "album_0000000000000002", (255, 0, 0))
 
-        image = module._get_artist_image_urls(ABBA)
+        image = module._artist_get(ABBA).artist.image
 
         assert image.large.startswith(
             "/resource/album/album_0000000000000002_large.jpg"
@@ -596,12 +596,12 @@ class TestTheMosaic:
         with sqlite3.connect(config.db_path) as conn:
             conn.execute("UPDATE artists SET image_url = ? WHERE id = ?", (ABBA, ABBA))
 
-        image = module._get_artist_image_urls(ABBA)
+        image = module._artist_get(ABBA).artist.image
 
         assert image.large.startswith(f"/resource/artist/{ABBA}_large.jpg")
 
     def test_an_artist_with_no_covers_at_all_has_no_image(self, config, module):
-        assert module._get_artist_image_urls(ABBA) is None
+        assert module._artist_get(ABBA).artist.image is None
 
     def test_a_mosaic_named_for_covers_the_artist_lacks_is_not_made(
         self, config, module
