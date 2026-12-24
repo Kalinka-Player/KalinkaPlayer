@@ -22,7 +22,7 @@ import gc
 import hashlib
 import logging
 import os
-from typing import TYPE_CHECKING, BinaryIO, Optional
+from typing import TYPE_CHECKING, BinaryIO, Callable, Iterable, Iterator, Optional
 
 import numpy as np
 from kalinka_plugin_sdk.downloads import download_file
@@ -331,6 +331,21 @@ def _load_audio_fragments(audio: BinaryIO):
         return
 
 
+def sampled_fragments(
+    duration_s: float, read: Callable[[float, float, int], np.ndarray]
+) -> Iterator[np.ndarray]:
+    """The fragments ``_load_audio_fragments`` would yield, of a track that is
+    decoded elsewhere.
+
+    @param read Takes a start and a length in seconds and a sample rate, and
+        returns that stretch as mono float32. What it raises passes through.
+    """
+    for start_s in _fragment_starts_s(duration_s):
+        samples = read(start_s, _FRAGMENT_SECONDS, _SAMPLE_RATE)
+        if samples.size:
+            yield _pad_or_crop(_quantize(samples))
+
+
 # ---------------------------------------------------------------------------
 # ClapOnnxModel
 # ---------------------------------------------------------------------------
@@ -557,12 +572,22 @@ class ClapOnnxModel:
     def get_audio_embedding(self, audio: BinaryIO) -> Optional[np.ndarray]:
         """Compute 512-dim audio embedding. Returns None on failure.
 
+        @param audio A seekable binary stream of the track, opened by
+            whichever storage holds it.
+        """
+        return self.embed_fragments(_load_audio_fragments(audio), _describe(audio))
+
+    def embed_fragments(
+        self, fragments: Iterable[np.ndarray], name: str
+    ) -> Optional[np.ndarray]:
+        """Compute 512-dim audio embedding. Returns None on failure.
+
         Long enough tracks are sampled at multiple fragments and the
         per-fragment embeddings are averaged before returning. The
         caller is expected to L2-normalise the result.
 
-        @param audio A seekable binary stream of the track, opened by
-            whichever storage holds it.
+        @param fragments 10 s of mono/48 kHz audio each.
+        @param name What to call the track in a log line.
 
         We only accumulate the 512-float embedding vectors (≈ 2 KB
         each), never the raw fragment waveforms — the audio loader
@@ -574,7 +599,7 @@ class ClapOnnxModel:
         accum: Optional[np.ndarray] = None
         n_fragments = 0
 
-        for waveform in _load_audio_fragments(audio):
+        for waveform in fragments:
             try:
                 result = self._audio_session.run(
                     None, {"waveform": waveform[np.newaxis, :]}
@@ -584,7 +609,7 @@ class ClapOnnxModel:
             except Exception as e:
                 logger.warning(
                     "ONNX audio inference failed for %s (fragment %d): %s",
-                    _describe(audio), n_fragments, e,
+                    name, n_fragments, e,
                 )
                 continue
             finally:

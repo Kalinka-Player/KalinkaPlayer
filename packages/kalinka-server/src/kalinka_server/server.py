@@ -72,6 +72,7 @@ from .config_secrets import secret_values
 from .content_route import register_content_route
 from .live_audio import register_live_audio_route
 from .repackaged_sources import register_repackaged_route
+from .transcoder_settings import register_transcoder_options
 from .demo_mode import (
     DEMO_QUEUE,
     DemoReadOnlyGate,
@@ -307,6 +308,8 @@ async def lifespan(app: FastAPI):
             app.state.player_context.live_audio.close()
         if app.state.player_context.repackaged is not None:
             await app.state.player_context.repackaged.close()
+        if app.state.player_context.transcoded is not None:
+            await app.state.player_context.transcoded.close()
 
         app.state.player_context.playqueue_eventbus.close()
         await save_state(app.state.player_context.playqueue_eventbus)
@@ -637,6 +640,7 @@ async def create_app(
     app.state.renderer_configs = renderer_configs
     app.state.renderer_upgrades = renderer_upgrades
     app.state.transcoder = TranscoderClient()
+    app.state.transcoder.start()
 
     player_context = await setup(
         config,
@@ -645,6 +649,7 @@ async def create_app(
         renderer_prefs,
         renderer_sessions,
         output_capabilities,
+        app.state.transcoder,
         app.state.overrides_file,
     )
     logger.info("Input modules found: %s", list(modules.prepared_input_modules.keys()))
@@ -832,6 +837,7 @@ async def create_app(
             modules.prepared_input_modules, modules.prepared_devices,
         )
         app.state.options_registry = OptionsRegistry()
+        register_transcoder_options(app.state.options_registry)
         app.state.page_banners = page_banners(config)
         ok_in = {
             name: m.plugin_context.config

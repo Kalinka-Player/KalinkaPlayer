@@ -2,7 +2,6 @@
 
 #include "SmbInputNode.h"
 #include "dsp/DspStage.h"
-#include "dsp/dsd/DsdGainSetting.h"
 #include "dsp/dsd/DsdPcmRate.h"
 #include "dsp/dsd/DsdToPcmProcessor.h"
 
@@ -63,14 +62,21 @@ Transcode::Transcode(const TranscodeRequest &request, std::stop_token stop)
   double gain = 1.0;
   const auto original = heldFormat();
   described.source = original.format;
+  if (original.streamSize && source.output()->canSeek())
+    described.lastStartOffsetMs =
+        (original.streamSize * 1000 - 1) / original.format.sampleRate;
   auto frames = framesLeft(request, original);
   if (const auto &format = original.format; isDsd(format.sampleFormat)) {
+    const auto &wanted = request.output.dsd;
+    auto multiple = wanted.rateMultiple;
+    if (!multiple)
+      multiple =
+          directMultiple(format.dsdSampleRate, request.output.sampleRate);
     dsd = std::make_shared<DspStage>(std::make_shared<DsdToPcmProcessor>(
-        std::vector<StreamAudioFormat>{},
-        directMultiple(format.dsdSampleRate, request.output.sampleRate)));
+        std::vector<StreamAudioFormat>{}, multiple, wanted.filter));
     dsd->connectTo(source.output());
     decoded = dsd;
-    gain = std::pow(10.0, dsdGainDb("safe") / 20.0);
+    gain = std::pow(10.0, wanted.gainDb / 20.0);
     await(1, stop);
     described.path.steps = dsd->describe(format).steps;
   }
@@ -79,6 +85,10 @@ Transcode::Transcode(const TranscodeRequest &request, std::stop_token stop)
     throw std::runtime_error("Unsupported DSD rate");
   if (frames && dsd)
     *frames /= original.format.sampleRate / info.format.sampleRate;
+  if (request.lengthMs)
+    framesWanted = uint64_t(*request.lengthMs) * info.format.sampleRate / 1000;
+  if (frames)
+    frames = std::min(*frames, framesWanted);
   frameBytes = sampleSize(info.format.sampleFormat) * info.format.channels;
 
   const auto output = outputFormat(request.output, info.format);
@@ -101,7 +111,9 @@ Transcode::~Transcode() {
 
 bool Transcode::next(std::vector<uint8_t> &out, std::stop_token stop) {
   samples.clear();
-  auto held = await(kBlockFrames * frameBytes, stop);
+  const auto block =
+      size_t(std::min<uint64_t>(kBlockFrames, framesWanted)) * frameBytes;
+  auto held = block ? await(block, stop) : 0;
   held -= held % frameBytes;
   if (!held) {
     converter->finish(samples);
@@ -109,8 +121,9 @@ bool Transcode::next(std::vector<uint8_t> &out, std::stop_token stop) {
     encoder->finish(out);
     return false;
   }
-  pcm.resize(std::min(held, kBlockFrames * frameBytes));
+  pcm.resize(std::min(held, block));
   const auto got = decoded->read(pcm.data(), pcm.size());
+  framesWanted -= got / frameBytes;
   converter->process(std::span(pcm).first(got), samples);
   encoder->encode(samples, out);
   return true;

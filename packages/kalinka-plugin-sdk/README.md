@@ -226,7 +226,7 @@ A `TrackSource` says where the audio is:
 
 | Field | Meaning |
 |---|---|
-| `source` | `DirectUrl` for an absolute URL that supports range requests, or `ModuleAsset` for content the server should serve for you |
+| `source` | `DirectUrl` for an absolute URL that supports range requests, `ModuleAsset` for content the server should serve for you, or `SmbUrl` for a file on a network share, which plays only while the server's transcoder is running |
 | `format` | Selects the decoder: `audio/flac`, `audio/mp4`, or `application/dash+xml` for DASH |
 | `audio_codec` | The codec to display, such as `flac` or `aac`. Leave it out if you do not know it. Never change `format` to fix a label. |
 | `disc_image` | For a CUE track: the shared file and the track's frame range |
@@ -495,6 +495,25 @@ If your module's pages are themselves folders, implement `StorageBacked` and ret
 
 **Text embeddings.** Use the shared model in `context.embedder` and do not load your own. Its packages may not be installed: `missing_runtime()` names the missing ones, which you offer as optional packages. On a server before SDK 3.12 the method does not exist, so look it up with `getattr`.
 
+**Decoding audio.** To analyse music, ask `context.transcoder` for samples instead of bundling a decoder. It reads files, `http` addresses and SMB shares, in every format the renderer plays, DSD included:
+
+```python
+from contextlib import aclosing
+from kalinka_plugin_sdk import TranscodeOutput, TranscodeSource
+
+source = TranscodeSource("file:///music/a.dsf", "audio/dsd", start_offset_ms=60_000, length_ms=10_000)
+output = TranscodeOutput("audio/wav", sample_rate_hz=48_000, channels=1, bits_per_sample=32)
+async with aclosing(await context.transcoder.open(source, output)) as audio:
+    ...  # GET audio.url
+```
+
+- Each track is converted as its own `TranscodeOutput` says, whatever the user's transcoder settings are.
+- For fragments of a track, open one stream for each, with an offset and a length. They decode side by side.
+- Start reading a stream as soon as it is open: one nobody reads within 30 seconds is closed.
+- Close a stream as soon as you have read it: the transcoder runs only a few at a time, and playback needs it too.
+- The address works on the server's machine only, a worker process of yours included.
+- `context.transcoder` is `None` on an older server. The transcoder may also not be running: `available` says so, and `open()` then raises `TranscoderUnavailable`. Have a fallback, or say what is missing in `get_state()`.
+
 **Downloads.** `downloads.download_file(url, dest)` fetches a model or an index. It replaces `dest` only when the download is complete, and returns `False` after logging the reason if it fails. It blocks, so run it in an executor.
 
 ## SDK versions
@@ -530,6 +549,7 @@ Declare the oldest version you need in both `REQUIRES_SDK` and your package's de
 | 3.28 | Track format fields, `FIXED_TRACK_FORMAT` |
 | 3.29 | `file_path`, `folder_id`, `DiscImage` |
 | 3.30 | Letter index |
+| 3.31 | `context.transcoder`, `SmbUrl` |
 
 ## Contributing
 

@@ -1,12 +1,16 @@
 """Whether a renderer can be sent a source, going by what it says it decodes."""
 
 from kalinka_plugin_sdk.direct_playback import OutputCapabilities
-from kalinka_plugin_sdk.inputmodule import DirectUrl, TrackSource
+from kalinka_plugin_sdk.inputmodule import DirectUrl, SmbUrl, TrackSource
 from kalinka_plugin_sdk.live_audio import LiveAudioRef, LivePolicy
-from kalinka_server.media_formats import FLAC, MP4, MediaFormat, PlayableFormats
+from kalinka_server.media_formats import FLAC, MP4, WAV, MediaFormat, PlayableFormats
 from kalinka_server.renderer_capabilities import RendererCapabilities
 from kalinka_server.renderer_registry import RendererRecord
-from kalinka_server.source_delivery import repackaged_format, unplayable_reason
+from kalinka_server.source_delivery import (
+    repackaged_format,
+    transcoded_format,
+    unplayable_reason,
+)
 
 BROWSER = PlayableFormats((MediaFormat(FLAC), MediaFormat(MP4, ("aac", "flac"))))
 
@@ -141,3 +145,57 @@ def test_a_sequential_source_is_never_repackaged():
         source=DirectUrl(url="http://example/live.mpd"), format=DASH, sequential=True
     )
     assert repackaged_format(sequential, _renderer()) is None
+
+
+SHARED = TrackSource(source=SmbUrl(url="smb://nas/music/a.flac"), format="flac")
+
+
+def test_what_the_renderer_plays_is_never_transcoded():
+    assert transcoded_format(_source("flac"), _renderer(), FLAC) is None
+    assert transcoded_format(_source("audio/webm"), _renderer(), FLAC) is None
+
+
+def test_what_it_does_not_play_is_transcoded_to_the_preferred_format():
+    both = _renderer(PlayableFormats((MediaFormat(FLAC), MediaFormat(WAV))))
+    assert transcoded_format(_source("audio/x-dsf"), both, FLAC) == FLAC
+    assert transcoded_format(_source("audio/x-dsf"), both, WAV) == WAV
+
+
+def test_the_other_format_stands_in_for_one_the_renderer_does_not_play():
+    only_wav = _renderer(PlayableFormats((MediaFormat(WAV),)))
+    assert transcoded_format(_source("flac"), only_wav, FLAC) == WAV
+    assert transcoded_format(_source("audio/x-dsf"), _renderer(), WAV) == FLAC
+
+
+def test_a_renderer_that_plays_neither_is_not_helped():
+    mp3 = _renderer(PlayableFormats((MediaFormat("audio/mpeg"),)))
+    assert transcoded_format(_source("flac"), mp3, FLAC) is None
+
+
+def test_a_codec_the_transcoder_does_not_decode_is_not_sent_to_it():
+    for container in ("audio/ogg", "audio/mp4", DASH):
+        assert transcoded_format(_source(container, "opus"), _renderer(), FLAC) is None
+    assert transcoded_format(_source("audio/ogg", "vorbis"), _renderer(), FLAC) == FLAC
+    assert transcoded_format(_source("audio/mp4", "alac"), _renderer(), FLAC) == FLAC
+
+
+def test_repackaging_comes_before_transcoding():
+    assert transcoded_format(_source(DASH, "flac"), _renderer(), FLAC) is None
+    flac_only = _renderer(PlayableFormats((MediaFormat(FLAC),)))
+    assert transcoded_format(_source(DASH, "flac"), flac_only, FLAC) == FLAC
+
+
+def test_a_network_share_takes_the_transcoder_whatever_the_renderer_plays():
+    assert transcoded_format(SHARED, _renderer(), FLAC) == FLAC
+    assert transcoded_format(SHARED, _renderer(capable=False), WAV) == WAV
+    assert (
+        unplayable_reason(SHARED, _renderer(capable=False))
+        == "This browser cannot read a network share without the transcoder"
+    )
+
+
+def test_a_sequential_source_is_never_transcoded():
+    sequential = TrackSource(
+        source=DirectUrl(url="http://example/live"), format="audio/ogg", sequential=True
+    )
+    assert transcoded_format(sequential, _renderer(), FLAC) is None

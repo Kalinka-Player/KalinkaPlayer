@@ -122,6 +122,64 @@ TEST(Transcode, StartsAtAnOffsetAndStopsAtARange) {
                            whole.pcm.begin() + long(9000 * frame)));
 }
 
+TEST(Transcode, SaysHowLateARunCanStart) {
+  for (const auto &[name, format] : {std::pair{"ladder.flac", FormatFlac},
+                                     {"ladder.mp3", FormatMpeg},
+                                     {"ladder.ogg", FormatVorbis},
+                                     {"ladder.mpc", FormatMusepack}}) {
+    SCOPED_TRACE(name);
+    auto request = fileRequest(testData(name), format);
+    const auto last = Transcode(request, {}).description().lastStartOffsetMs;
+    ASSERT_TRUE(last);
+    request.startOffsetMs = *last;
+    EXPECT_EQ(Transcode(request, {}).description().lastStartOffsetMs, last);
+    request.startOffsetMs = *last + 1;
+    EXPECT_THROW(Transcode(request, {}), std::runtime_error);
+  }
+}
+
+TEST(Transcode, SaysWhenItsSourceOnlyRunsFromTheStart) {
+  LocalHttpServer server(testFile("tone440.flac"));
+  TranscodeRequest request;
+  request.format = FormatFlac;
+  request.uri = server.url("/ranged");
+  EXPECT_TRUE(Transcode(request, {}).description().lastStartOffsetMs);
+  request.uri = server.url("/whole");
+  EXPECT_FALSE(Transcode(request, {}).description().lastStartOffsetMs);
+}
+
+TEST(Transcode, TakesAFragmentAndNoMore) {
+  const auto whole = decodeFlac(testFile("tone440.flac"));
+  const size_t frame =
+      whole.info.format.channels * sampleSize(whole.info.format.sampleFormat);
+  const auto rate = whole.info.format.sampleRate;
+  auto request = fileRequest(testFile("tone440.flac"), FormatFlac);
+  request.startOffsetMs = 500;
+  request.lengthMs = 200;
+
+  const auto cut = decodeFlac(transcodeAll(request));
+  const auto from = whole.pcm.begin() + long(rate / 2 * frame);
+  EXPECT_EQ(cut.info.streamSize, rate / 5);
+  EXPECT_EQ(cut.pcm, Bytes(from, from + long(rate / 5 * frame)));
+  EXPECT_EQ(Transcode(request, {}).description().durationMs, 200u);
+
+  request.output.sampleRate = 48000;
+  request.output.channels = 1;
+  request.output.codec = OutputCodec::Wav;
+  EXPECT_EQ(wavDataSize(transcodeAll(request)),
+            9600u * whole.info.format.bitsPerSample / 8);
+}
+
+TEST(Transcode, AFragmentPastTheEndIsWhatIsLeft) {
+  const auto whole = decodeFlac(testFile("tone440.flac")).info;
+  auto request = fileRequest(testFile("tone440.flac"), FormatFlac);
+  request.startOffsetMs = *whole.durationMs() - 100;
+  request.lengthMs = 10000;
+  EXPECT_EQ(Transcode(request, {}).description().durationMs, 100u);
+  EXPECT_EQ(decodeFlac(transcodeAll(request)).info.streamSize,
+            whole.format.sampleRate / 10);
+}
+
 TEST(Transcode, ReadsDashOverHttp) {
   LocalHttpServer server(dashFixtures(24));
   TranscodeRequest request;
@@ -160,6 +218,42 @@ TEST(Transcode, ConvertsDsd) {
     }
     EXPECT_GT(peak, 1 << 21);
   }
+}
+
+TEST(Transcode, ConvertsEachDsdTrackAsItWasAsked) {
+  const unsigned rate = 2822400;
+  const auto bits = harness::SigmaDelta(7, 64).modulate(
+      harness::sine(1000, rate, rate / 4, 0.25));
+  ScratchDir dir;
+  auto request = fileRequest(
+      dir.write("tone.dsf", harness::dsfFile(std::vector{bits, bits}, rate)),
+      FormatDsd);
+  request.output.codec = OutputCodec::Wav;
+  request.output.bits = 32;
+  const auto peakWith = [&](double gainDb) {
+    request.output.dsd.gainDb = gainDb;
+    const auto wav = transcodeAll(request);
+    int32_t peak = 0;
+    for (size_t at = kWavHeader; at + 4 <= wav.size(); at += 4) {
+      int32_t sample;
+      std::memcpy(&sample, wav.data() + at, 4);
+      peak = std::max(peak, sample);
+    }
+    return double(peak);
+  };
+  EXPECT_NEAR(peakWith(6) / peakWith(0), 1.995, 0.01);
+
+  request.output.dsd.rateMultiple = 2;
+  EXPECT_EQ(Transcode(request, {}).description().output.sampleRate, 88200u);
+  request.output.dsd.filter = DsdFilter::Wide;
+  EXPECT_TRUE(Transcode(request, {})
+                  .description()
+                  .path.steps[0]
+                  .summary.contains("wide filter"));
+  request.output.sampleRate = 48000;
+  const auto resampled = Transcode(request, {}).description();
+  EXPECT_EQ(resampled.output.sampleRate, 48000u);
+  EXPECT_TRUE(resampled.path.steps[0].summary.contains("88.2 kHz"));
 }
 
 TEST(Transcode, AnUnreadableSourceSaysSo) {

@@ -104,6 +104,9 @@ public:
                                 size_t size) = 0;
   virtual size_t seekTo(size_t absolutePosition) { return -1; }
 
+  /// Whether seekTo() can move this source; known once it states its format.
+  virtual bool canSeek() const { return false; }
+
   /**
    * @brief Seeks stream @p stream to frame @p position.
    *

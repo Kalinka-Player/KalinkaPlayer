@@ -68,6 +68,7 @@ from .renderer_sessions import (
     SessionPool,
 )
 from .repackaged_sources import RepackagedSources
+from .transcoded_sources import TranscodedSources
 from .tasks import detach
 from .kept_format import as_kept
 from .track_sources import NO_MODULE, TrackSources
@@ -136,6 +137,7 @@ class PlayQueueImpl(PlayQueueController):
         sources: TrackSources,
         arbiter: Optional[PlaybackArbiter] = None,
         repackaged: Optional[RepackagedSources] = None,
+        transcoded: Optional[TranscodedSources] = None,
     ):
         super().__init__()
         self.event_emitter = event_emitter
@@ -144,6 +146,7 @@ class PlayQueueImpl(PlayQueueController):
         self._sessions = renderer_sessions
         self._sources = sources
         self._repackaged = repackaged
+        self._transcoded = transcoded
         # Playback state goes to clients through the arbiter, which drops it
         # while a plugin plays in the queue's place.
         self._arbiter = arbiter or PlaybackArbiter(event_emitter)
@@ -187,6 +190,8 @@ class PlayQueueImpl(PlayQueueController):
         # once either changes, what was passed over is offered again.
         self._decoding = self._renderer_decoding()
         renderer_registry.add_observer(self._renderer_may_have_changed)
+        if transcoded is not None:
+            transcoded.on_available_changed(self._renderer_may_have_changed)
 
         # Single in-flight source resolution; see "Off-lane source resolution" below.
         self._resolution = ResolutionSlot()
@@ -563,11 +568,14 @@ class PlayQueueImpl(PlayQueueController):
                 self._set_track_unavailable(index, False)
 
     def _renderer_decoding(self):
-        """The renderer a track would be sent to, and what it says it decodes."""
+        """The renderer a track would be sent to, what it says it decodes, and
+        whether what it does not can be transcoded."""
         renderer_id = self._track_player.renderer_id or self._registry.active_id()
         record = self._registry.get(renderer_id) if renderer_id else None
         capabilities = record.capabilities if record is not None else None
-        return renderer_id, capabilities.formats if capabilities is not None else None
+        formats = capabilities.formats if capabilities is not None else None
+        transcoded = self._transcoded is not None and self._transcoded.available
+        return renderer_id, formats, transcoded
 
     def _renderer_may_have_changed(self) -> None:
         decoding = self._renderer_decoding()
@@ -653,6 +661,7 @@ class PlayQueueImpl(PlayQueueController):
             self.state_monitor,
             before_claim=lambda _renderer_id: self._arbiter.acquire(self),
             repackaged=self._repackaged,
+            transcoded=self._transcoded,
         )
         player.on_interrupted(self._resume_interrupted)
         player.on_session_lost(lambda reason: self._session_lost(player, reason))
@@ -677,6 +686,7 @@ class PlayQueueImpl(PlayQueueController):
         self.current_stream_id = None
         self._cancel_prefetch_timer()
 
+    @interrupt
     async def _resume_interrupted(self, position_ms: int) -> None:
         """The same track on a fresh claim, from where it had reached."""
         await self._retry_current_track_async(position_ms)

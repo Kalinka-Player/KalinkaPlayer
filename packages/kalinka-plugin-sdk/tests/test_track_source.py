@@ -1,7 +1,13 @@
 import pytest
 from pydantic import ValidationError
 
-from kalinka_plugin_sdk.inputmodule import DirectUrl, DiscImage, ModuleAsset, TrackSource
+from kalinka_plugin_sdk.inputmodule import (
+    DirectUrl,
+    DiscImage,
+    ModuleAsset,
+    SmbUrl,
+    TrackSource,
+)
 from kalinka_plugin_sdk.datamodel import PlaybackState
 
 URL = DirectUrl(url="http://example.com/live")
@@ -19,6 +25,12 @@ def test_codec_metadata_is_optional_and_independent_of_the_source_format():
     assert (
         PlaybackState.model_validate_json(state.model_dump_json()).audio_codec == "flac"
     )
+
+
+def test_a_refused_share_address_keeps_its_password_out_of_the_error():
+    with pytest.raises(ValidationError) as refused:
+        SmbUrl(url="smb://me:hunter2@nas/music/a.flac")
+    assert "hunter2" not in repr(refused.value)
 
 
 def test_a_sequential_source_may_start_partway_through_its_track():

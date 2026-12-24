@@ -2,6 +2,8 @@
 
 #include "AudioFormat.h"
 #include "AudioInfo.h"
+#include "dsp/dsd/DsdGainSetting.h"
+#include "dsp/dsd/DsdOptions.h"
 
 #include <cstdint>
 #include <expected>
@@ -22,12 +24,20 @@ struct SmbCredentials {
 
 enum class OutputCodec { Flac, Wav };
 
+/// How DSD becomes PCM; what is unset is chosen for the track.
+struct DsdConversion {
+  std::optional<unsigned> rateMultiple; ///< Of its family's base rate.
+  std::optional<DsdFilter> filter;
+  double gainDb = dsdGainDb("safe");
+};
+
 /// What a transcode puts out; an unset property stays as the source has it.
 struct TranscodeOutput {
   OutputCodec codec = OutputCodec::Flac;
   std::optional<unsigned> sampleRate;
   std::optional<unsigned> channels;
   std::optional<unsigned> bits;
+  DsdConversion dsd;
 };
 
 /// One track, and what to turn it into.
@@ -35,6 +45,7 @@ struct TranscodeRequest {
   std::string uri;
   AudioFormat format = AudioFormat::FormatUnsupported;
   size_t startOffsetMs = 0;
+  std::optional<unsigned> lengthMs; ///< Unset, all there is from the start on.
   std::optional<FrameRange> range;
   SmbCredentials smb;
   TranscodeOutput output;

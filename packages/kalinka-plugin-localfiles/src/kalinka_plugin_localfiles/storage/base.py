@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import BinaryIO, Iterable, Iterator, Optional
 
+from kalinka_plugin_sdk.inputmodule import SmbUrl
+
 from .cue_readers import CueReaders
 from .reader_pool import ReaderPool
 
@@ -457,6 +459,11 @@ class FileStorage(ABC):
         """Where a process on this machine can read the file directly, or
         None when only this storage can reach it. What lets the server hand
         a local file straight to the kernel instead of proxying it."""
+        return None
+
+    def smb_url(self, path: str) -> Optional[SmbUrl]:
+        """Where another program can read the file on its share, and who as.
+        None for storage that is no share, or that only this module may read."""
         return None
 
     @contextmanager

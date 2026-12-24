@@ -61,7 +61,10 @@ from .scoped_listener import ScopedListener
 from .sdk_compat import plugin_sdk_mismatch
 from .text_embedder import SharedTextEmbedder
 from .track_sources import ModuleTrackSources
+from .transcoded_sources import TranscodedSources
+from .transcoder_client import TranscoderClient
 from kalinka_plugin_sdk.api import PlayQueueController
+from kalinka_plugin_sdk.transcoder import Transcoder
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -92,6 +95,9 @@ class PlayerContext:
     live_audio: "LiveAudioRegistry | None" = None
     # Sources served in a container the renderer plays, in place of their own.
     repackaged: "RepackagedSources | None" = None
+    # The transcoder as plugins get it, and the tracks played through it.
+    transcoder: "Transcoder | None" = None
+    transcoded: "TranscodedSources | None" = None
     server_name: "Callable[[], str] | None" = None
     receiver_changed: "Callable[[str], None] | None" = None
 
@@ -950,6 +956,7 @@ class PreparedModuleCollection:
                     sdk_version=SDK_VERSION,
                     config=config,
                     embedder=self.player_context.embedder,
+                    transcoder=self.player_context.transcoder,
                     report_state_changed=self.report_state_changed,
                     server_name=self.player_context.server_name,
                     receiver_changed=lambda: (
@@ -984,6 +991,7 @@ class PreparedModuleCollection:
                     sdk_version=SDK_VERSION,
                     config=config,
                     embedder=self.player_context.embedder,
+                    transcoder=self.player_context.transcoder,
                     report_state_changed=self.report_state_changed,
                 )
             case _:
@@ -1117,6 +1125,7 @@ async def setup(
     renderer_prefs: RendererPreferences,
     renderer_sessions: SessionPool,
     output_capabilities: OutputCapabilityTracker,
+    transcoder: TranscoderClient,
     overrides_file: str | None = None,
 ) -> PlayerContext:
     """Setup the player components.
@@ -1148,6 +1157,9 @@ async def setup(
     # Create core components
     arbiter = PlaybackArbiter(playqueue_eventbus)
     repackaged = RepackagedSources(modules.set_up_input_module)
+    transcoded = TranscodedSources(
+        transcoder, lambda: config.transcoder, modules.set_up_input_module
+    )
     player_context = PlayerContext(
         playqueue_eventbus=playqueue_eventbus,
         playqueue=PlayQueueImpl(
@@ -1158,6 +1170,7 @@ async def setup(
             sources=ModuleTrackSources(modules.set_up_input_module),
             arbiter=arbiter,
             repackaged=repackaged,
+            transcoded=transcoded,
         ),
         ext_device_eventbus=device_eventbus,
         embedder=SharedTextEmbedder(
@@ -1184,6 +1197,8 @@ async def setup(
     )
     player_context.live_audio = LiveAudioRegistry()
     player_context.repackaged = repackaged
+    player_context.transcoder = transcoder
+    player_context.transcoded = transcoded
     player_context.direct_playback_for = lambda plugin_id: DirectPlaybackService(
         plugin_id,
         config=config,
@@ -1195,6 +1210,7 @@ async def setup(
         device_events=device_eventbus,
         live_audio=player_context.live_audio,
         repackaged=repackaged,
+        transcoded=transcoded,
     )
 
     # Scan and setup plugins

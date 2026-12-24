@@ -48,6 +48,9 @@ from .base import (
     FileStorage,
     RootStatus,
 )
+from kalinka_plugin_sdk.inputmodule import SmbUrl
+from kalinka_plugin_sdk.transcoder import SmbAccount
+
 from .credentials import SmbCredentials
 from .locator import (
     SMB_SCHEME,
@@ -317,6 +320,16 @@ class SmbStorage(FileStorage):
         not part of it; it rides in the session arguments instead."""
         host = locator.host.strip("[]")
         return "\\\\" + "\\".join([host, *locator.components])
+
+    def smb_url(self, path: str) -> Optional[SmbUrl]:
+        """None where encryption is required: no other reader promises it."""
+        if self._credentials.encrypt:
+            return None
+        if self._guest:
+            return SmbUrl(url=path)
+        domain, _, username = self._credentials.username.rpartition("\\")
+        account = SmbAccount(username, self._credentials.password, domain)
+        return SmbUrl(url=path, account=account)
 
     @property
     def _guest(self) -> bool:

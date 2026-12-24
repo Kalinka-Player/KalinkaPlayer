@@ -18,6 +18,8 @@ namespace websocket = beast::websocket;
 namespace {
 constexpr size_t kMaxMessage = 64 * 1024;
 
+using Stream = beast::basic_stream<asio::local::stream_protocol>;
+
 /**
  * @brief Where a stream leaves what it has to tell the Core. Thread-safe.
  *
@@ -51,7 +53,7 @@ private:
 /// The WebSocket, and what waits to be written to it.
 class ControlLink {
 public:
-  ControlLink(asio::io_context &own, beast::tcp_stream &stream)
+  ControlLink(asio::io_context &own, Stream &stream)
       : own(own), socket(stream) {
     socket.set_option(
         websocket::stream_base::timeout::suggested(beast::role_type::server));
@@ -65,18 +67,20 @@ public:
   std::shared_ptr<Outbox> sender() const { return outbox; }
 
   void start(const http::request<http::empty_body> &upgrade,
-             ControlSession &session) {
-    socket.async_accept(upgrade, [this, &session](beast::error_code error) {
-      if (error)
-        return own.stop();
-      spdlog::info("A Core is connected");
-      read(session);
-    });
+             ControlSession &session, uint16_t audioPort) {
+    socket.async_accept(upgrade,
+                        [this, &session, audioPort](beast::error_code error) {
+                          if (error)
+                            return own.stop();
+                          spdlog::info("A Core is connected");
+                          session.greet(audioPort);
+                          read(session);
+                        });
   }
 
 private:
   asio::io_context &own;
-  websocket::stream<beast::tcp_stream &> socket;
+  websocket::stream<Stream &> socket;
   beast::flat_buffer buffer;
   std::deque<std::string> waiting; ///< The first is being written.
   const std::shared_ptr<Outbox> outbox = std::make_shared<Outbox>(
@@ -117,16 +121,16 @@ private:
 };
 } // namespace
 
-void serveControl(asio::io_context &own, beast::tcp_stream &stream,
+void serveControl(asio::io_context &own, Stream &stream,
                   const http::request<http::empty_body> &upgrade,
-                  TranscodeStore &store) {
+                  TranscodeStore &store, uint16_t audioPort) {
   ControlLink link(own, stream);
   {
     ControlSession session(store,
                            [outbox = link.sender()](std::string message) {
                              outbox->send(std::move(message));
                            });
-    link.start(upgrade, session);
+    link.start(upgrade, session, audioPort);
     own.restart();
     own.run();
   }

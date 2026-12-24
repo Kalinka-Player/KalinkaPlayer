@@ -34,12 +34,25 @@ std::string refused(const std::string &id, const Refusal &refusal) {
   return envelope.SerializeAsString();
 }
 
+std::string ready(uint16_t audioPort) {
+  transcoder_pb::Envelope envelope;
+  envelope.mutable_ready()->set_audio_port(audioPort);
+  return envelope.SerializeAsString();
+}
+
+std::string accepted(const std::string &id) {
+  transcoder_pb::Envelope envelope;
+  auto &message = *envelope.mutable_accepted();
+  message.set_stream_id(id);
+  message.set_path(std::string(StreamServer::kStreamPath) + id);
+  return envelope.SerializeAsString();
+}
+
 std::string opened(const std::string &id, OutputCodec codec,
                    const TranscodeDescription &description) {
   transcoder_pb::Envelope envelope;
   auto &message = *envelope.mutable_opened();
   message.set_stream_id(id);
-  message.set_path(std::string(StreamServer::kStreamPath) + id);
   message.set_media_type(mediaTypeOf(codec));
   audio_messages::fillDecodedFormat(description.source,
                                     *message.mutable_source_format());
@@ -49,6 +62,8 @@ std::string opened(const std::string &id, OutputCodec codec,
   output.set_bits_per_sample(description.output.bits);
   if (description.durationMs)
     message.set_duration_ms(*description.durationMs);
+  if (description.lastStartOffsetMs)
+    message.set_last_start_offset_ms(*description.lastStartOffsetMs);
   audio_messages::fillSignalPath(description.path,
                                  *message.mutable_signal_path());
   return envelope.SerializeAsString();
@@ -62,14 +77,17 @@ std::string failed(const std::string &id, const std::string &detail) {
 }
 } // namespace
 
-ControlSession::ControlSession(TranscodeStore &store, Send send)
-    : store(store), send(std::move(send)) {}
+ControlSession::ControlSession(TranscodeStore &store, Send send,
+                               std::chrono::milliseconds unreadLimit)
+    : store(store), send(std::move(send)), unreadLimit(unreadLimit) {}
 
 ControlSession::~ControlSession() {
   // All of them before waiting for any.
   for (const auto &[id, opening] : streams)
     store.close(id);
 }
+
+void ControlSession::greet(uint16_t audioPort) { send(ready(audioPort)); }
 
 void ControlSession::onMessage(const std::string &data) {
   transcoder_pb::Envelope envelope;
@@ -104,11 +122,18 @@ void ControlSession::open(const transcoder_pb::Open &message) {
   if (!taken)
     return send(refused(id, taken.error()));
 
+  (*taken)->willPrepare();
+  send(accepted(id));
   try {
     streams[id] = std::jthread([this, id, transcode = std::move(*taken)] {
       try {
         const auto description = transcode->prepare();
         send(opened(id, transcode->request.output.codec, description));
+        if (!transcode->awaitReader(unreadLimit)) {
+          spdlog::warn("Closing a stream nobody read");
+          store.close(id);
+          transcode->failed("Nobody read the stream");
+        }
       } catch (const Transcode::Cancelled &) {
       } catch (const std::exception &error) {
         store.close(id);

@@ -1,6 +1,7 @@
 #include "StreamServer.h"
 
 #include "AudioGraphHttpStream.h"
+#include "ControlServer.h"
 #include "LocalHttpServer.h"
 #include "TestAudio.h"
 #include "kalinka/transcoder/v1/transcoder.pb.h"
@@ -72,8 +73,15 @@ protected:
   void TearDown() override {
     if (!server)
       return;
-    asio::post(ioc, [this] { server->stop(); });
-    loop.join();
+    stop();
+  }
+
+  /// Stops what serves, from the thread it belongs to, and waits for it.
+  virtual void stop() {
+    if (loop.joinable()) {
+      asio::post(ioc, [this] { server->stop(); });
+      loop.join();
+    }
   }
 
   void openFile(const std::string &path, AudioFormat format,
@@ -124,11 +132,12 @@ protected:
   std::jthread loop;
 };
 
-TEST_F(StreamServerTest, ListensOnLocalhostOnly) {
+TEST_F(StreamServerTest, ListensOnEveryAddress) {
   serve();
   EXPECT_FALSE(connectTo("127.0.0.1"));
-  // Local too, but reached only by a listener on every address.
-  EXPECT_EQ(connectTo("127.0.0.2"), asio::error::connection_refused);
+  EXPECT_FALSE(connectTo("127.0.0.2"));
+  if (const auto error = connectTo("::1"))
+    EXPECT_NE(error, asio::error::connection_refused);
 }
 
 TEST_F(StreamServerTest, StreamsAWholeTranscodeEveryTime) {
@@ -143,6 +152,7 @@ TEST_F(StreamServerTest, StreamsAWholeTranscodeEveryTime) {
     EXPECT_EQ(reply.status, 200u);
     EXPECT_EQ(reply.headers[http::field::content_type], "audio/flac");
     EXPECT_EQ(reply.headers[http::field::accept_ranges], "none");
+    EXPECT_EQ(reply.headers[http::field::access_control_allow_origin], "*");
     EXPECT_EQ(reply.body, expected);
   }
 }
@@ -310,6 +320,42 @@ TEST_F(StreamServerTest, ThePreparedRunGoesToTheFirstReader) {
   EXPECT_GT(source.requestsTo("/whole"), asked);
 }
 
+TEST_F(StreamServerTest, AnEarlyReaderWaitsForTheSourceToOpen) {
+  serve();
+  LocalHttpServer source(testFile("tone440.flac"));
+  TranscodeRequest request;
+  request.uri = source.url("/whole");
+  request.format = FormatFlac;
+  const auto opened = store->open(kId, request);
+  ASSERT_TRUE(opened);
+  (*opened)->willPrepare();
+  auto body = std::async(std::launch::async,
+                         [this] { return fetch("/stream/" + kId).body; });
+  std::this_thread::sleep_for(100ms);
+  EXPECT_EQ(source.requestsTo("/whole"), 0);
+
+  (*opened)->prepare();
+  const auto asked = source.requestsTo("/whole");
+
+  EXPECT_EQ(body.get(),
+            transcodeAll(fileRequest(testFile("tone440.flac"), FormatFlac)));
+  EXPECT_EQ(source.requestsTo("/whole"), asked);
+}
+
+TEST_F(StreamServerTest, AnEarlyReaderIsCutOffWhenTheSourceDoesNotOpen) {
+  serve();
+  const auto opened =
+      store->open(kId, fileRequest("/nonexistent.flac", FormatFlac));
+  ASSERT_TRUE(opened);
+  (*opened)->willPrepare();
+  auto reply = std::async(std::launch::async,
+                          [this] { return fetch("/stream/" + kId); });
+  std::this_thread::sleep_for(100ms);
+  EXPECT_THROW((*opened)->prepare(), std::runtime_error);
+  store->close(kId);
+  EXPECT_TRUE(reply.get().error);
+}
+
 TEST_F(StreamServerTest, OutlastsAShortageOfDescriptors) {
   serve();
   openFile(testFile("tone440.flac"), FormatFlac);
@@ -343,13 +389,28 @@ TEST_F(StreamServerTest, StopsDuringAShortageOfDescriptors) {
 /// A Core's end of the connection.
 class StreamServerCoreTest : public StreamServerTest {
 protected:
-  using Socket = beast::websocket::stream<tcp::socket>;
+  using local = asio::local::stream_protocol;
+  using Socket = beast::websocket::stream<local::socket>;
 
-  Socket connectCore(const std::string &path = "/v1") {
+  void serve() {
+    StreamServerTest::serve();
+    asio::post(ioc, asio::use_future(
+                        [this] { control.emplace(ioc, *store, path, port); }))
+        .get();
+  }
+
+  void stop() override {
+    if (loop.joinable())
+      asio::post(ioc, [this] { control->stop(); });
+    StreamServerTest::stop();
+  }
+
+  Socket connectCore() {
     Socket core(client);
-    core.next_layer().connect({asio::ip::address_v4::loopback(), port});
-    core.handshake("127.0.0.1", path);
+    core.next_layer().connect({path});
+    core.handshake("localhost", "/v1");
     core.binary(true);
+    EXPECT_EQ(hear(core).ready().audio_port(), port);
     return core;
   }
 
@@ -374,8 +435,12 @@ protected:
     transcoder_pb::Envelope envelope;
     EXPECT_TRUE(
         envelope.ParseFromString(beast::buffers_to_string(buffer.data())));
-    return envelope;
+    return envelope.has_accepted() ? hear(core) : envelope;
   }
+
+  ScratchDir dir;
+  const std::string path = dir.path("run/control.sock");
+  std::optional<ControlServer> control;
 };
 
 TEST_F(StreamServerCoreTest, OpensAStreamWhileAnotherSourceHangs) {
@@ -388,7 +453,7 @@ TEST_F(StreamServerCoreTest, OpensAStreamWhileAnotherSourceHangs) {
   const auto opened = hear(core).opened();
 
   EXPECT_EQ(opened.stream_id(), kId);
-  const auto reply = fetch(opened.path());
+  const auto reply = fetch("/stream/" + kId);
   EXPECT_EQ(reply.status, 200u);
   EXPECT_EQ(reply.headers[http::field::content_type], opened.media_type());
   EXPECT_EQ(reply.body,
@@ -422,25 +487,72 @@ TEST_F(StreamServerCoreTest, AReaderMayOutliveTheCoreThatOpenedItsStream) {
   auto reading = store->find(kId);
   ASSERT_TRUE(reading);
 
-  asio::post(ioc, asio::use_future([this] { server->stop(); })).get();
+  stop();
 
   EXPECT_FALSE(store->find(kId));
   reading->failed("The source broke off");
   reading.reset();
 }
 
-TEST_F(StreamServerCoreTest, IsNotForWebPagesNorPlainRequests) {
+TEST_F(StreamServerCoreTest, OnlyTheSocketTakesOrders) {
   serve();
-  EXPECT_EQ(fetch("/v1").status, 426u);
-  Socket page(client);
-  page.next_layer().connect({asio::ip::address_v4::loopback(), port});
-  page.set_option(beast::websocket::stream_base::decorator(
-      [](beast::websocket::request_type &request) {
-        request.set(http::field::origin, "http://evil.example");
-      }));
+  EXPECT_EQ(fetch("/v1").status, 404u);
+  beast::websocket::stream<tcp::socket> stranger(connect());
   beast::error_code error;
-  page.handshake("127.0.0.1", "/v1", error);
+  stranger.handshake("127.0.0.1", "/v1", error);
   EXPECT_EQ(error, beast::websocket::error::upgrade_declined);
+}
+
+TEST_F(StreamServerCoreTest, TheSocketIsForThisUserAlone) {
+  namespace fs = std::filesystem;
+  serve();
+  EXPECT_EQ(fs::status(path).permissions(),
+            fs::perms::owner_read | fs::perms::owner_write);
+  EXPECT_EQ(fs::status(fs::path(path).parent_path()).permissions(),
+            fs::perms::owner_all);
+  stop();
+  EXPECT_FALSE(fs::exists(path));
+}
+
+TEST_F(StreamServerCoreTest, TheSocketMayBeNamedWithoutADirectory) {
+  namespace fs = std::filesystem;
+  serve();
+  const auto before = fs::current_path();
+  fs::current_path(fs::path(path).parent_path());
+  asio::io_context other;
+  EXPECT_NO_THROW({
+    ControlServer bare(other, *store, "bare.sock", 1);
+    EXPECT_TRUE(fs::is_socket("bare.sock"));
+  });
+  fs::current_path(before);
+}
+
+TEST_F(StreamServerCoreTest, ReplacesTheSocketOfOneThatIsGone) {
+  std::filesystem::create_directories(
+      std::filesystem::path(path).parent_path());
+  {
+    local::acceptor gone(client, {path});
+  }
+  ASSERT_TRUE(std::filesystem::exists(path));
+  serve();
+  connectCore();
+}
+
+TEST_F(StreamServerCoreTest, LeavesTheSocketOfARunningOneAlone) {
+  serve();
+  asio::io_context second;
+  EXPECT_THROW(ControlServer(second, *store, path, 1),
+               boost::system::system_error);
+  connectCore();
+}
+
+TEST_F(StreamServerCoreTest, AnotherVersionIsHungUpOn) {
+  serve();
+  Socket core(client);
+  core.next_layer().connect({path});
+  beast::error_code error;
+  core.handshake("localhost", "/v2", error);
+  EXPECT_TRUE(error);
 }
 
 TEST_F(StreamServerCoreTest, StopsWithACoreConnectedAndASourceHanging) {
@@ -452,8 +564,6 @@ TEST_F(StreamServerCoreTest, StopsWithACoreConnectedAndASourceHanging) {
     std::this_thread::sleep_for(5ms);
 
   const auto began = std::chrono::steady_clock::now();
-  asio::post(ioc, [this] { server->stop(); });
-  loop.join();
-  server.reset();
+  stop();
   EXPECT_LT(std::chrono::steady_clock::now() - began, 3s);
 }

@@ -96,6 +96,7 @@ from .inputmodule import (
     DirectUrl,
     ModuleAsset,
     ModuleCapability,
+    SmbUrl,
     SourceUnavailableError,
     TrackSource,
     TrackInfo,
@@ -127,6 +128,17 @@ from .external_playback import (
     ExternalPlayback,
     ExternalPlaybackListener,
     ExternalPlaybackSession,
+)
+
+from .transcoder import (
+    DsdToPcm,
+    SmbAccount,
+    TranscodedAudio,
+    TranscodeOutput,
+    TranscodeRefused,
+    Transcoder,
+    TranscoderUnavailable,
+    TranscodeSource,
 )
 
 from .live_audio import LiveAudio, LiveAudioRef, LivePolicy, LiveSource, PcmFormat

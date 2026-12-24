@@ -30,6 +30,7 @@ TEST(TranscodeRequest, CarriesWhatWasAskedFor) {
   range.set_start_frame(10);
   range.set_end_frame(20);
   range.set_sample_rate_hz(44100);
+  open.mutable_source()->set_length_ms(10000);
   open.mutable_source()->mutable_smb()->set_username("me");
   open.mutable_source()->mutable_smb()->set_password("secret");
   open.mutable_output()->set_media_type("audio/wav");
@@ -42,12 +43,35 @@ TEST(TranscodeRequest, CarriesWhatWasAskedFor) {
   EXPECT_EQ(request->uri, "smb://nas/music/100%.flac");
   EXPECT_EQ(request->format, AudioFormat::FormatFlac);
   EXPECT_EQ(request->startOffsetMs, 1500u);
+  EXPECT_EQ(request->lengthMs, 10000u);
   EXPECT_EQ(request->range->end, 20u);
   EXPECT_EQ(request->smb.password, "secret");
   EXPECT_EQ(request->output.codec, OutputCodec::Wav);
   EXPECT_EQ(request->output.sampleRate, 48000u);
   EXPECT_EQ(request->output.channels, std::nullopt);
   EXPECT_EQ(request->output.bits, 32u);
+}
+
+TEST(TranscodeRequest, TakesTheRenderersDsdSettings) {
+  auto open = opening("file:///a.dsf", "audio/dsd");
+  const auto unset = parseTranscode(open);
+  ASSERT_TRUE(unset) << unset.error();
+  EXPECT_EQ(unset->output.dsd.rateMultiple, std::nullopt);
+  EXPECT_EQ(unset->output.dsd.filter, std::nullopt);
+  EXPECT_EQ(unset->output.dsd.gainDb, 2.8);
+
+  auto &dsd = *open.mutable_output()->mutable_dsd();
+  dsd.set_pcm_rate("2x");
+  dsd.set_filter("50k");
+  dsd.set_gain("6");
+  const auto request = parseTranscode(open);
+  ASSERT_TRUE(request) << request.error();
+  EXPECT_EQ(request->output.dsd.rateMultiple, 2u);
+  EXPECT_EQ(request->output.dsd.filter, DsdFilter::Cut50k);
+  EXPECT_EQ(request->output.dsd.gainDb, 6.0);
+
+  dsd.set_filter("40k");
+  EXPECT_FALSE(parseTranscode(open));
 }
 
 TEST(TranscodeRequest, FindsTheFormatOfAnUndeclaredFileWhateverItsName) {
@@ -62,6 +86,11 @@ TEST(TranscodeRequest, RefusesSourcesItCannotRead) {
         "smb://nas", "smb://nas/music", "smb://nas/music/", "smb:///music/a"})
     EXPECT_FALSE(parseTranscode(opening(uri))) << uri;
   EXPECT_FALSE(parseTranscode(opening("file:///a.txt", "text/plain")));
+  EXPECT_FALSE(parseTranscode(
+      opening("http://host/live", "application/vnd.kalinka.pcm")));
+  auto empty = opening("file:///a.flac");
+  empty.mutable_source()->set_length_ms(0);
+  EXPECT_FALSE(parseTranscode(empty));
   EXPECT_FALSE(
       parseTranscode(opening("file:///a.mpd", "application/dash+xml")));
 }

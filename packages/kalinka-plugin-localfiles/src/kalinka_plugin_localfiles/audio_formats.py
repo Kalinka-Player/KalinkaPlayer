@@ -14,12 +14,23 @@ _UNDECODABLE_FOR_ANALYSIS = {
 }
 
 
+_DSD_REFUSAL = "DSD audio analysis requires PCM conversion"
+_CONTAINER_REFUSAL = "libsndfile cannot decode {} audio for analysis"
+
+#: Every answer of :func:`analysis_refusal`. Failed jobs are stored with them.
+ANALYSIS_REFUSALS = (
+    _DSD_REFUSAL,
+    *(_CONTAINER_REFUSAL.format(name) for name in _UNDECODABLE_FOR_ANALYSIS.values()),
+)
+
+
 def analysis_refusal(path: str) -> Optional[str]:
-    """Why a file's audio cannot be analysed as PCM, or None when it can."""
+    """Why this package cannot analyse a file's audio as PCM without the
+    server's transcoder, or None when it can."""
     if is_dsd(path):
-        return "DSD audio analysis requires PCM conversion"
+        return _DSD_REFUSAL
     media_type = MEDIA_TYPES.get(PurePosixPath(path).suffix.lower())
     container = _UNDECODABLE_FOR_ANALYSIS.get(media_type)
     if container is not None:
-        return f"libsndfile cannot decode {container} audio for analysis"
+        return _CONTAINER_REFUSAL.format(container)
     return None

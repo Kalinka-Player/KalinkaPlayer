@@ -4,6 +4,8 @@
 #include "TranscodeRequest.h"
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -50,6 +52,8 @@ public:
   OpenTranscode(TranscodeRequest request, RunLimit &limit, RunLimit::Slot slot,
                 OnFailed onFailed);
 
+  /// Has readers wait for the prepare() that is to follow.
+  void willPrepare();
   /**
    * @brief Opens the source and holds the graph for the first reader.
    * @throws As Transcode's constructor does; Cancelled once ended.
@@ -57,9 +61,16 @@ public:
   TranscodeDescription prepare();
   /**
    * @brief A run from the start of the track; null when too many are running.
-   * @throws As Transcode's constructor does.
+   * @throws As Transcode's constructor does; Cancelled when @p stop is
+   * requested as it waits for prepare().
    */
   std::unique_ptr<TranscodeRun> run(std::stop_token stop);
+  /**
+   * @brief Waits for the first reader to take what was prepared.
+   * @return Whether it is taken, or the stream ended. When none came within
+   * @p timeout, what was prepared is let go.
+   */
+  bool awaitReader(std::chrono::milliseconds timeout);
   void failed(const std::string &detail) const { onFailed(detail); }
   /// Cuts off every reader and lets go of what was prepared.
   void end();
@@ -74,6 +85,10 @@ private:
   std::mutex mutex;
   RunLimit::Slot reserved;
   std::unique_ptr<TranscodeRun> prepared;
+  bool preparing = false;
+  /// Notified as `prepared` and `preparing` change.
+  std::condition_variable_any changed;
 
   RunLimit::Slot takeSlot();
+  std::unique_ptr<TranscodeRun> newRun(std::stop_token stop);
 };

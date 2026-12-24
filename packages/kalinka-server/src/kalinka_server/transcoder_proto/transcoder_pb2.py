@@ -25,7 +25,7 @@ _sym_db = _symbol_database.Default()
 from ..audio_proto import audio_pb2 as kalinka_dot_audio_dot_v1_dot_audio__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n&kalinka/transcoder/v1/transcoder.proto\x12\x15kalinka.transcoder.v1\x1a\x1ckalinka/audio/v1/audio.proto\"\x86\x02\n\x08\x45nvelope\x12+\n\x04open\x18\x01 \x01(\x0b\x32\x1b.kalinka.transcoder.v1.OpenH\x00\x12-\n\x05\x63lose\x18\x02 \x01(\x0b\x32\x1c.kalinka.transcoder.v1.CloseH\x00\x12/\n\x06opened\x18\n \x01(\x0b\x32\x1d.kalinka.transcoder.v1.OpenedH\x00\x12\x31\n\x07refused\x18\x0b \x01(\x0b\x32\x1e.kalinka.transcoder.v1.RefusedH\x00\x12/\n\x06\x66\x61iled\x18\x0c \x01(\x0b\x32\x1d.kalinka.transcoder.v1.FailedH\x00\x42\t\n\x07payload\"w\n\x04Open\x12\x11\n\tstream_id\x18\x01 \x01(\t\x12-\n\x06source\x18\x02 \x01(\x0b\x32\x1d.kalinka.transcoder.v1.Source\x12-\n\x06output\x18\x03 \x01(\x0b\x32\x1d.kalinka.transcoder.v1.Output\"\xa8\x01\n\x06Source\x12\x0b\n\x03uri\x18\x01 \x01(\t\x12\x11\n\tmime_type\x18\x02 \x01(\t\x12\x17\n\x0fstart_offset_ms\x18\x03 \x01(\x04\x12\x31\n\x0b\x66rame_range\x18\x04 \x01(\x0b\x32\x1c.kalinka.audio.v1.FrameRange\x12\x32\n\x03smb\x18\x05 \x01(\x0b\x32%.kalinka.transcoder.v1.SmbCredentials\"D\n\x0eSmbCredentials\x12\x10\n\x08username\x18\x01 \x01(\t\x12\x10\n\x08password\x18\x02 \x01(\t\x12\x0e\n\x06\x64omain\x18\x03 \x01(\t\"_\n\x06Output\x12\x12\n\nmedia_type\x18\x01 \x01(\t\x12\x16\n\x0esample_rate_hz\x18\x02 \x01(\r\x12\x10\n\x08\x63hannels\x18\x03 \x01(\r\x12\x17\n\x0f\x62its_per_sample\x18\x04 \x01(\r\"\x86\x02\n\x06Opened\x12\x11\n\tstream_id\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\x12\x12\n\nmedia_type\x18\x03 \x01(\t\x12\x34\n\rsource_format\x18\x04 \x01(\x0b\x32\x1d.kalinka.audio.v1.AudioFormat\x12\x34\n\routput_format\x18\x05 \x01(\x0b\x32\x1d.kalinka.audio.v1.AudioFormat\x12\x18\n\x0b\x64uration_ms\x18\x06 \x01(\x04H\x00\x88\x01\x01\x12\x31\n\x0bsignal_path\x18\x07 \x01(\x0b\x32\x1c.kalinka.audio.v1.SignalPathB\x0e\n\x0c_duration_ms\"\xc5\x01\n\x07Refused\x12\x11\n\tstream_id\x18\x01 \x01(\t\x12\x35\n\x06reason\x18\x02 \x01(\x0e\x32%.kalinka.transcoder.v1.Refused.Reason\x12\x0e\n\x06\x64\x65tail\x18\x03 \x01(\t\"`\n\x06Reason\x12\x16\n\x12REASON_UNSPECIFIED\x10\x00\x12\x16\n\x12REASON_UNSUPPORTED\x10\x01\x12\x15\n\x11REASON_UNREADABLE\x10\x02\x12\x0f\n\x0bREASON_BUSY\x10\x03\"+\n\x06\x46\x61iled\x12\x11\n\tstream_id\x18\x01 \x01(\t\x12\x0e\n\x06\x64\x65tail\x18\x02 \x01(\t\"\x1a\n\x05\x43lose\x12\x11\n\tstream_id\x18\x01 \x01(\tB\x02H\x03\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n&kalinka/transcoder/v1/transcoder.proto\x12\x15kalinka.transcoder.v1\x1a\x1ckalinka/audio/v1/audio.proto\"\xea\x02\n\x08\x45nvelope\x12+\n\x04open\x18\x01 \x01(\x0b\x32\x1b.kalinka.transcoder.v1.OpenH\x00\x12-\n\x05\x63lose\x18\x02 \x01(\x0b\x32\x1c.kalinka.transcoder.v1.CloseH\x00\x12-\n\x05ready\x18\x08 \x01(\x0b\x32\x1c.kalinka.transcoder.v1.ReadyH\x00\x12\x33\n\x08\x61\x63\x63\x65pted\x18\t \x01(\x0b\x32\x1f.kalinka.transcoder.v1.AcceptedH\x00\x12/\n\x06opened\x18\n \x01(\x0b\x32\x1d.kalinka.transcoder.v1.OpenedH\x00\x12\x31\n\x07refused\x18\x0b \x01(\x0b\x32\x1e.kalinka.transcoder.v1.RefusedH\x00\x12/\n\x06\x66\x61iled\x18\x0c \x01(\x0b\x32\x1d.kalinka.transcoder.v1.FailedH\x00\x42\t\n\x07payload\"\x1b\n\x05Ready\x12\x12\n\naudio_port\x18\x01 \x01(\r\"w\n\x04Open\x12\x11\n\tstream_id\x18\x01 \x01(\t\x12-\n\x06source\x18\x02 \x01(\x0b\x32\x1d.kalinka.transcoder.v1.Source\x12-\n\x06output\x18\x03 \x01(\x0b\x32\x1d.kalinka.transcoder.v1.Output\"\xce\x01\n\x06Source\x12\x0b\n\x03uri\x18\x01 \x01(\t\x12\x11\n\tmime_type\x18\x02 \x01(\t\x12\x17\n\x0fstart_offset_ms\x18\x03 \x01(\x04\x12\x31\n\x0b\x66rame_range\x18\x04 \x01(\x0b\x32\x1c.kalinka.audio.v1.FrameRange\x12\x32\n\x03smb\x18\x05 \x01(\x0b\x32%.kalinka.transcoder.v1.SmbCredentials\x12\x16\n\tlength_ms\x18\x06 \x01(\rH\x00\x88\x01\x01\x42\x0c\n\n_length_ms\"D\n\x0eSmbCredentials\x12\x10\n\x08username\x18\x01 \x01(\t\x12\x10\n\x08password\x18\x02 \x01(\t\x12\x0e\n\x06\x64omain\x18\x03 \x01(\t\"\x8d\x01\n\x06Output\x12\x12\n\nmedia_type\x18\x01 \x01(\t\x12\x16\n\x0esample_rate_hz\x18\x02 \x01(\r\x12\x10\n\x08\x63hannels\x18\x03 \x01(\r\x12\x17\n\x0f\x62its_per_sample\x18\x04 \x01(\r\x12,\n\x03\x64sd\x18\x05 \x01(\x0b\x32\x1f.kalinka.transcoder.v1.DsdToPcm\":\n\x08\x44sdToPcm\x12\x10\n\x08pcm_rate\x18\x01 \x01(\t\x12\x0e\n\x06\x66ilter\x18\x02 \x01(\t\x12\x0c\n\x04gain\x18\x03 \x01(\t\"+\n\x08\x41\x63\x63\x65pted\x12\x11\n\tstream_id\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\"\xb4\x02\n\x06Opened\x12\x11\n\tstream_id\x18\x01 \x01(\t\x12\x12\n\nmedia_type\x18\x02 \x01(\t\x12\x34\n\rsource_format\x18\x03 \x01(\x0b\x32\x1d.kalinka.audio.v1.AudioFormat\x12\x34\n\routput_format\x18\x04 \x01(\x0b\x32\x1d.kalinka.audio.v1.AudioFormat\x12\x18\n\x0b\x64uration_ms\x18\x05 \x01(\x04H\x00\x88\x01\x01\x12\x31\n\x0bsignal_path\x18\x06 \x01(\x0b\x32\x1c.kalinka.audio.v1.SignalPath\x12!\n\x14last_start_offset_ms\x18\x07 \x01(\x04H\x01\x88\x01\x01\x42\x0e\n\x0c_duration_msB\x17\n\x15_last_start_offset_ms\"\xc5\x01\n\x07Refused\x12\x11\n\tstream_id\x18\x01 \x01(\t\x12\x35\n\x06reason\x18\x02 \x01(\x0e\x32%.kalinka.transcoder.v1.Refused.Reason\x12\x0e\n\x06\x64\x65tail\x18\x03 \x01(\t\"`\n\x06Reason\x12\x16\n\x12REASON_UNSPECIFIED\x10\x00\x12\x16\n\x12REASON_UNSUPPORTED\x10\x01\x12\x15\n\x11REASON_UNREADABLE\x10\x02\x12\x0f\n\x0bREASON_BUSY\x10\x03\"+\n\x06\x46\x61iled\x12\x11\n\tstream_id\x18\x01 \x01(\t\x12\x0e\n\x06\x64\x65tail\x18\x02 \x01(\t\"\x1a\n\x05\x43lose\x12\x11\n\tstream_id\x18\x01 \x01(\tB\x02H\x03\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -34,23 +34,29 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
   _globals['DESCRIPTOR']._serialized_options = b'H\003'
   _globals['_ENVELOPE']._serialized_start=96
-  _globals['_ENVELOPE']._serialized_end=358
-  _globals['_OPEN']._serialized_start=360
-  _globals['_OPEN']._serialized_end=479
-  _globals['_SOURCE']._serialized_start=482
-  _globals['_SOURCE']._serialized_end=650
-  _globals['_SMBCREDENTIALS']._serialized_start=652
-  _globals['_SMBCREDENTIALS']._serialized_end=720
-  _globals['_OUTPUT']._serialized_start=722
-  _globals['_OUTPUT']._serialized_end=817
-  _globals['_OPENED']._serialized_start=820
-  _globals['_OPENED']._serialized_end=1082
-  _globals['_REFUSED']._serialized_start=1085
-  _globals['_REFUSED']._serialized_end=1282
-  _globals['_REFUSED_REASON']._serialized_start=1186
-  _globals['_REFUSED_REASON']._serialized_end=1282
-  _globals['_FAILED']._serialized_start=1284
-  _globals['_FAILED']._serialized_end=1327
-  _globals['_CLOSE']._serialized_start=1329
-  _globals['_CLOSE']._serialized_end=1355
+  _globals['_ENVELOPE']._serialized_end=458
+  _globals['_READY']._serialized_start=460
+  _globals['_READY']._serialized_end=487
+  _globals['_OPEN']._serialized_start=489
+  _globals['_OPEN']._serialized_end=608
+  _globals['_SOURCE']._serialized_start=611
+  _globals['_SOURCE']._serialized_end=817
+  _globals['_SMBCREDENTIALS']._serialized_start=819
+  _globals['_SMBCREDENTIALS']._serialized_end=887
+  _globals['_OUTPUT']._serialized_start=890
+  _globals['_OUTPUT']._serialized_end=1031
+  _globals['_DSDTOPCM']._serialized_start=1033
+  _globals['_DSDTOPCM']._serialized_end=1091
+  _globals['_ACCEPTED']._serialized_start=1093
+  _globals['_ACCEPTED']._serialized_end=1136
+  _globals['_OPENED']._serialized_start=1139
+  _globals['_OPENED']._serialized_end=1447
+  _globals['_REFUSED']._serialized_start=1450
+  _globals['_REFUSED']._serialized_end=1647
+  _globals['_REFUSED_REASON']._serialized_start=1551
+  _globals['_REFUSED_REASON']._serialized_end=1647
+  _globals['_FAILED']._serialized_start=1649
+  _globals['_FAILED']._serialized_end=1692
+  _globals['_CLOSE']._serialized_start=1694
+  _globals['_CLOSE']._serialized_end=1720
 # @@protoc_insertion_point(module_scope)

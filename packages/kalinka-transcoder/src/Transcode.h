@@ -7,6 +7,7 @@
 #include "TranscodeRequest.h"
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stop_token>
@@ -20,6 +21,9 @@ struct TranscodeDescription {
   PcmFormat output;
   /// None when the source does not state its length exactly.
   std::optional<uint64_t> durationMs;
+  /// The last offset a run of the track can start at; none when its source
+  /// cannot be sought.
+  std::optional<uint64_t> lastStartOffsetMs;
   SignalPath path;
 };
 
@@ -65,6 +69,8 @@ private:
   std::optional<PcmConverter> converter;
   std::unique_ptr<AudioEncoder> encoder;
   size_t frameBytes = 0;
+  /// Decoded frames still to take: past them the source is left unread.
+  uint64_t framesWanted = std::numeric_limits<uint64_t>::max();
   std::vector<uint8_t> pcm;
   std::vector<int32_t> samples;
 
