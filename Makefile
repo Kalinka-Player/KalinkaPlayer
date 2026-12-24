@@ -1,6 +1,6 @@
 ## KalinkaPlayer Development Makefile
 
-.PHONY: supervisor-build supervisor-test supervisor-deb clean test test-playqueue test-plugin-template test-app-platforms e2e-test system-test system-test-large install-test bench-sdd lint help venv-env require-venv kalinka-server-deb kalinka-server-rpm kalinka-plugins-deb build-all-deb copy-debs build-env dev-setup dev-run renderer-build renderer-bin renderer-clean renderer-deb renderer-rpm transcoder-build transcoder-clean proto image-rpi234 image-rpi5 image-rpi234-display image-rpi5-display image-rpi1-renderer image-amd64 image-test
+.PHONY: supervisor-build supervisor-test supervisor-deb clean test test-playqueue test-plugin-template test-app-platforms e2e-test system-test system-test-large install-test bench-sdd lint help venv-env require-venv kalinka-server-deb kalinka-server-rpm kalinka-plugins-deb build-all-deb copy-debs build-env dev-setup dev-run renderer-build renderer-bin renderer-clean renderer-deb renderer-rpm transcoder-build transcoder-clean transcoder-deb transcoder-rpm proto image-rpi234 image-rpi5 image-rpi234-display image-rpi5-display image-rpi1-renderer image-amd64 image-test
 
 ## --- Local-from-source dev environment (no root, no systemd) ------------------
 ## Everything lands in a per-user fakeroot under $(KALINKA_PREFIX) instead of the
@@ -144,7 +144,13 @@ transcoder-build:
 	@cmake --build $(TRANSCODER_DIR)/build -j $(RENDERER_JOBS)
 
 transcoder-clean:
-	@rm -rf $(TRANSCODER_DIR)/build
+	@rm -rf $(TRANSCODER_DIR)/build $(TRANSCODER_DIR)/build-release $(TRANSCODER_DIR)/build-rpm
+
+transcoder-deb:
+	@cd $(TRANSCODER_DIR) && ./scripts/build_deb.sh
+
+transcoder-rpm:
+	@cd $(TRANSCODER_DIR) && ./scripts/build_rpm.sh
 
 ## Platform-specific renderer packages: stripped Release binary + systemd
 ## unit. Build on (a container of) the distro you target.
@@ -314,8 +320,8 @@ kalinka-plugins-deb: build-env
 		fi; \
 	done
 
-## Build all deb packages (server, plugins and renderer)
-build-all-deb: kalinka-server-deb kalinka-plugins-deb renderer-deb copy-debs
+## Build all deb packages (server, plugins, renderer and transcoder)
+build-all-deb: kalinka-server-deb kalinka-plugins-deb renderer-deb transcoder-deb copy-debs
 	@echo "All deb packages built successfully!"
 	@echo "Debs moved to debs/ directory"
 
@@ -398,16 +404,18 @@ help:
 	@echo "  renderer-bin      Build only the renderer binary, without its tests"
 	@echo "  transcoder-build  Build the transcoder (C++), and its tests when GoogleTest is installed"
 	@echo "  renderer-clean    Remove the renderer's build directories"
-	@echo "  transcoder-clean  Remove the transcoder's build directory"
+	@echo "  transcoder-clean  Remove the transcoder's build directories"
 	@echo "  renderer-deb      Build the renderer deb package for this distro and architecture"
 	@echo "  renderer-rpm      Build the renderer rpm package for this Fedora release and architecture"
+	@echo "  transcoder-deb    Build the transcoder deb package for this distro and architecture"
+	@echo "  transcoder-rpm    Build the transcoder rpm package for this Fedora release and architecture"
 	@echo "  proto             Regenerate the server's Python protocol bindings (needs grpcio-tools)"
 	@echo "  venv-env          Create the venv (if missing) with the wheel-build toolchain"
 	@echo "  build-env         venv-env plus the editable SDK (what the deb builds need)"
 	@echo "  kalinka-server-deb  Build kalinka-server deb package"
 	@echo "  kalinka-server-rpm  Build the noarch kalinka-server rpm (server, SDK and plugin wheels)"
 	@echo "  kalinka-plugins-deb Build all plugin deb packages (including SDK)"
-	@echo "  build-all-deb     Build all deb packages (server, plugins, renderer) and move to debs/"
+	@echo "  build-all-deb     Build all deb packages (server, plugins, renderer, transcoder) and move to debs/"
 	@echo "  supervisor-build  Build the Go supervisor into packages/kalinka-supervisor/build"
 	@echo "  supervisor-test   Run the supervisor's Go tests (with -race), go vet and its shell tests"
 	@echo "  supervisor-deb    Build the supervisor deb package (amd64 or arm64)"

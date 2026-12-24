@@ -64,6 +64,18 @@ class PreflightTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.r.verify_actions(io.StringIO(self.actions), self.plan)
 
+    def test_a_release_behind_a_page_of_newer_ones_is_found(self):
+        newer = [{"tag_name": f"kalinka-image-v1.0.{n}"} for n in range(100)]
+        old = [{"tag_name": "kalinka-transcoder-v0.1.0", "assets": []}]
+        with patch.object(
+            self.r, "fetch", side_effect=[json.dumps(newer), json.dumps(old)]
+        ):
+            self.assertEqual(self.r.release("r", "kalinka-transcoder-v"), ("0.1.0", {}))
+        with patch.object(
+            self.r, "fetch", side_effect=[json.dumps(newer), json.dumps([])]
+        ), self.assertRaises(SystemExit):
+            self.r.release("r", "kalinka-transcoder-v")
+
     def test_equal_version_reinstall_and_new_dependency(self):
         dependency = self.root / "lib.deb"
         dependency.write_bytes(b"library")
@@ -100,12 +112,14 @@ class PreflightTests(unittest.TestCase):
             "kalinka-plugin-custom",
             "kalinka-supervisor",
             "kalinka-renderer",
+            "kalinka-transcoder",
         }
         expected = {
             "kalinka-server",
             "kalinka-plugin-sdk",
             "kalinka-plugin-localfiles",
             "kalinka-renderer",
+            "kalinka-transcoder",
         }
         self.assertEqual(self.r.members(installed, {}, set()), expected)
         prior = {"kalinka-plugin-jamendo": [], "kalinka-plugin-upnp": []}

@@ -594,7 +594,10 @@ class TestRefreshInstalled:
         os.utime(status, ns=(1, 1))
         monkeypatch.setattr(update_check, "_DPKG_STATUS", str(status))
         monkeypatch.setattr(update_check, "deb_is_newer", lambda new, old: new != old)
-        installed = {"renderer": "0.1.0", "supervisor": "0.1.0", "web": "0.1.0"}
+        installed = {
+            package: "0.1.0"
+            for package in ("renderer", "transcoder", "supervisor", "web")
+        }
         reads = []
 
         def reader(package):
@@ -610,7 +613,10 @@ class TestRefreshInstalled:
             )
         feeds = [
             _feed(
-                "kalinka-v5.7.0", "kalinka-renderer-v0.2.0", "kalinka-supervisor-v0.2.0"
+                "kalinka-v5.7.0",
+                "kalinka-renderer-v0.2.0",
+                "kalinka-transcoder-v0.2.0",
+                "kalinka-supervisor-v0.2.0",
             )
         ]
         web_feeds = [_feed("v0.2.0")]
@@ -632,16 +638,44 @@ class TestRefreshInstalled:
 
         return checker, install, reads
 
-    @pytest.mark.parametrize("package", ["renderer", "supervisor", "web"])
+    @pytest.mark.parametrize(
+        "package", ["renderer", "transcoder", "supervisor", "web"]
+    )
     def test_an_installed_upgrade_stops_being_offered(self, box, package):
         checker, install, _ = box
-        assert getattr(checker, f"{package}_update_available")()
+        listed = lambda: next(
+            p for p in checker.packages() if p["name"] == f"kalinka-{package}"
+        )
+        assert listed()["update_available"]
 
         install(package, "0.2.0", 2)
         checker.refresh_installed()
 
-        assert getattr(checker, f"installed_{package}") == "0.2.0"
-        assert not getattr(checker, f"{package}_update_available")()
+        assert listed()["current_version"] == "0.2.0"
+        assert not listed()["update_available"]
+
+    def test_every_package_is_listed_with_what_a_client_shows(self, box, monkeypatch):
+        monkeypatch.delenv("KALINKA_REPO", raising=False)
+        monkeypatch.delenv("KALINKA_WEB_REPO", raising=False)
+        checker, _, _ = box
+        player = "https://github.com/Kalinka-Player/KalinkaPlayer/releases/tag/"
+        app = "https://github.com/Kalinka-Player/KalinkaAI/releases/tag/"
+        assert [
+            (p["name"], p["label"], p["release_url"]) for p in checker.packages()
+        ] == [
+            ("kalinka-renderer", "Renderer", player + "kalinka-renderer-v0.2.0"),
+            ("kalinka-transcoder", "Transcoder", player + "kalinka-transcoder-v0.2.0"),
+            ("kalinka-supervisor", "Supervisor", player + "kalinka-supervisor-v0.2.0"),
+            ("kalinka-web", "Web player", app + "v0.2.0"),
+        ]
+        assert checker.packages()[1] | {"release_url": None} == {
+            "name": "kalinka-transcoder",
+            "label": "Transcoder",
+            "current_version": "0.1.0",
+            "latest_version": "0.2.0",
+            "update_available": True,
+            "release_url": None,
+        }
 
     def test_packages_are_not_read_again_while_dpkg_is_unchanged(self, box):
         checker, _, reads = box

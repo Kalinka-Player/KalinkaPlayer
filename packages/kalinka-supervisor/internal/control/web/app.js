@@ -17,6 +17,7 @@ let flow = 0;
 const UNIT_NAMES = {
   "kalinka.service": "Server",
   "kalinka-renderer.service": "Renderer",
+  "kalinka-transcoder.service": "Transcoder",
   "kalinka-supervisor.service": "Supervisor",
   "kalinka-kiosk.service": "Kiosk",
   "kalinka-kiosk-cec.service": "Kiosk CEC",
@@ -870,6 +871,7 @@ function renderHero(h) {
 const COMPONENTS = new Map([
   ["kalinka-server", "Kalinka Server"],
   ["kalinka-renderer", "Renderer"],
+  ["kalinka-transcoder", "Transcoder"],
   ["kalinka-web", "Web player"],
   ["kalinka-supervisor", "Supervisor"],
   ["kalinka-kiosk", "Kiosk display"]

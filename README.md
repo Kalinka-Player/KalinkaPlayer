@@ -87,7 +87,7 @@ The app and the browser player guide the first setup, and every setting stays ed
 
 ### Updates
 
-The server checks GitHub for new releases every hour. With auto-upgrade on, it installs them during quiet hours while playback is stopped. Otherwise the app offers an update button. The server, plugins, browser player and renderers are upgraded together, renderers first, so a server and a renderer never end up on versions that cannot play together. Turning off **Check for updates** in the server's settings stops the check, for a streamer that should not reach GitHub; the app then offers no updates.
+The server checks GitHub for new releases every hour. With auto-upgrade on, it installs them during quiet hours while playback is stopped. Otherwise the app offers an update button. The server, plugins, browser player, transcoder and renderers are upgraded together, renderers first, so a server and a renderer never end up on versions that cannot play together. Turning off **Check for updates** in the server's settings stops the check, for a streamer that should not reach GitHub; the app then offers no updates.
 
 ## Requirements
 

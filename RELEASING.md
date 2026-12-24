@@ -3,14 +3,15 @@
 How to cut a release and bump versions in this monorepo. Read this before
 tagging or changing any version — it is the source of truth for the process.
 
-## The model (four version lines)
+## The model (five version lines)
 
-There are four independent things to version, and they work differently:
+There are five independent things to version, and they work differently:
 
 | What | Packages | Versioned by | Needs a git tag? |
 |------|----------|--------------|------------------|
 | **App bundle** | `kalinka-server`, `kalinka-plugin-localfiles`, `kalinka-plugin-musiccast`, `kalinka-plugin-dummydevice`, `kalinka-plugin-jamendo`, `kalinka-plugin-upnp`, `kalinka-plugin-bluetooth` | A single `kalinka-vX.Y.Z` git tag (via setuptools_scm) | **Yes** |
 | **Renderer** | `kalinka-renderer` (deb/rpm/flatpak) | Its own `kalinka-renderer-vX.Y.Z` git tag | **Yes** (its own) |
+| **Transcoder** | `kalinka-transcoder` (deb/rpm) | Its own `kalinka-transcoder-vX.Y.Z` git tag | **Yes** (its own) |
 | **Plugin SDK** | `kalinka-plugin-sdk` | Its **own SemVer** — a constant in source | **No** |
 | **Appliance images** | `kalinka-*-rpi234-arm64.img.xz`, `kalinka-*-rpi5-arm64.img.xz`, `kalinka-*-rpi234-display-arm64.img.xz`, `kalinka-*-rpi5-display-arm64.img.xz`, `kalinka-*-amd64.img.xz`, `kalinka-*-rpi1-renderer-armhf.img.xz` | Their own `kalinka-image-vX.Y.Z` git tag | **Yes** (its own) |
 
@@ -20,6 +21,9 @@ There are four independent things to version, and they work differently:
   builds only the renderer packages, and an app-bundle release never rebuilds
   or re-ships the renderer. Devices upgrade the renderer only when its own
   version moves — a server patch release doesn't restart renderers mid-playback.
+- The **transcoder** has its own train for the same reason: it is a compiled
+  program with a package per distribution. It is built from the renderer's
+  audio code, so a fix there may need a release of both.
 - The **appliance images** have their own train too, and for the same reason twice over: they change when Debian or Raspberry Pi's packages do or when the first-boot machinery does, none of which is an app release, and they are over a gigabyte of assets that has no business riding along with every patch. Which app-bundle release goes inside them is a separate choice made at build time.
 - The **SDK** is the plugin API contract, versioned by its **own SemVer**,
   independent of the app/`kalinka-v*` version. **Major** = a breaking API
@@ -48,6 +52,7 @@ SemVer picks the digit, the calendar picks the date. Keep those two decisions ap
 |------|-----------|
 | **App bundle** (`kalinka-v*`) | At most weekly. Finished work waits for the window. |
 | **Renderer** (`kalinka-renderer-v*`) | Only when renderer code changes — no schedule. |
+| **Transcoder** (`kalinka-transcoder-v*`) | Only when its code, or the renderer code it is built from, changes in a way it needs — no schedule. |
 | **SDK** | Once per app release: the first API change after a release bumps it, and the API changes that follow before that release ships ride on the same number. |
 
 - **App bundle — a weekly ceiling, not a weekly quota.** Every release is an `install-release.sh` run for every user, so four releases in a week is four interruptions carrying value they would have taken in one. Nothing says you must ship each week; the rule only caps how often. Between windows `main` accumulates unreleased work, which is fine as long as `main` stays releasable — that is the standing cost of holding the line.
@@ -152,6 +157,35 @@ Local builds (current distro/arch only, for testing the packaging):
 ```bash
 make renderer-deb    # stripped Release build -> packages/kalinka-renderer/*.deb
 make renderer-rpm    # -> packages/kalinka-renderer/*.rpm
+```
+
+---
+
+## Release the transcoder
+
+```bash
+git tag kalinka-transcoder-v0.1.0
+git push origin kalinka-transcoder-v0.1.0
+```
+
+`transcoder-release.yml` builds the debs (Debian 13 and Ubuntu 26.04) and the
+Fedora 44 RPMs, each for arm64 and amd64, and publishes them to the tag's own
+release, never marked "latest". The tag is the version, as for the renderer;
+before the first one, a build counts up to `0.1.0`.
+
+`install-release.sh` installs the latest one beside the server, and the server's
+update check watches this tag family. The website pins `install-release.sh`, so
+boxes get the transcoder once a copy that knows of it is
+[promoted](#promote-the-website-installers). Appliance images run the script
+from the checkout they are built from. Promote that copy before you build an
+image with the transcoder or release a second version of it: on a box that has
+one, the server offers the update, and an installer that does not know of the
+transcoder never installs it, so the offer never goes away. When a change moves
+the transcoder's protocol, release the transcoder and the app bundle together.
+
+```bash
+make transcoder-deb    # -> packages/kalinka-transcoder/*.deb
+make transcoder-rpm    # -> packages/kalinka-transcoder/*.rpm
 ```
 
 ---
@@ -307,7 +341,7 @@ git tag kalinka-image-vX.Y.Z && git push origin kalinka-image-vX.Y.Z
 ## Rules of thumb
 
 - **One tag per app release** (`kalinka-v*`). Never tag individual packages —
-  the renderer is the one exception, with its own `kalinka-renderer-v*` train.
+  the renderer and the transcoder are the exceptions, with trains of their own.
 - **SemVer picks the digit, the calendar picks the date** — see [When to release](#when-to-release).
 - **Clean tree on the tagged commit**, or the version carries a dev/dirty suffix.
 - **SDK = one constant.** Minor/patch touches only `_version.py` (plus the

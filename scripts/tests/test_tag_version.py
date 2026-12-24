@@ -28,8 +28,8 @@ class TagVersionTests(unittest.TestCase):
     def commit(self):
         self.git('commit', '-q', '--allow-empty', '-m', 'change')
 
-    def version(self, prefix='kalinka-supervisor-v'):
-        return subprocess.run(['bash', '-c', '. scripts/tag_version.sh && tag_version "$1"', '_', prefix],
+    def version(self, prefix='kalinka-supervisor-v', *first):
+        return subprocess.run(['bash', '-c', '. scripts/tag_version.sh && tag_version "$@"', '_', prefix, *first],
                               cwd=self.repo, capture_output=True, text=True)
 
     def test_a_tagged_clean_tree_is_the_release(self):
@@ -59,6 +59,12 @@ class TagVersionTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, '')
         self.assertIn('kalinka-supervisor-v', result.stderr)
+
+    def test_a_train_with_no_release_yet_leads_up_to_its_first(self):
+        head = self.git('rev-parse', '--short', 'HEAD')
+        self.assertEqual(self.version('kalinka-transcoder-v', '0.1.0').stdout.strip(), f'0.1.0~dev1+g{head}')
+        self.git('tag', 'kalinka-transcoder-v0.2.0')
+        self.assertEqual(self.version('kalinka-transcoder-v', '0.1.0').stdout.strip(), '0.2.0')
 
     def test_a_tag_that_is_not_major_minor_patch_fails(self):
         self.git('tag', 'kalinka-supervisor-v0.2.0-rc1')

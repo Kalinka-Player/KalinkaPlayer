@@ -27,6 +27,9 @@
 #     goes in before the bundle so this machine is never left running a new
 #     server against a renderer too old to talk to it.
 #
+#   * the transcoder (kalinka-transcoder), in per-arch packages from this repo,
+#     which converts tracks an output cannot play as they are.
+#
 # Re-running the script upgrades whatever is already installed, which is how
 # the server's own auto-upgrade reaches all of them.
 #
@@ -47,6 +50,7 @@
 #   KALINKA_RENDERER_INSTALLER  URL of the renderer installer to use instead of
 #                    the published one at kalinkaplayer.com/install-renderer.sh
 #                    (only needed to test an unmerged change)
+#   KALINKA_TRANSCODER set to 0 to skip installing the transcoder
 #   GITHUB_TOKEN     optional, only to avoid the 60-req/hr anonymous API limit
 #   NO_APT_UPDATE    set to 1 to skip `apt-get update` before installing
 #   KALINKA_REINSTALL set to 1 for Supervisor repair. Check and reinstall the
@@ -147,6 +151,8 @@ from pathlib import Path
 SERVER = "kalinka-server"
 SDK = "kalinka-plugin-sdk"
 RENDERER = "kalinka-renderer"
+# C++ programs, each with a release train and a deb per distribution.
+NATIVE = {RENDERER, "kalinka-transcoder"}
 WEB = {"kalinka-web", "kalinka-kiosk"}
 PLUGINS = {
     "kalinka-plugin-" + name
@@ -217,7 +223,7 @@ def inventory():
 
 def members(installed, prior, removed):
     return {SERVER, SDK} | (
-        (set(installed) | (set(prior) - removed)) & (PLUGINS | WEB | {RENDERER})
+        (set(installed) | (set(prior) - removed)) & (PLUGINS | WEB | NATIVE)
     )
 
 
@@ -303,10 +309,23 @@ def fetch(url, dest=None):
     run(*command, "-o", dest, url)
 
 
+def published(repo):
+    # A train with no schedule can be pages behind the ones that release often.
+    page, full = 1, True
+    while full:
+        url = f"https://api.github.com/repos/{repo}/releases?per_page=100&page={page}"
+        data = json.loads(fetch(url))
+        yield from data
+        page, full = page + 1, len(data) == 100
+
+
 def release(repo, prefix, tag=""):
-    url = f"https://api.github.com/repos/{repo}/releases"
-    data = json.loads(fetch(url + ("/tags/" + tag if tag else "?per_page=100")))
-    for item in ([data] if tag else data):
+    if tag:
+        url = f"https://api.github.com/repos/{repo}/releases/tags/{tag}"
+        releases = [json.loads(fetch(url))]
+    else:
+        releases = published(repo)
+    for item in releases:
         label = item["tag_name"]
         if not label.startswith(prefix) or item.get("draft") or item.get("prerelease"):
             continue
@@ -369,12 +388,12 @@ def select(repo, app_repo, tag, wanted, platform, arch):
         for name in WEB & wanted:
             target = "all" if name == "kalinka-web" else arch
             add(name, f"{name}_{ver}_{target}.deb", ver, target)
-    if RENDERER in wanted:
-        ver, assets = release(repo, "kalinka-renderer-v")
+    if platform == "raspbian-13" and arch == "arm64":
+        platform = "debian-13"
+    for name in sorted(NATIVE & wanted):
+        ver, assets = release(repo, name + "-v")
         sums = checksums(assets)
-        if platform == "raspbian-13" and arch == "arm64":
-            platform = "debian-13"
-        add(RENDERER, f"{RENDERER}-{ver}.{platform}.{arch}.deb", ver, arch)
+        add(name, f"{name}-{ver}.{platform}.{arch}.deb", ver, arch)
     require(
         result.keys() == wanted,
         "missing required packages: " + ", ".join(sorted(wanted - result.keys())),
@@ -552,7 +571,7 @@ def check_environment(env, targets):
     require((env / "bin/kalinka-server").is_file(), "missing Core entry point")
     paths = list(env.glob("lib/python*/site-packages"))
     versions = {d.name.lower().replace("_", "-"): d.version for d in distributions(path=paths)}
-    for name in targets.keys() - WEB - {RENDERER}:
+    for name in targets.keys() - WEB - NATIVE:
         require(
             versions.get(name) == targets[name][0], f"wrong installed Python version for {name}"
         )
@@ -594,7 +613,7 @@ def constraints(stage, targets):
 def stage_wheels(stage, debs, targets, repo, previous):
     # Extract verified Python packages only. Neither postinst nor setup runs here.
     tree = stage / "unpack"
-    packages = debs.keys() - WEB - {RENDERER}
+    packages = debs.keys() - WEB - NATIVE
     for name in packages:
         run("dpkg-deb", "-x", debs[name], tree)
     payload = tree / "opt/kalinka"
@@ -1276,13 +1295,10 @@ echo ">> Release: $TAG   packages: ${#URLS[@]}"
 TMPDIR_DL="$(mktemp -d)"
 chmod 755 "$TMPDIR_DL"
 
-debs=()
-for asset in "${URLS[@]}"; do
-  url="${asset% *}" checksum="${asset##* }"
+# Leaves a verified deb in TMPDIR_DL, or dies.
+fetch_deb() {  # fetch_deb "<url> <digest>" <package> <version> <architecture>
+  local url="${1% *}" checksum="${1##* }" package="$2" version="$3" architecture="$4" name state
   name="${url##*/}"
-  [[ "$name" =~ ^(kalinka-[a-z0-9-]+)_([0-9][0-9a-zA-Z.+~-]*)_([a-z0-9]+)\.deb$ ]] \
-    || die "invalid package filename: $name"
-  package="${BASH_REMATCH[1]}" version="${BASH_REMATCH[2]}" architecture="${BASH_REMATCH[3]}"
   state="$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$package" 2>/dev/null)" \
     || [ "$?" = 1 ] || die "cannot read the installed version of $package"
   case "$state" in
@@ -1291,7 +1307,7 @@ for asset in "${URLS[@]}"; do
          || die "refusing to downgrade $package from ${state#* } to $version. Wait for a compatible fix." ;;
   esac
   echo "   downloading $name"
-  download "$url" "$TMPDIR_DL/$name"
+  download "$url" "$TMPDIR_DL/$name" || die "could not download $name"
   [[ "$checksum" =~ ^sha256:[a-f0-9]{64}$ ]] && \
     [ "$(sha256sum "$TMPDIR_DL/$name" | cut -d' ' -f1)" = "${checksum#sha256:}" ] \
     || die "checksum missing or incorrect for $name"
@@ -1299,6 +1315,16 @@ for asset in "${URLS[@]}"; do
     [ "$(dpkg-deb -f "$TMPDIR_DL/$name" Version)" = "$version" ] && \
     [ "$(dpkg-deb -f "$TMPDIR_DL/$name" Architecture)" = "$architecture" ] \
     || die "unexpected package control fields for $name"
+}
+
+debs=()
+for asset in "${URLS[@]}"; do
+  url="${asset% *}"
+  name="${url##*/}"
+  [[ "$name" =~ ^(kalinka-[a-z0-9-]+)_([0-9][0-9a-zA-Z.+~-]*)_([a-z0-9]+)\.deb$ ]] \
+    || die "invalid package filename: $name"
+  package="${BASH_REMATCH[1]}"
+  fetch_deb "$asset" "$package" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
   debs+=("$TMPDIR_DL/$name")
   if [ "$package" = kalinka-server ]; then server_deb="$TMPDIR_DL/$name"; fi
 done
@@ -1451,8 +1477,8 @@ report_missing_debs() {
 
 report_installed() {
   local deb package state
-  # The renderer and the supervisor come from their own installers, not from this download.
-  for deb in "${debs[@]}" "${LEFT_OUT[@]}" kalinka-renderer kalinka-supervisor; do
+  # These come on release trains of their own, not in this download.
+  for deb in "${debs[@]}" "${LEFT_OUT[@]}" kalinka-renderer kalinka-transcoder kalinka-supervisor; do
     package="$(deb_package "$deb")"
     state="$(dpkg_state "$package")"
     if [ "${state%% *}" = installed ]; then
@@ -1550,6 +1576,47 @@ server_wanted="$(deb_wanted "$server_deb")"
 server_state="$(dpkg_state kalinka-server)"
 [ "$server_state" = "$server_wanted" ] \
   || die "$TAG is not installed: dpkg reports kalinka-server as '${server_state:-unknown}', not '$server_wanted'. apt's output above says why."
+
+# --- transcoder ---------------------------------------------------------------
+# After the bundle and best-effort: the server plays without it whatever the
+# outputs take as it is, and finds it by itself once it runs.
+transcoder_status=0
+install_transcoder() {
+  local arch platform releases page=0 asset="" count name version
+  arch="$(dpkg --print-architecture)"
+  platform="${ID:-unknown}-${VERSION_ID:-unknown}"
+  # 64-bit Raspberry Pi OS is Debian; the 32-bit one is not, and gets no transcoder.
+  [ "$platform-$arch" != raspbian-13-arm64 ] || platform=debian-13
+  # Other trains release more often, and can push its last release off the first page.
+  while [ -z "$asset" ]; do
+    page=$((page + 1))
+    releases="$(fetch "$API?per_page=100&page=$page")" || return 1
+    asset="$(printf '%s' "$releases" \
+      | python3 "$APP_PARSER" kalinka-transcoder- ".$platform.$arch.deb")" || return 1
+    count="$(printf '%s' "$releases" \
+      | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))')" || return 1
+    [ -n "$asset" ] || [ "$count" -eq 100 ] || return 69
+  done
+  name="${asset% *}" name="${name##*/}"
+  version="${name#kalinka-transcoder-}" version="${version%".$platform.$arch.deb"}"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "invalid transcoder package $name"
+  fetch_deb "$asset" kalinka-transcoder "$version" "$arch"
+  $SUDO "${APT_INSTALL[@]}" --no-remove "$TMPDIR_DL/$name"
+}
+
+if [ "${KALINKA_TRANSCODER:-1}" != 0 ]; then
+  echo
+  echo ">> Installing the transcoder ..."
+  # A subshell, so what it dies of ends only this step.
+  ( install_transcoder ) || transcoder_status=$?
+  case "$transcoder_status" in
+    0) ;;
+    69) echo ">> note: there is no transcoder package for this system." >&2 ;;
+    *) echo ">> note: the transcoder could not be installed. Run this again to retry." >&2 ;;
+  esac
+  [ "$transcoder_status" = 0 ] \
+    || echo "   Tracks your outputs cannot play as they are will be skipped." >&2
+fi
 
 # --- display driver -----------------------------------------------------------
 # flutter-pi draws through KMS, which DietPi ships commented out beside a 16 MB GPU split.

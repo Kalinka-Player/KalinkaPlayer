@@ -8,10 +8,11 @@ on, the task also fires the upgrade itself during quiet hours while playback
 is stopped. With ``server.update_check`` off it reads no feed at all and
 offers nothing.
 
-Four release trains are watched, because one installer run covers all four:
-the ``kalinka-v*`` app bundle, the ``kalinka-renderer-v*`` renderer package
-and ``kalinka-supervisor-v*`` supervisor installed on this machine, and the
-app repo's ``v*`` releases, which carry the browser player.
+Five release trains are watched, because one installer run covers them all:
+the ``kalinka-v*`` app bundle, the ``kalinka-renderer-v*`` renderer,
+``kalinka-transcoder-v*`` transcoder and ``kalinka-supervisor-v*`` supervisor
+packages installed on this machine, and the app repo's ``v*`` releases, which
+carry the browser player.
 Renderers on other boxes are upgraded by running the installer there.
 
 ``PUT /server/upgrade`` must name the version the client is upgrading to;
@@ -49,6 +50,8 @@ logger = logging.getLogger(__name__)
 _BUNDLE_TAG_PREFIX = "kalinka-v"
 _RENDERER_TAG_PREFIX = "kalinka-renderer-v"
 _RENDERER_PACKAGE = "kalinka-renderer"
+_TRANSCODER_TAG_PREFIX = "kalinka-transcoder-v"
+_TRANSCODER_PACKAGE = "kalinka-transcoder"
 _SUPERVISOR_TAG_PREFIX = "kalinka-supervisor-v"
 _SUPERVISOR_PACKAGE = "kalinka-supervisor"
 _WEB_TAG_PREFIX = "v"
@@ -156,6 +159,10 @@ def installed_renderer_version() -> str | None:
     return installed_package_version(_RENDERER_PACKAGE)
 
 
+def installed_transcoder_version() -> str | None:
+    return installed_package_version(_TRANSCODER_PACKAGE)
+
+
 def installed_supervisor_version() -> str | None:
     return installed_package_version(_SUPERVISOR_PACKAGE)
 
@@ -248,7 +255,7 @@ def validate_upgrade_request(
     known release, nothing left to upgrade, or a different release
     published since all reject rather than firing the installer again.
     ``package_behind`` keeps requests valid when Core is current but the
-    renderer, supervisor or browser player needs updating. The echoed
+    renderer, transcoder, supervisor or browser player needs updating. The echoed
     version remains the bundle version, matching the existing app protocol.
     """
     if not latest:
@@ -271,8 +278,12 @@ class _PackageTrain:
     would be adding one, which is an install decision, not an upgrade.
     """
 
+    name: str
+    #: What clients call it on screen.
+    label: str
     tag_prefix: str
     read_installed: Callable[[], str | None]
+    repo: Callable[[], str] = _repo
     latest: str | None = None
     installed: str | None = None
     behind: bool = False
@@ -285,6 +296,12 @@ class _PackageTrain:
         self.behind = bool(
             self.installed and self.latest and deb_is_newer(self.latest, self.installed)
         )
+
+    def release_url(self) -> str | None:
+        """The page of its latest release, notes included."""
+        if not self.latest:
+            return None
+        return f"https://github.com/{self.repo()}/releases/tag/{self.tag_prefix}{self.latest}"
 
 
 class UpdateChecker:
@@ -303,12 +320,30 @@ class UpdateChecker:
         self._latest: str | None = None
         # Late-bound, so the module's readers can be replaced after import.
         self._renderer = _PackageTrain(
-            _RENDERER_TAG_PREFIX, lambda: installed_renderer_version()
+            _RENDERER_PACKAGE,
+            "Renderer",
+            _RENDERER_TAG_PREFIX,
+            lambda: installed_renderer_version(),
+        )
+        self._transcoder = _PackageTrain(
+            _TRANSCODER_PACKAGE,
+            "Transcoder",
+            _TRANSCODER_TAG_PREFIX,
+            lambda: installed_transcoder_version(),
         )
         self._supervisor = _PackageTrain(
-            _SUPERVISOR_TAG_PREFIX, lambda: installed_supervisor_version()
+            _SUPERVISOR_PACKAGE,
+            "Supervisor",
+            _SUPERVISOR_TAG_PREFIX,
+            lambda: installed_supervisor_version(),
         )
-        self._web = _PackageTrain(_WEB_TAG_PREFIX, lambda: installed_web_version())
+        self._web = _PackageTrain(
+            _WEB_PACKAGE,
+            "Web player",
+            _WEB_TAG_PREFIX,
+            lambda: installed_web_version(),
+            _web_repo,
+        )
         self._dpkg_stamp: int | None = None
         self._last_auto_attempt: date | None = None
         self._enabled: Callable[[], bool] = lambda: True
@@ -317,7 +352,7 @@ class UpdateChecker:
 
     @property
     def _packages(self) -> tuple[_PackageTrain, ...]:
-        return (self._renderer, self._supervisor, self._web)
+        return (self._renderer, self._transcoder, self._supervisor, self._web)
 
     @property
     def latest(self) -> str | None:
@@ -366,6 +401,20 @@ class UpdateChecker:
     def renderer_update_available(self) -> bool:
         return bool(self._latest and self._renderer.behind)
 
+    def packages(self) -> list[dict[str, str | bool | None]]:
+        """Where each package stands, for a client to show without knowing it."""
+        return [
+            {
+                "name": package.name,
+                "label": package.label,
+                "current_version": package.installed,
+                "latest_version": package.latest,
+                "update_available": bool(self._latest and package.behind),
+                "release_url": package.release_url(),
+            }
+            for package in self._packages
+        ]
+
     def supervisor_update_available(self) -> bool:
         return bool(self._latest and self._supervisor.behind)
 
@@ -388,10 +437,12 @@ class UpdateChecker:
             latest = latest_release_version(feed, _BUNDLE_TAG_PREFIX)
             if latest:
                 self._latest = latest
-            self._renderer.follow(feed)
-            self._supervisor.follow(feed)
-        if web_feed is not None:
-            self._web.follow(web_feed)
+        for repo, releases in ((_repo, feed), (_web_repo, web_feed)):
+            if releases is None:
+                continue
+            for package in self._packages:
+                if package.repo is repo:
+                    package.follow(releases)
         await asyncio.to_thread(self._settle_packages)
         return latest
 
@@ -399,9 +450,9 @@ class UpdateChecker:
         """Re-read the installed packages if dpkg has changed them since.
 
         An installer run that moves only a package — the renderer, the
-        supervisor or the browser player — leaves Core running, so without
-        this the hourly check would keep offering the upgrade that run has
-        just installed.
+        transcoder, the supervisor or the browser player — leaves Core
+        running, so without this the hourly check would keep offering the
+        upgrade that run has just installed.
         """
         if dpkg_status_stamp() != self._dpkg_stamp:
             self._read_installed()

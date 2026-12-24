@@ -2,11 +2,12 @@
 #
 # X.Y.Z at a clean <prefix>X.Y.Z tag, else X.Y.(Z+1)~dev<commits>+g<sha>[.d<date>]:
 # '~' sorts below the release it leads up to, the count above earlier builds.
+# Usage: tag_version <prefix> [first version, for a train with no release yet]
 
 _tag_version_repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 tag_version() {
-    local prefix=$1
+    local prefix=$1 first=${2:-}
     # Image builds run as root over a user's checkout, which git would refuse.
     local -a git=(git -C "$_tag_version_repo" -c "safe.directory=$_tag_version_repo")
     local tag base count dirty
@@ -16,6 +17,11 @@ tag_version() {
         return 1
     fi
     if ! tag=$("${git[@]}" describe --tags --abbrev=0 --match "$prefix*" 2> /dev/null); then
+        if [ -n "$first" ]; then
+            printf '%s~dev%s+g%s\n' "$first" "$("${git[@]}" rev-list --count HEAD)" \
+                "$("${git[@]}" rev-parse --short HEAD)"
+            return
+        fi
         echo "tag_version: no $prefix* tag reachable from HEAD (a shallow clone needs fetch-depth: 0)" >&2
         return 1
     fi

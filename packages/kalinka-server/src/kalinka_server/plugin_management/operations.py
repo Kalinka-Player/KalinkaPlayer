@@ -126,6 +126,7 @@ PROTECTED_PACKAGES = frozenset(
         "kalinka-plugin-sdk",
         "kalinka-renderer",
         "kalinka-supervisor",
+        "kalinka-transcoder",
         "kalinka-web",
         "kalinka-kiosk",
     }

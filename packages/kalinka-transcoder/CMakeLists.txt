@@ -7,8 +7,11 @@ endif()
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(renderer_cmake ${CMAKE_CURRENT_SOURCE_DIR}/../kalinka-renderer/cmake)
+# rpmbuild enters through a symlink, beside which there is no renderer.
+file(REAL_PATH ${CMAKE_CURRENT_SOURCE_DIR} package_dir)
+set(renderer_cmake ${package_dir}/../kalinka-renderer/cmake)
 include(${renderer_cmake}/Version.cmake)
+kalinka_package_version(kalinka_transcoder_version transcoder_version)
 include(${renderer_cmake}/AudioGraph.cmake)
 include(${renderer_cmake}/Protocol.cmake)
 include(${renderer_cmake}/Process.cmake)
@@ -44,10 +47,16 @@ target_link_libraries(kalinka-transcoder PRIVATE
 
 # Only this source, so a new version does not recompile the rest.
 set_source_files_properties(src/main.cpp PROPERTIES
-  COMPILE_DEFINITIONS KALINKA_TRANSCODER_VERSION="${kalinka_renderer_version}")
+  COMPILE_DEFINITIONS KALINKA_TRANSCODER_VERSION="${kalinka_transcoder_version}")
 
 include(GNUInstallDirs)
 install(TARGETS kalinka-transcoder RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES ${KALINKA_RENDERER_DIR}/third_party/PFFFT-LICENSE.txt
+  DESTINATION ${CMAKE_INSTALL_DOCDIR})
+install(FILES ${libsmb2_SOURCE_DIR}/COPYING
+  DESTINATION ${CMAKE_INSTALL_DOCDIR} RENAME libsmb2-COPYING.txt)
+install(FILES ${libsmb2_SOURCE_DIR}/LICENCE-LGPL-2.1.txt
+  DESTINATION ${CMAKE_INSTALL_DOCDIR} RENAME libsmb2-LGPL-2.1.txt)
 
 find_package(GTest CONFIG)
 if(GTest_FOUND)

@@ -77,8 +77,9 @@ def register_upgrade_routes(
 
         ``update_available`` covers the whole install — one upgrade run
         also brings the renderer, the supervisor and the browser player on
-        this machine up to date, and the ``renderer_*``, ``supervisor_*``
-        and ``web_*`` fields say where each stands. ``latest_version``
+        this machine up to date, and ``packages`` says where each stands, under
+        the name to show it by; the ``renderer_*``, ``supervisor_*`` and
+        ``web_*`` fields repeat it for older clients. ``latest_version``
         stays the bundle's, and is what PUT /server/upgrade expects back.
 
         ``update_check_enabled`` is the ``server.update_check`` setting:
@@ -99,6 +100,7 @@ def register_upgrade_routes(
             "web_current_version": checker.installed_web,
             "web_latest_version": checker.latest_web,
             "web_update_available": checker.web_update_available(),
+            "packages": checker.packages(),
             "upgrade_supported": not demo_mode() and update_check.upgrade_supported(),
             "update_check_enabled": update_check_enabled(),
         }
