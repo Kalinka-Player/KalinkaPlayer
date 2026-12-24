@@ -143,15 +143,14 @@ LISTED_ALBUM = (
     " (SELECT 1 FROM tracks t WHERE t.album_id = a.id))"
 )
 
+# An artist without a credited album only has singles or tracks on someone
+# else's album. Count those directly from the tracks.artist_id index.
 _ARTIST_ALBUMS = "FROM albums al WHERE al.artist_id = ar.id AND al.id != 'unknown_album'"
-_LOOSE_TRACK = "(a.id = 'unknown_album' OR a.artist_id != t.artist_id)"
-
-# Only artists without albums need a count of the tracks on their page.
 ARTIST_COLUMNS = (
     f"ar.*, (SELECT COUNT(*) {_ARTIST_ALBUMS}) AS album_count,"
     f" CASE WHEN NOT EXISTS (SELECT 1 {_ARTIST_ALBUMS}) THEN"
-    " (SELECT COUNT(*) FROM tracks t JOIN albums a ON a.id = t.album_id"
-    f" WHERE t.artist_id = ar.id AND {_LOOSE_TRACK}) END AS loose_track_count"
+    " (SELECT COUNT(*) FROM tracks t WHERE t.artist_id = ar.id)"
+    " END AS loose_track_count"
 )
 
 def _stream_info(field: str) -> str:
@@ -2184,12 +2183,12 @@ class LocalFilesInputModuleDb:
             cursor = conn.cursor()
 
             cursor.execute(
-                f"""
+                """
                 SELECT COUNT(*) as count
                 FROM tracks t
                 JOIN albums a ON t.album_id = a.id
                 WHERE t.artist_id = ?
-                  AND {_LOOSE_TRACK}
+                  AND (a.id = 'unknown_album' OR a.artist_id != t.artist_id)
                 """,
                 (artist_id,),
             )
@@ -2202,7 +2201,7 @@ class LocalFilesInputModuleDb:
                 JOIN albums a ON t.album_id = a.id
                 JOIN artists ar ON t.artist_id = ar.id
                 WHERE t.artist_id = ?
-                  AND {_LOOSE_TRACK}
+                  AND (a.id = 'unknown_album' OR a.artist_id != t.artist_id)
                 ORDER BY t.title COLLATE NOCASE
                 LIMIT ? OFFSET ?
                 """,

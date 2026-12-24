@@ -277,6 +277,7 @@ def _row_scans(config, read):
         lambda db: db.list_recently_added(filter=ListingFilter(text="blue")),
         lambda db: db.list_recently_added(filter=ListingFilter(genre_any=("rock",))),
         lambda db: db.recently_added_totals(),
+        lambda db: db.list_kind("artist", alphabetical=True),
         lambda db: db.list_kind("track", alphabetical=True),
         lambda db: db.list_kind(
             "track", filter=ListingFilter(genre_any=("rock",)), alphabetical=True
