@@ -59,6 +59,7 @@ from .input_module_db import LocalFilesInputModuleDb
 from .scan_control import ScanControl
 from .localfiles import LocalFilesInputModule
 from .play_history import PlayHistoryRecorder
+from .transcoded_audio import FragmentServer
 from .optional_packages import OPTIONAL_PACKAGES
 from . import librarian
 from . import embedder
@@ -480,7 +481,7 @@ class _ResolverCache:
 
 
 class KalinkaPluginLocalFiles(InputModulePlugin):
-    REQUIRES_SDK = ">=3.30,<4"
+    REQUIRES_SDK = ">=3.31,<4"
     PLUGIN_ID = "localfiles"
     CONFIG_MODEL = LocalFilesConfig
     OPTIONAL_PACKAGES: ClassVar[dict[str, OptionalPackageSpec]] = OPTIONAL_PACKAGES
@@ -533,6 +534,9 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         self._search_response_queue = multiprocessing.Queue()
         self._text_encode_request_queue = multiprocessing.Queue()
         self._text_encode_response_queue = multiprocessing.Queue()
+        self._fragment_request_queue = multiprocessing.Queue()
+        self._fragment_reply_queue = multiprocessing.Queue()
+        self._fragments: Optional[FragmentServer] = None
         self._log_listener = None
         self._inputmodule = None
 
@@ -692,6 +696,14 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             )
             self._searcher_proc.start()
 
+            if context.transcoder is not None:
+                self._fragments = FragmentServer(
+                    context.transcoder,
+                    lambda: self._live_resolvers.get(config),
+                    self._fragment_request_queue,
+                    self._fragment_reply_queue,
+                )
+            offered = self._fragments is not None
             self._embedder_proc = multiprocessing.Process(
                 target=embedder.main,
                 args=(
@@ -701,9 +713,13 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
                     self._text_encode_request_queue,
                     self._text_encode_response_queue,
                     self._scan_control.busy,
+                    self._fragment_request_queue if offered else None,
+                    self._fragment_reply_queue if offered else None,
                 ),
             )
             self._embedder_proc.start()
+            if self._fragments is not None:
+                self._fragments.start()
 
         # Off the loop both ways: joining a multicast group and leaving it
         # again are socket work, and zeroconf refuses to do the leaving at
@@ -1325,6 +1341,9 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             )
         )
 
+        if self._fragments is not None:
+            await self._fragments.stop()
+
         if self._log_listener is not None:
             self._log_listener.stop()
 
@@ -1337,6 +1356,8 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             self._search_response_queue,
             self._text_encode_request_queue,
             self._text_encode_response_queue,
+            self._fragment_request_queue,
+            self._fragment_reply_queue,
         ):
             if q is not None:
                 q.close()

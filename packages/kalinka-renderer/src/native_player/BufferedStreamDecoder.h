@@ -32,6 +32,7 @@ public:
                         std::chrono::milliseconds timeout,
                         size_t size) override;
   size_t seekTo(size_t frame) override;
+  bool canSeek() const override { return true; }
   std::optional<long> streamReadPosition() const override;
 
 protected:
@@ -95,8 +96,6 @@ private:
   /// frame. A failure fails the seek, unless answerSeek()
   /// ran first.
   virtual void seekSource(uint64_t frame) = 0;
-  /// Whether seekSource() works; asked once open() has returned.
-  virtual bool canSeek() const { return true; }
   /// Releases the source on the worker's way out.
   virtual void close() {}
 

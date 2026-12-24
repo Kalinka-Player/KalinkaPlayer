@@ -1613,6 +1613,7 @@ class LocalFilesInputModule(InputModule):
             mime_type=mime_type,
             reader=lambda: storage.readers.lend(track_path, size, measured=measured),
             size=size,
+            smb=storage.smb_url(track_path),
             cacheable=True,
         )
 

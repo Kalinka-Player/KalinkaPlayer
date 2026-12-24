@@ -27,6 +27,7 @@ from .datamodel import (
 from .filters import FilterQuery, FilterValueList
 from .live_content import LiveContent
 from .live_audio import LiveAudioRef, LivePolicy
+from .transcoder import SmbAccount
 
 class SourceUnavailableError(RuntimeError):
     """A track's backing storage is temporarily unreachable.
@@ -78,6 +79,23 @@ class DirectUrl(BaseModel):
     url: str
 
 
+class SmbUrl(BaseModel):
+    """SDK 3.31: a file on an SMB share, ``smb://host[:port]/share/path``.
+
+    No renderer reads one, so the server hands it to its transcoder, and a
+    track that has nothing else plays only while that is running. A module that
+    can read the share itself offers it in ``ContentInfo.smb`` instead, beside
+    a reader. The path is as the share spells it, never percent-encoded.
+    """
+
+    # A refused URL may carry a password, and the error is logged.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    url: str = Field(pattern=r"^smb://[^/@]+/[^/]+/.+")
+    #: None reads the share as a guest. Never written out with the model.
+    account: Optional[SmbAccount] = Field(default=None, exclude=True)
+
+
 class DiscImage(BaseModel):
     """An original file and the track's half-open interval of decoded frames."""
 
@@ -101,7 +119,8 @@ class TrackSource(BaseModel):
     Where a track's audio comes from, and in what format.
 
     Attributes:
-        source (ModuleAsset | DirectUrl): Server-proxied asset, or an absolute URL
+        source (ModuleAsset | DirectUrl | SmbUrl): Server-proxied asset, an
+            absolute URL, or (SDK 3.31) a file on a share
         format (str): Source format used to select the renderer decoder (e.g.,
             "flac", "audio/mp4", "application/dash+xml").
         audio_codec (Optional[str]): SDK 3.19. Encoded audio codec for display
@@ -119,7 +138,7 @@ class TrackSource(BaseModel):
             must still play just this track on older renderers.
     """
 
-    source: ModuleAsset | DirectUrl | LiveAudioRef
+    source: ModuleAsset | DirectUrl | SmbUrl | LiveAudioRef
     format: str
     audio_codec: Optional[str] = None
     sequential: bool = False
@@ -167,6 +186,9 @@ class ContentInfo(BaseModel):
             end. Ignored when ``local_path`` is set.
         size (Optional[int]): Byte length. Required alongside ``reader``;
             the server measures a local file for itself.
+        smb (Optional[SmbUrl]): SDK 3.31. Where the same file is on a share,
+            for the transcoder to read without going through the module. Only
+            ever beside ``reader``, which everything else is served from.
         cacheable (bool): Whether the server may hold on to these bytes.
         live (Optional[LiveContent]): SDK 3.5. A resource still being
             produced, read through asynchronous readers outside the module
@@ -179,6 +201,7 @@ class ContentInfo(BaseModel):
     local_path: Optional[str] = None
     reader: Optional[Callable[[], BinaryIO]] = None
     size: Optional[int] = None
+    smb: Optional[SmbUrl] = None
     cacheable: bool = False
     live: Optional[LiveContent] = None
 

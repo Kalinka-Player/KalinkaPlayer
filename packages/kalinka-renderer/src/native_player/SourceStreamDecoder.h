@@ -23,6 +23,7 @@ public:
   void connectTo(std::shared_ptr<AudioGraphOutputNode> source,
                  std::optional<FrameRange> range);
   void disconnect(std::shared_ptr<AudioGraphOutputNode> source) final;
+  bool canSeek() const final { return seekable; }
 
 protected:
   SourceStreamDecoder(size_t bufferSize, size_t startOffsetMs);
@@ -65,7 +66,6 @@ private:
   mutable uint64_t length = 0;
   std::exception_ptr callbackFailure;
 
-  bool canSeek() const final { return seekable; }
   /// Reads once what `wanted` bytes have arrived, or fewer at the end.
   size_t take(void *dest, size_t bytes, size_t wanted);
   /// Forgets the previous source, before the worker starts on a new one.

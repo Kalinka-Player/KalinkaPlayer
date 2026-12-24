@@ -379,4 +379,4 @@ def test_the_embedder_reads_the_busy_flag_the_librarian_sets(tmp_path):
         for call in process.call_args_list
     }
     scan_control = args["kalinka_plugin_localfiles.librarian"][-1]
-    assert args["kalinka_plugin_localfiles.embedder.embedder"][-1] is scan_control.busy
+    assert args["kalinka_plugin_localfiles.embedder.embedder"][5] is scan_control.busy

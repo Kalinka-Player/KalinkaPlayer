@@ -34,6 +34,7 @@ public:
   }
   ~FakeDecoder() override { stop(); }
 
+  bool canSeek() const override { return seekable; }
   void halt() { stop(); }
 
   /// A seek to this frame answers, then reads on until a later seek or
@@ -74,7 +75,6 @@ private:
     calls->lastSeek = long(frame);
     next = uint16_t(frame);
   }
-  bool canSeek() const override { return seekable; }
   void close() override { ++calls->closed; }
 };
 
@@ -272,6 +272,7 @@ TEST(BufferedStreamDecoder, SeekPastTheEndFinishes) {
   auto calls = std::make_shared<Calls>();
   FakeDecoder node(calls);
   waitStreaming(node);
+  EXPECT_TRUE(node.canSeek());
   ASSERT_EQ(node.seekTo(TOTAL_FRAMES + 50), size_t(TOTAL_FRAMES));
   EXPECT_TRUE(drain(node).empty());
   EXPECT_EQ(node.getState().state, AudioGraphNodeState::FINISHED);
@@ -281,6 +282,7 @@ TEST(BufferedStreamDecoder, AnUnseekableSourceRefusesSeeksAndOffsets) {
   auto calls = std::make_shared<Calls>();
   FakeDecoder node(calls, 0, false);
   waitStreaming(node);
+  EXPECT_FALSE(node.canSeek());
   EXPECT_EQ(node.seekTo(10), size_t(-1));
   EXPECT_EQ(drain(node), countFrom(0));
 

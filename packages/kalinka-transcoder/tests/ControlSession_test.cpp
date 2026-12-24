@@ -34,8 +34,13 @@ protected:
     session->onMessage(envelope.SerializeAsString());
   }
 
-  /// The next message sent; an empty one when none comes.
+  /// The next message sent but for Accepted; an empty one when none comes.
   transcoder_pb::Envelope heard(std::chrono::milliseconds within = 5s) {
+    auto envelope = heardFirst(within);
+    return envelope.has_accepted() ? heardFirst(within) : envelope;
+  }
+
+  transcoder_pb::Envelope heardFirst(std::chrono::milliseconds within = 5s) {
     std::unique_lock lock(mutex);
     if (!arrived.wait_for(lock, within, [this] { return !sent.empty(); }))
       return {};
@@ -52,21 +57,33 @@ protected:
   std::condition_variable arrived;
   std::deque<transcoder_pb::Envelope> sent;
   TranscodeStore store{2};
-  std::optional<ControlSession> session{
-      std::in_place, store, [this](const std::string &data) {
-        std::lock_guard lock(mutex);
-        EXPECT_TRUE(sent.emplace_back().ParseFromString(data));
-        arrived.notify_all();
-      }};
+  const ControlSession::Send keep = [this](const std::string &data) {
+    std::lock_guard lock(mutex);
+    EXPECT_TRUE(sent.emplace_back().ParseFromString(data));
+    arrived.notify_all();
+  };
+  std::optional<ControlSession> session{std::in_place, store, keep};
   const std::string tone = "file://" + testFile("tone440.flac");
 };
 
-TEST_F(ControlSessionTest, SaysWhatItOpenedAndWhereToReadIt) {
+TEST_F(ControlSessionTest, SaysWhereToReadBeforeTheSourceIsOpen) {
+  session->greet(8010);
+  EXPECT_EQ(heardFirst().ready().audio_port(), 8010u);
+
+  LocalHttpServer stalling(testFile("tone440.flac"));
+  open(kId, stalling.url("/stall"));
+
+  const auto accepted = heardFirst().accepted();
+  EXPECT_EQ(accepted.stream_id(), kId);
+  EXPECT_EQ(accepted.path(), "/stream/" + kId);
+  EXPECT_TRUE(store.find(kId));
+}
+
+TEST_F(ControlSessionTest, SaysWhatItOpened) {
   open(kId, tone, 48000);
 
   const auto opened = heard().opened();
   EXPECT_EQ(opened.stream_id(), kId);
-  EXPECT_EQ(opened.path(), "/stream/" + kId);
   EXPECT_EQ(opened.media_type(), "audio/flac");
   EXPECT_EQ(opened.source_format().sample_rate_hz(), 44100u);
   EXPECT_FALSE(opened.source_format().sample_format().empty());
@@ -74,6 +91,7 @@ TEST_F(ControlSessionTest, SaysWhatItOpenedAndWhereToReadIt) {
   EXPECT_EQ(opened.output_format().channels(),
             opened.source_format().channels());
   EXPECT_GT(opened.duration_ms(), 0u);
+  EXPECT_GT(opened.last_start_offset_ms(), 0u);
   bool resamples = false;
   for (const auto &step : opened.signal_path().steps())
     resamples |= step.kind() == "resample";
@@ -146,6 +164,40 @@ TEST_F(ControlSessionTest, LeavesAnotherSessionsStreamsAlone) {
   close(other);
   session.reset();
   EXPECT_TRUE(store.find(other));
+}
+
+TEST_F(ControlSessionTest, ClosesAStreamNobodyReads) {
+  session.emplace(store, keep, 100ms);
+  open(kId, tone);
+  EXPECT_TRUE(heard().has_opened());
+  open(kId + "2", tone);
+  EXPECT_TRUE(heard().has_opened());
+
+  EXPECT_TRUE(heard().has_failed());
+  EXPECT_TRUE(heard().has_failed());
+  EXPECT_FALSE(store.find(kId));
+  open(kId, tone);
+  EXPECT_TRUE(heard().has_opened());
+}
+
+TEST_F(ControlSessionTest, KeepsAStreamThatIsRead) {
+  session.emplace(store, keep, 300ms);
+  open(kId, tone);
+  ASSERT_TRUE(heard().has_opened());
+  const auto reading = store.find(kId)->run({});
+  ASSERT_TRUE(reading);
+
+  EXPECT_FALSE(heard(600ms).has_failed());
+  EXPECT_TRUE(store.find(kId));
+}
+
+TEST_F(ControlSessionTest, ClosingDoesNotWaitForAReader) {
+  open(kId, tone);
+  ASSERT_TRUE(heard().has_opened());
+  const auto began = std::chrono::steady_clock::now();
+  close(kId);
+  EXPECT_LT(std::chrono::steady_clock::now() - began, 3s);
+  EXPECT_FALSE(heard(50ms).has_failed());
 }
 
 TEST_F(ControlSessionTest, ReportsAStreamThatBrokeOff) {

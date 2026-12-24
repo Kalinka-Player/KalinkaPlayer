@@ -167,6 +167,7 @@ def test_general_page_sections_follow_declaration_order():
         "base_config.server",
         "base_config.device_automation",
         "base_config.queue",
+        "base_config.transcoder",
         "base_config.storage",
     ]
 

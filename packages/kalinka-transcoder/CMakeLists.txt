@@ -22,6 +22,7 @@ target_link_libraries(kalinka_transcoder_proto PUBLIC kalinka_audio_proto)
 add_library(kalinka_transcoder_core STATIC
   src/AudioEncoder.cpp
   src/ControlLink.cpp
+  src/ControlServer.cpp
   src/ControlSession.cpp
   src/OpenTranscode.cpp
   src/PcmConverter.cpp

@@ -1,9 +1,12 @@
 #include "TranscodeRequest.h"
 
 #include "SmbFile.h"
+#include "dsp/dsd/DsdFilterSetting.h"
+#include "dsp/dsd/DsdPcmRate.h"
 #include "kalinka/transcoder/v1/transcoder.pb.h"
 
 #include <algorithm>
+#include <stdexcept>
 #include <string_view>
 
 namespace {
@@ -19,6 +22,16 @@ std::optional<OutputCodec> codecOf(std::string_view mediaType) {
     if (mediaType == mediaTypeOf(codec))
       return codec;
   return std::nullopt;
+}
+
+/// @throws std::invalid_argument for a value no renderer setting has.
+DsdConversion dsdConversion(const kalinka::transcoder::v1::DsdToPcm &wanted) {
+  const auto valueOr = [](const std::string &value, const char *unset) {
+    return value.empty() ? std::string(unset) : value;
+  };
+  return {dsdPcmMultiple(valueOr(wanted.pcm_rate(), "auto")),
+          dsdFilterSetting(valueOr(wanted.filter(), "auto")),
+          dsdGainDb(valueOr(wanted.gain(), "safe"))};
 }
 
 /// Whether the authority of @p uri, past its scheme, names a user.
@@ -46,6 +59,11 @@ parseTranscode(const kalinka::transcoder::v1::Open &open) {
   TranscodeRequest request;
   request.uri = source.uri();
   request.startOffsetMs = source.start_offset_ms();
+  if (source.has_length_ms()) {
+    if (!source.length_ms())
+      return std::unexpected("A length must not be zero");
+    request.lengthMs = source.length_ms();
+  }
 
   const auto scheme = request.uri.substr(0, request.uri.find("://"));
   if (scheme.size() == request.uri.size() ||
@@ -56,7 +74,9 @@ parseTranscode(const kalinka::transcoder::v1::Open &open) {
   if (scheme == "smb" && !parseSmbUri(request.uri))
     return std::unexpected("An SMB source must name a file on a share");
   request.format = audioFormatOf(source.mime_type(), source.uri());
-  if (request.format == AudioFormat::FormatUnsupported)
+  // Live PCM is paced by whoever plays it, which this never does.
+  if (request.format == AudioFormat::FormatUnsupported ||
+      request.format == AudioFormat::FormatLivePcm)
     return std::unexpected("Unsupported source format");
   // The DASH reader fetches the manifest and every segment by HTTP itself.
   if (request.format == AudioFormat::FormatDash && !scheme.starts_with("http"))
@@ -71,9 +91,16 @@ parseTranscode(const kalinka::transcoder::v1::Open &open) {
   const auto codec = codecOf(wanted.media_type());
   if (!codec)
     return std::unexpected("Unsupported output media type");
-  request.output = {*codec, stated(wanted.sample_rate_hz()),
+  request.output = {*codec,
+                    stated(wanted.sample_rate_hz()),
                     stated(wanted.channels()),
-                    stated(wanted.bits_per_sample())};
+                    stated(wanted.bits_per_sample()),
+                    {}};
+  try {
+    request.output.dsd = dsdConversion(wanted.dsd());
+  } catch (const std::invalid_argument &error) {
+    return std::unexpected(std::string("Unsupported output: ") + error.what());
+  }
   const auto &output = request.output;
   if (output.sampleRate &&
       (*output.sampleRate < kMinRate || *output.sampleRate > kMaxRate))

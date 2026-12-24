@@ -31,12 +31,11 @@ from dataclasses import replace
 from typing import Any, Awaitable, Callable, Optional
 
 from kalinka_plugin_sdk.direct_playback import OutputUnavailable
-from kalinka_plugin_sdk.inputmodule import DirectUrl, DiscImage, TrackSource
+from kalinka_plugin_sdk.inputmodule import DiscImage, TrackSource
 from kalinka_plugin_sdk.live_audio import LiveAudioRef
 
 from .config_model import KalinkaConfig
-from .content_urls import content_url
-from .live_audio import LiveAudioRegistry, LiveRoute, route_url
+from .live_audio import LiveAudioRegistry
 from .renderer_registry import RendererRegistry, RendererUnavailable
 from .renderer_sessions import (
     CloseReason,
@@ -48,8 +47,8 @@ from .renderer_sessions import (
     SessionState,
 )
 from .renderer_state import StateChange
-from .repackaged_sources import RepackagedSources, repackaged_url
-from .source_delivery import playable_image, repackaged_format, unplayable_reason
+from .repackaged_sources import RepackagedSources
+from .source_routes import Delivery, SourceRoutes
 from .stream_state import (
     AudioGraphNodeState,
     StateMonitor,
@@ -61,6 +60,7 @@ from .stream_state import (
     to_stream_id,
 )
 from .tasks import detach
+from .transcoded_sources import TranscodedRoute, TranscodedSources
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -99,16 +99,20 @@ class RendererPlayer:
         before_claim: Optional[Callable[[str], Awaitable[None]]] = None,
         live_audio: Optional[LiveAudioRegistry] = None,
         repackaged: Optional[RepackagedSources] = None,
+        transcoded: Optional[TranscodedSources] = None,
     ):
         self._config = config
-        self._live_audio = live_audio
-        self._live_routes: dict[int, LiveRoute] = {}
-        # Without it every source goes out in the container it came in.
-        self._repackaged = repackaged
-        # By id alone: the registry drops a route nobody retired, and all
-        # that it kept of the track goes with it.
-        self._repackaged_routes: dict[int, str] = {}
+        self._routes = SourceRoutes(registry, live_audio, repackaged, transcoded)
+        # Where a paused transcoded track was sought to: it cannot be sought,
+        # only converted anew from there, which waits for the resume.
+        self._resume_at: Optional[int] = None
+        # The last stream the renderer spoke of, and a seek in the transcoded
+        # one after it, which waits until the renderer has come to that.
+        self._announced: Optional[int] = None
+        self._seek_once_announced: Optional[int] = None
         self._live_input = False
+        # Whether a source is on its way to the session, which may take seconds.
+        self._delivering = False
         # Awaited with the renderer id before every claim, so whoever owns
         # the output can hand it over first.
         self._before_claim = before_claim
@@ -123,8 +127,8 @@ class RendererPlayer:
         self._session: Optional[PlaybackSession] = None
         self._interrupted: Optional[Callable[[int], Any]] = None
         self._session_lost: Optional[Callable[[Optional[CloseReason]], Any]] = None
-        # What each live stream was addressed as — minted per renderer, here.
-        self._streams: dict[int, tuple[str, Optional[DiscImage]]] = {}
+        # How each stream the renderer holds reaches it, in playing order.
+        self._streams: dict[int, Delivery] = {}
         # Commands are applied strictly in call order by one sender task.
         self._ops: asyncio.Queue = asyncio.Queue()
         self._sender_task: Optional[asyncio.Task] = None
@@ -144,21 +148,18 @@ class RendererPlayer:
         if stream_id is None:
             return None
         stream = self._streams.get(stream_id)
-        return stream[0] if stream else None
+        return stream.uri if stream else None
 
     def stream_image(self, stream_id: Optional[int]) -> Optional[DiscImage]:
         """The disc fetched for this stream, when the renderer took that option."""
         stream = self._streams.get(stream_id) if stream_id is not None else None
-        return stream[1] if stream else None
+        return stream.image if stream else None
 
     def unplayable_reason(self, source: TrackSource) -> Optional[str]:
         """Why the renderer an append would go to cannot play ``source``, fit
         for the user; None when it can, or when none is there to ask."""
         renderer_id = self._held_renderer_id() or self._registry.active_id()
-        record = self._registry.get(renderer_id) if renderer_id else None
-        if record is None or self._repackaged_format(source, renderer_id):
-            return None
-        return unplayable_reason(source, record)
+        return self._routes.unplayable_reason(source, renderer_id)
 
     def on_interrupted(self, callback: Callable[[int], Any]) -> None:
         """Called with the position when playback was cut short but the
@@ -216,7 +217,7 @@ class RendererPlayer:
 
     async def shutdown(self) -> None:
         """Drop the session and stop the sender; the monitor is the caller's."""
-        self._retire_routes()
+        self._release_streams()
         tasks = (self._release_task, self._sender_task)
         self._release_task = None
         self._sender_task = None
@@ -292,27 +293,30 @@ class RendererPlayer:
                 ):
                     raise RendererUnavailable("Waiting for the selected live output")
                 self.require_live_output(session.renderer_id)
-                record = self._registry.get(session.renderer_id)
-                route = self._live_audio.bind(source.source, source.live_policy)
-                self._live_routes[stream_id] = route
-                uri = route_url(record.server_addr, route)
-                mime_type = source.format or ""
-                image = None
+                delivery = self._routes.deliver_live(
+                    source, session.renderer_id, start_offset_ms
+                )
             else:
                 session = await self._ensure_session()
-                uri, mime_type, image = self._deliver(stream_id, source, session.renderer_id)
+                self._delivering = True
+                try:
+                    delivery = await self._routes.deliver(
+                        source, session.renderer_id, start_offset_ms
+                    )
+                finally:
+                    self._delivering = False
             # The renderer can announce the source before enqueue returns.
-            self._streams[stream_id] = (uri, image)
+            self._streams[stream_id] = delivery
             try:
                 await session.enqueue_source(
-                    uri,
-                    mime_type=mime_type,
+                    delivery.uri,
+                    mime_type=delivery.mime_type,
                     source_token=to_source_token(stream_id),
-                    start_offset_ms=start_offset_ms,
-                    image=image,
+                    start_offset_ms=delivery.start_offset_ms,
+                    image=delivery.image,
                 )
             except BaseException:
-                self._retire_routes(stream_id)
+                self._release_streams(stream_id)
                 raise
             return
         if op == "stop":
@@ -324,101 +328,77 @@ class RendererPlayer:
             logger.debug("Dropping %s: no renderer session", op)
             return
         if op == "remove":
-            self._retire_routes(args[0])
+            self._release_streams(args[0])
             await session.remove_source(to_source_token(args[0]))
         elif op == "clear_all":
-            self._retire_routes()
+            self._release_streams()
             await session.clear_queue()
         elif op == "pause":
             await session.pause()
         elif op == "resume":
-            await session.resume()
+            if self._resume_at is None:
+                await session.resume()
+            else:
+                self._resume(self._resume_at)
         elif op == "seek":
-            await session.seek(args[0])
+            stream_id = next(iter(self._streams), None)
+            route = self._transcoded_route(stream_id)
+            if route is None or self._interrupted is None:
+                await session.seek(args[0])
+            elif stream_id != self._announced:
+                self._seek_once_announced = args[0]
+            else:
+                self._seek_transcoded(route, args[0])
+
+    def _transcoded_route(self, stream_id: Optional[int]) -> Optional[TranscodedRoute]:
+        delivery = self._streams.get(stream_id)
+        return delivery.transcoded if delivery is not None else None
+
+    def _seek_transcoded(self, route: TranscodedRoute, target_ms: int) -> None:
+        """Have the owner play the track again from there: a stream made as it
+        is read has nowhere to seek to. One that has ended stays ended."""
+        position_ms = route.seekable_position(target_ms)
+        if position_ms is None:
+            logger.info("This track's source cannot be sought")
+            return
+        if self._last_state.state in PLAYING_STATES:
+            self._resume(position_ms)
+            return
+        if self._last_state.state is not AudioGraphNodeState.PAUSED:
+            return
+        self._resume_at = position_ms
+        self._publish(
+            replace(
+                self._last_state, position=position_ms, timestamp=time.monotonic_ns()
+            )
+        )
+
+    def _seek_as_announced(self) -> None:
+        """Carry out the seek that waited for the stream now announced."""
+        target_ms = self._seek_once_announced
+        if target_ms is None or self._announced != next(iter(self._streams), None):
+            return
+        self._seek_once_announced = None
+        self._seek_transcoded(self._transcoded_route(self._announced), target_ms)
 
     def retain_live_input(self, active: bool) -> None:
         self._live_input = active
         self._arm_release(self._last_state)
 
     def require_live_output(self, renderer_id: str) -> None:
-        record = self._registry.get(renderer_id)
-        if (
-            self._live_audio is None
-            or record is None
-            or not record.server_addr
-            or record.capabilities is None
-            or record.capabilities.output.live_pcm < 1
-        ):
+        if not self._routes.delivers_live(renderer_id):
             raise OutputUnavailable(
                 "This renderer needs an upgrade to play live PCM audio"
             )
 
-    def _retire_live(self, stream_id: int | None = None) -> None:
-        ids = list(self._live_routes) if stream_id is None else [stream_id]
-        for key in ids:
-            route = self._live_routes.pop(key, None)
-            if route is not None:
-                self._live_audio.retire(route)
-
-    def _retire_routes(self, stream_id: int | None = None) -> None:
+    def _release_streams(self, stream_id: int | None = None) -> None:
         """Stop serving what was bound for one stream, or for all of them."""
-        if stream_id is None:
-            self._streams.clear()
-        else:
-            self._streams.pop(stream_id, None)
-        self._retire_live(stream_id)
-        ids = list(self._repackaged_routes) if stream_id is None else [stream_id]
-        for key in ids:
-            route_id = self._repackaged_routes.pop(key, None)
-            if route_id is not None:
-                self._repackaged.retire(route_id)
-
-    def _repackaged_format(self, source: TrackSource, renderer_id: str) -> Optional[str]:
-        record = self._registry.get(renderer_id)
-        if self._repackaged is None or record is None or record.server_addr is None:
-            return None
-        return repackaged_format(source, record)
-
-    def _deliver(
-        self, stream_id: int, source: TrackSource, renderer_id: str
-    ) -> tuple[str, str, Optional[DiscImage]]:
-        """Where this renderer fetches the source, and in what container: its
-        own, unless the renderer needs it in another this server can serve."""
-        record = self._registry.get(renderer_id)
-        if record is not None and record.server_addr is not None:
-            image = playable_image(source, record)
-            if image is not None:
-                return (
-                    content_url(record.server_addr, image.asset.module, image.asset.asset_id),
-                    image.format,
-                    image,
-                )
-        container = self._repackaged_format(source, renderer_id)
-        if container is None:
-            return self._resolve_uri(source, renderer_id), source.format or "", None
-        route_id = self._repackaged.bind(source).id
-        self._repackaged_routes[stream_id] = route_id
-        server_addr = self._registry.get(renderer_id).server_addr
-        return repackaged_url(server_addr, route_id), container, None
-
-    def _resolve_uri(self, source: TrackSource, renderer_id: str) -> str:
-        """The URI this renderer should fetch the source from.
-
-        A ModuleAsset is served by us, so it is addressed at the very address
-        this renderer dialed to register — the one address it is known to
-        reach. A DirectUrl is the module's own and goes out untouched.
-        """
-        if isinstance(source.source, DirectUrl):
-            return source.source.url
-
-        record = self._registry.get(renderer_id)
-        if record is None or record.server_addr is None:
-            raise RendererUnavailable(
-                f"renderer {renderer_id} has no server address to serve content on"
-            )
-        return content_url(
-            record.server_addr, source.source.module, source.source.asset_id
-        )
+        if stream_id is None or stream_id == next(iter(self._streams), None):
+            self._resume_at = self._seek_once_announced = None
+        for key in list(self._streams) if stream_id is None else [stream_id]:
+            delivery = self._streams.pop(key, None)
+            if delivery is not None:
+                delivery.release()
 
     # ------------------------------------------------------------------
     # Session lifecycle
@@ -468,7 +448,7 @@ class RendererPlayer:
         return session
 
     async def _release(self, synthesize_stopped: bool) -> None:
-        self._retire_routes()
+        self._release_streams()
         self._cancel_release()
         session, self._session = self._session, None
         if session is not None:
@@ -487,7 +467,7 @@ class RendererPlayer:
     def _on_session_closed(self, session: PlaybackSession, reason: CloseReason) -> None:
         if session is not self._session:
             return  # a close we initiated; already detached
-        self._retire_routes()
+        self._release_streams()
         self._session = None
         self._registry.session_released(session.renderer_id)
         self._cancel_release()
@@ -562,8 +542,11 @@ class RendererPlayer:
             # Gapless transitions do not send a remove command. Retire only
             # predecessors, keeping any already queued successor available.
             while (previous := next(iter(self._streams))) != stream_id:
-                self._retire_routes(previous)
-        route = self._live_routes.get(stream_id)
+                self._release_streams(previous)
+        delivery = self._streams.get(stream_id)
+        if delivery is not None:
+            self._announced = stream_id
+        route = delivery.live if delivery is not None else None
         if route is not None and change is StateChange.PLAYBACK:
             if snapshot.get("live_ready"):
                 route.activate()
@@ -571,7 +554,7 @@ class RendererPlayer:
                 if not route.feedback(
                     snapshot.get("position_ms", 0), snapshot.get("live_source_frame")
                 ):
-                    self._retire_live(stream_id)
+                    delivery.release()
                     self._resume(0)
                     return
         if change is StateChange.SOURCE:
@@ -586,6 +569,7 @@ class RendererPlayer:
         translated = from_snapshot(snapshot)
         if translated is None:
             return
+        translated = self._as_of_the_track(translated)
         if change is StateChange.SNAPSHOT:
             if (
                 route is not None
@@ -596,7 +580,7 @@ class RendererPlayer:
                 # Readiness is an event, absent from reconnect snapshots. If
                 # it was lost with the control link, both ends would wait
                 # forever. A fresh route repeats the hardware-ready handshake.
-                self._retire_live(stream_id)
+                delivery.release()
                 self._resume(0)
                 return
             # At open this restates what we already report and publishing it
@@ -607,12 +591,23 @@ class RendererPlayer:
                 self._record(translated)
             else:
                 self._publish(translated)
+            self._seek_as_announced()
             return
         if change is StateChange.PLAYBACK:
             if translated.interrupted and self._resumable():
                 self._resume_on_this_session()
                 return
             self._publish(translated)
+            self._seek_as_announced()
+
+    def _as_of_the_track(self, state: StreamState) -> StreamState:
+        route = self._transcoded_route(state.stream_id)
+        if route is None:
+            return state
+        state = route.seen_from_track(state)
+        if self._resume_at is not None and state.state is AudioGraphNodeState.PAUSED:
+            return replace(state, position=self._resume_at)
+        return state
 
     def _on_session_suspended(self, session: PlaybackSession) -> None:
         """The link dropped mid-playback. The renderer is most likely playing
@@ -685,6 +680,9 @@ class RendererPlayer:
             return
         # This task is done waiting; _release must not cancel it mid-close.
         self._release_task = None
+        if self._delivering:
+            self._release_later(delay, synthesize)
+            return
         logger.info("Releasing idle renderer session")
         await self._release(synthesize_stopped=synthesize)
         self._notify_session_lost(None)

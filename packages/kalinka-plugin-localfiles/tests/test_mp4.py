@@ -516,6 +516,7 @@ async def test_aac_audio_analysis_is_terminal_and_never_opens_the_file(path, rea
     """libsndfile, which the audio embedding reads PCM through, has no AAC."""
     worker = EmbeddingWorker.__new__(EmbeddingWorker)
     worker._audio_available = True
+    worker._transcoded = None
     worker.config = LocalFilesConfig()
     worker.storage = Mock()
     worker.db = SimpleNamespace(

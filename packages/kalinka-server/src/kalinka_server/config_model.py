@@ -388,6 +388,144 @@ class EmbeddingConfig(BaseModel):
     )
 
 
+class TranscodeRate(str, Enum):
+    source = "source"
+    r44100 = "44100"
+    r48000 = "48000"
+    r88200 = "88200"
+    r96000 = "96000"
+    r176400 = "176400"
+    r192000 = "192000"
+
+
+class TranscodeFormat(str, Enum):
+    flac = "flac"
+    wav = "wav"
+
+    @property
+    def media_type(self) -> str:
+        return f"audio/{self.value}"
+
+
+class DsdPcmRate(str, Enum):
+    auto = "auto"
+    x1 = "1x"
+    x2 = "2x"
+    x4 = "4x"
+    x8 = "8x"
+
+
+class DsdFilter(str, Enum):
+    auto = "auto"
+    cut30k = "30k"
+    cut50k = "50k"
+    wide = "wide"
+
+
+class DsdGain(str, Enum):
+    safe = "safe"
+    none = "0"
+    full = "6"
+
+
+_NEXT_TRACK = "A change applies from the next track."
+
+
+class TranscoderConfig(BaseModel):
+    """How a track is converted for a renderer that cannot play it as it is.
+
+    The DSD values are the renderer's own (``output.dsd_*``). Plugins that use
+    the transcoder say what they want with each track, whatever is set here.
+    """
+
+    sample_rate: TranscodeRate = Field(
+        default=TranscodeRate.source,
+        title="Resample to",
+        json_schema_extra={
+            "widget": "enum_dropdown",
+            "help": "Sample rate of the tracks this server converts",
+            "help_details": (
+                "The server converts a track only when the renderer cannot "
+                "play it as it is, for example DSD on a renderer that plays "
+                "only FLAC. This needs the Kalinka transcoder running on the "
+                "server’s machine. All other tracks reach the renderer "
+                "unchanged, whatever is chosen here.\n\n"
+                "**Same as the track** keeps the track’s own rate. Choose a "
+                "rate if the renderer or its DAC does not support that one.\n\n"
+                + _NEXT_TRACK
+            ),
+            **_SIMPLE,
+        },
+    )
+    format: TranscodeFormat = Field(
+        default=TranscodeFormat.flac,
+        title="Format",
+        json_schema_extra={
+            "widget": "enum_dropdown",
+            "help": "What converted tracks are sent to the renderer as",
+            "help_details": (
+                "Both are lossless and sound the same. If the renderer plays "
+                "only one of them, that one is used.\n\n" + _NEXT_TRACK
+            ),
+            **_SIMPLE,
+        },
+    )
+    dsd_pcm_rate: DsdPcmRate = Field(
+        default=DsdPcmRate.auto,
+        title="DSD to PCM rate",
+        json_schema_extra={
+            "widget": "enum_dropdown",
+            "help": "The PCM sample rate DSD is converted to",
+            "help_details": (
+                "Each choice names two rates. Almost all DSD, DSD64 at 2.8 MHz "
+                "and its multiples, converts to the first. The second is for "
+                "DSD at 3.072 MHz and its multiples, which is rare.\n\n"
+                "**Automatic** converts to 176.4 or 192 kHz, or straight to the "
+                "rate chosen in Resample to when DSD can convert to it. If "
+                "Resample to names another rate, the result is resampled.\n\n"
+                "These settings apply only when this server converts DSD. A "
+                "renderer that converts it has its own.\n\n" + _NEXT_TRACK
+            ),
+            **_SIMPLE,
+        },
+    )
+    dsd_filter: DsdFilter = Field(
+        default=DsdFilter.auto,
+        title="DSD to PCM filter",
+        json_schema_extra={
+            "widget": "enum_dropdown",
+            "help": "The low-pass filter DSD is converted with",
+            "help_details": (
+                "DSD carries strong ultrasonic noise, rising with frequency "
+                "above the audio band. The filter decides how much of it, and "
+                "of any music above 20 kHz, reaches the DAC.\n\n"
+                "**Automatic** uses 30 kHz for DSD64 and 50 kHz for DSD128 and "
+                "higher, whose noise starts higher up.\n\n"
+                "**Wide** keeps as much as the PCM rate allows, ultrasonic "
+                "noise included. Use it only when the DAC or amplifier filters "
+                "ultrasonics itself.\n\n" + _NEXT_TRACK
+            ),
+            **_SIMPLE,
+        },
+    )
+    dsd_gain_db: DsdGain = Field(
+        default=DsdGain.safe,
+        title="DSD to PCM level",
+        json_schema_extra={
+            "widget": "enum_dropdown",
+            "help": "Raises DSD converted to PCM, which is recorded below PCM’s full scale",
+            "help_details": (
+                "Converted as it is, DSD plays about 6 dB quieter than PCM.\n\n"
+                "**Safe** raises it by 2.8 dB, so that the highest specified "
+                "peak stays just under full scale.\n\n"
+                "**+6 dB** brings DSD’s 0 dB to full scale, as many DACs do. "
+                "Peaks above it clip.\n\n" + _NEXT_TRACK
+            ),
+            **_SIMPLE,
+        },
+    )
+
+
 class NfsVersion(str, Enum):
     v3 = "3"
     v4 = "4"
@@ -471,6 +609,9 @@ class KalinkaConfig(BaseModel):
         default_factory=DeviceAutomationConfig, title="Device automation"
     )
     queue: QueueConfig = Field(default_factory=QueueConfig, title="Queue")
+    transcoder: TranscoderConfig = Field(
+        default_factory=TranscoderConfig, title="Transcoder"
+    )
     storage: StorageConfig = Field(default_factory=StorageConfig, title="Storage")
     display: DisplayConfig = Field(
         default_factory=DisplayConfig,

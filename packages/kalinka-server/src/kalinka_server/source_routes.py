@@ -1,0 +1,192 @@
+"""How each source reaches the renderer that is to play it.
+
+``source_delivery`` judges what a renderer can take; here that is carried out:
+an address is found or a route bound for the source, and what was bound is kept
+with the :class:`Delivery` until it is released.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, Optional
+
+from kalinka_plugin_sdk.inputmodule import DirectUrl, DiscImage, SmbUrl, TrackSource
+
+from .content_urls import content_url
+from .live_audio import LiveAudioRegistry, LiveRoute, route_url
+from .renderer_registry import RendererRecord, RendererRegistry, RendererUnavailable
+from .repackaged_sources import RepackagedSources, repackaged_url
+from .source_delivery import (
+    playable_image,
+    repackaged_format,
+    transcoded_format,
+    unplayable_reason,
+)
+from .transcoded_sources import TranscodedRoute, TranscodedSources
+
+
+@dataclass(eq=False)
+class Delivery:
+    """What a renderer is told to fetch, and from where in it to play."""
+
+    uri: str
+    mime_type: str
+    start_offset_ms: int = 0
+    #: The disc fetched for the track, when the renderer took that option.
+    image: Optional[DiscImage] = None
+    #: The route behind ``uri``, where its owner has more to do with it; None
+    #: again once released.
+    live: Optional[LiveRoute] = None
+    transcoded: Optional[TranscodedRoute] = None
+    on_release: Optional[Callable[[], None]] = None
+
+    def release(self) -> None:
+        """Stop serving what was bound for it. Safe to repeat."""
+        on_release, self.on_release = self.on_release, None
+        self.live = self.transcoded = None
+        if on_release is not None:
+            on_release()
+
+
+class SourceRoutes:
+    """Delivers sources to renderers.
+
+    Without ``repackaged`` and ``transcoded`` every source goes out in the
+    container it came in, and without ``live_audio`` no live one goes out.
+    """
+
+    def __init__(
+        self,
+        registry: RendererRegistry,
+        live_audio: Optional[LiveAudioRegistry] = None,
+        repackaged: Optional[RepackagedSources] = None,
+        transcoded: Optional[TranscodedSources] = None,
+    ):
+        self._registry = registry
+        self._live_audio = live_audio
+        self._repackaged = repackaged
+        self._transcoded = transcoded
+
+    def unplayable_reason(
+        self, source: TrackSource, renderer_id: Optional[str]
+    ) -> Optional[str]:
+        """Why ``source`` cannot be delivered so that the renderer plays it,
+        fit for the user; None when it can, or when the renderer is unknown."""
+        record = self._registry.get(renderer_id) if renderer_id else None
+        if (
+            record is None
+            or self._repackaged_format(source, record)
+            or self._transcoded_format(source, record)
+        ):
+            return None
+        return unplayable_reason(source, record)
+
+    def delivers_live(self, renderer_id: str) -> bool:
+        record = self._registry.get(renderer_id)
+        return (
+            self._live_audio is not None
+            and record is not None
+            and bool(record.server_addr)
+            and record.capabilities is not None
+            and record.capabilities.output.live_pcm >= 1
+        )
+
+    def deliver_live(
+        self, source: TrackSource, renderer_id: str, start_offset_ms: int = 0
+    ) -> Delivery:
+        """@note Only to a renderer that :meth:`delivers_live` is true of."""
+        live_audio = self._live_audio
+        route = live_audio.bind(source.source, source.live_policy)
+        return Delivery(
+            route_url(self._registry.get(renderer_id).server_addr, route),
+            source.format or "",
+            start_offset_ms,
+            live=route,
+            on_release=lambda: live_audio.retire(route),
+        )
+
+    async def deliver(
+        self, source: TrackSource, renderer_id: str, start_offset_ms: int = 0
+    ) -> Delivery:
+        """The source in its own container, unless the renderer needs it in
+        another that this server or its transcoder can make of it.
+
+        Raises :class:`RendererUnavailable` when there is no address to give.
+        """
+        record = self._registry.get(renderer_id)
+        if record is None or record.server_addr is None:
+            return Delivery(
+                _own_address(source, record), source.format or "", start_offset_ms
+            )
+        if image := playable_image(source, record):
+            return Delivery(
+                content_url(
+                    record.server_addr, image.asset.module, image.asset.asset_id
+                ),
+                image.format,
+                start_offset_ms,
+                image,
+            )
+        if container := self._repackaged_format(source, record):
+            repackaged = self._repackaged
+            # By id alone: the registry drops a route nobody retired, and all
+            # that it kept of the track goes with it.
+            route_id = repackaged.bind(source).id
+            return Delivery(
+                repackaged_url(record.server_addr, route_id),
+                container,
+                start_offset_ms,
+                on_release=lambda: repackaged.retire(route_id),
+            )
+        if container := self._transcoded_format(source, record):
+            transcoded = self._transcoded
+            route = await transcoded.bind(
+                source, container, record.server_addr, start_offset_ms
+            )
+            # The stream itself starts at the offset.
+            return Delivery(
+                route.url,
+                container,
+                transcoded=route,
+                on_release=lambda: transcoded.retire(route),
+            )
+        return Delivery(
+            _own_address(source, record), source.format or "", start_offset_ms
+        )
+
+    def _repackaged_format(
+        self, source: TrackSource, record: RendererRecord
+    ) -> Optional[str]:
+        if self._repackaged is None or record.server_addr is None:
+            return None
+        return repackaged_format(source, record)
+
+    def _transcoded_format(
+        self, source: TrackSource, record: RendererRecord
+    ) -> Optional[str]:
+        if (
+            self._transcoded is None
+            or not self._transcoded.available
+            or record.server_addr is None
+        ):
+            return None
+        return transcoded_format(source, record, self._transcoded.preferred_format)
+
+
+def _own_address(source: TrackSource, record: Optional[RendererRecord]) -> str:
+    """Where the source is as it came.
+
+    A ModuleAsset is served by us, so it is addressed at the very address the
+    renderer dialed to register: the one address it is known to reach. A
+    DirectUrl is the module's own and goes out untouched.
+    """
+    where = source.source
+    if isinstance(where, DirectUrl):
+        return where.url
+    if isinstance(where, SmbUrl):
+        raise RendererUnavailable("A network share plays only through the transcoder")
+    if record is None or record.server_addr is None:
+        raise RendererUnavailable(
+            "the renderer has no server address to serve content on"
+        )
+    return content_url(record.server_addr, where.module, where.asset_id)

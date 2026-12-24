@@ -190,6 +190,8 @@ async def test_acoustid_does_not_read_stage_fingerprint_or_lookup_dsd(path, medi
 def test_audio_embedding_never_opens_or_decodes_dsd(path):
     worker = EmbeddingWorker.__new__(EmbeddingWorker)
     worker.storage = Mock()
+    worker._audio_available = True
+    worker._transcoded = None
     assert worker._compute_clap_audio(path) is None
     assert worker.storage.mock_calls == []
 
@@ -198,6 +200,7 @@ def test_audio_embedding_never_opens_or_decodes_dsd(path):
 async def test_dsd_audio_analysis_is_terminal_without_affecting_text_jobs():
     worker = EmbeddingWorker.__new__(EmbeddingWorker)
     worker._audio_available = True
+    worker._transcoded = None
     worker.config = LocalFilesConfig()
     worker.db = SimpleNamespace(
         claim_batch=AsyncMock(return_value=[{"entity_id": "t", "id": 1}]),

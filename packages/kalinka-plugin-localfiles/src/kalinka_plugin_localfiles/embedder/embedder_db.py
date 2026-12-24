@@ -8,7 +8,7 @@ semantics, and sqlite-vec virtual tables for 512-dim KNN search.
 import logging
 import os
 import time
-from typing import Optional
+from typing import Optional, Sequence
 
 import aiosqlite
 
@@ -205,6 +205,29 @@ class AsyncEmbedderDb(LibraryDb):
                 requeued,
             )
         return requeued
+
+    async def requeue_failures(self, model_version: int, errors: Sequence[str]) -> int:
+        """Requeue audio jobs of live tracks that failed with one of ``errors``.
+        Only reads while there are none."""
+        failed = f"""
+            stage = 'clap_audio' AND status = 'failed' AND model_version = ?
+            AND error IN ({",".join("?" * len(errors))})
+            AND entity_id IN (SELECT id FROM tracks)
+        """
+        params = (model_version, *errors)
+        async with self._open() as conn:
+            cursor = await conn.execute(
+                f"SELECT EXISTS(SELECT 1 FROM embedding_jobs WHERE {failed})", params
+            )
+            if not (await cursor.fetchone())[0]:
+                return 0
+            cursor = await conn.execute(
+                "UPDATE embedding_jobs SET status = 'pending', attempts = 0, "
+                f"error = NULL, updated_at = CURRENT_TIMESTAMP WHERE {failed}",
+                params,
+            )
+            await conn.commit()
+        return cursor.rowcount
 
     async def restore_snapshot(self, model_version: int) -> int:
         """Re-attach set-aside CLAP audio embeddings to tracks that came back.
@@ -844,6 +867,15 @@ class AsyncEmbedderDb(LibraryDb):
             )
             row = await cursor.fetchone()
         return tuple(row) if row else None
+
+    async def get_duration(self, track_id: str) -> float:
+        """A track's length in seconds, 0 when it is not known."""
+        async with self._open() as conn:
+            cursor = await conn.execute(
+                "SELECT duration FROM tracks WHERE id = ?", (track_id,)
+            )
+            row = await cursor.fetchone()
+        return float(row[0] or 0) if row else 0.0
 
     async def get_tracks_needing_va(self, limit: int) -> list[tuple[str, bytes]]:
         """Tracks with a CLAP audio embedding but no mood (V,A) yet, as

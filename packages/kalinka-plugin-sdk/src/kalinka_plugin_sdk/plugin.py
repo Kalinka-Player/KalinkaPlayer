@@ -9,6 +9,7 @@ from .direct_playback import DirectPlayback
 from .external_playback import ExternalPlayback
 from .live_audio import LiveAudio
 from .embedding import TextEmbedder
+from .transcoder import Transcoder
 from .events import PlayQueueEventType, PlayQueueEvent, PlayQueueState
 from .ext_device_events import ExtDeviceEventType, ExtDeviceEvent, ExtDeviceState
 from .module_config import ModuleConfig
@@ -60,6 +61,9 @@ class PluginContextBase:
     # kw_only so this defaulted field can live on the base without breaking
     # subclasses that declare required positional fields.
     embedder: Optional[TextEmbedder] = field(default=None, kw_only=True)
+    # SDK 3.31: decodes and converts audio. None on an older server; there, but
+    # not `available`, while the server's transcoder is not running.
+    transcoder: Optional[Transcoder] = field(default=None, kw_only=True)
     # SDK 3.23: tells the server that what get_state() or the interface's
     # capabilities() answer has moved, so clients learn it now rather than at
     # the next health check. Call it on the event loop; calls made close

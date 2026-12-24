@@ -32,6 +32,10 @@ public:
   ScratchDir(const ScratchDir &) = delete;
   ScratchDir &operator=(const ScratchDir &) = delete;
 
+  std::string path(const std::string &name) const {
+    return (dir / name).string();
+  }
+
   std::string write(const std::string &name, const Bytes &bytes) const {
     const auto path = (dir / name).string();
     std::ofstream(path, std::ios::binary)

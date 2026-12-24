@@ -24,9 +24,10 @@ import queue
 import signal
 import threading
 import time
+from functools import partial
 from typing import Optional
 
-from ..audio_formats import analysis_refusal
+from ..audio_formats import ANALYSIS_REFUSALS, analysis_refusal
 from ..cue_audio import CueSegment, CueWave, open_pcm
 from ..config_model import LocalFilesConfig
 from ..embedding_utils import (
@@ -39,6 +40,11 @@ from ..ipc import reply
 from ..pip_utils import ensure_package as _ensure_package
 from ..scan_control import IndexerBusy
 from ..storage import build_resolver, library_roots, storage_failure
+from ..transcoded_audio import (
+    FragmentClient,
+    FragmentsUnavailable,
+    FragmentsUnsupported,
+)
 from ..worker_utils import (
     configure_worker_logging,
     lower_priority,
@@ -83,9 +89,13 @@ class EmbeddingWorker:
         config: LocalFilesConfig,
         db: AsyncEmbedderDb,
         indexer_busy: Optional[IndexerBusy] = None,
+        transcoded: Optional[FragmentClient] = None,
     ):
+        """@param transcoded Decodes through the server's transcoder whenever
+            that is there; None leaves it all to libsndfile."""
         self.config = config
         self.db = db
+        self._transcoded = transcoded
         self._indexer_busy = indexer_busy
         self.storage = build_resolver(config)
         self._clap = None
@@ -212,8 +222,46 @@ class EmbeddingWorker:
     # Inference helpers
     # ------------------------------------------------------------------
 
-    def _compute_clap_audio(self, file_path: str, segment: Optional[str] = None) -> Optional[bytes]:
+    def _transcoder_available(self) -> bool:
+        return self._transcoded is not None and self._transcoded.available
+
+    def _embed_transcoded(self, file_path: str, duration_s: float) -> Optional[bytes]:
+        """Compute the embedding from fragments the transcoder decodes.
+
+        @return None when the audio cannot be embedded.
+        @raise FragmentsUnavailable, FragmentsUnsupported, OSError as
+            FragmentClient.read() does.
+        """
+        from .clap_onnx import sampled_fragments
+
+        t0 = time.monotonic()
+        fragments = sampled_fragments(
+            duration_s, partial(self._transcoded.read, file_path)
+        )
+        vec = self._clap.embed_fragments(fragments, file_path)
+        return self._finished(vec, t0)
+
+    def _finished(self, vec, started_at: float) -> Optional[bytes]:
+        # Keep the idle timer measuring from the last real embed, not
+        # just from load, so an active backlog never idles out mid-run.
+        self._audio_last_used_at = time.monotonic()
+        if vec is None:
+            return None
+        logger.info("CLAP audio embedding: %.3fs", time.monotonic() - started_at)
+        return encode_embedding(normalise(vec))
+
+    def _compute_clap_audio(
+        self,
+        file_path: str,
+        segment: Optional[str] = None,
+        duration_s: float = 0.0,
+    ) -> Optional[bytes]:
         """Compute 512-dim CLAP audio embedding for file_path.
+
+        The transcoder decodes it if there is one, and for a file nothing
+        here can decode it is the only way. For any other file libsndfile
+        stands in, which also takes the tracks of a disc image and those of
+        unknown length, whose fragments could not be placed.
 
         The file is opened through its storage and the stream handed to the
         encoder, which seeks to the fragments it samples — so a track on a
@@ -223,8 +271,24 @@ class EmbeddingWorker:
         @return None when the audio cannot be embedded.
         @raise OSError If the bytes could not be read, which is the storage's
             failure and not the track's.
+        @raise FragmentsUnavailable, FragmentsUnsupported For a file only the
+            transcoder decodes.
         """
-        if analysis_refusal(file_path) or not self._audio_available:
+        if not self._audio_available:
+            return None
+        only_transcoded = analysis_refusal(file_path) is not None
+        if segment is None and (only_transcoded or duration_s > 0):
+            if self._transcoded is not None:
+                try:
+                    # Opened by our own login first: it does not send again one
+                    # the server refused, and the transcoder would.
+                    self.storage.for_path(file_path).stat(file_path)
+                    return self._embed_transcoded(file_path, duration_s)
+                except (FragmentsUnavailable, FragmentsUnsupported, OSError) as e:
+                    if only_transcoded:
+                        raise
+                    logger.debug("Decoding %s here instead: %s", file_path, e)
+        if only_transcoded:
             return None
         try:
             t0 = time.monotonic()
@@ -235,14 +299,7 @@ class EmbeddingWorker:
             )
             with stream as audio:
                 vec = self._clap.get_audio_embedding(audio)
-            # Keep the idle timer measuring from the last real embed, not
-            # just from load, so an active backlog never idles out mid-run.
-            self._audio_last_used_at = time.monotonic()
-            if vec is None:
-                return None
-            vec = normalise(vec)
-            logger.info("CLAP audio embedding: %.3fs", time.monotonic() - t0)
-            return encode_embedding(vec)
+            return self._finished(vec, t0)
         except Exception as e:
             failure = storage_failure(e)
             if failure is not None:
@@ -328,8 +385,11 @@ class EmbeddingWorker:
                 continue
             file_path, segment = source
             refusal = analysis_refusal(file_path)
-            if refusal is not None:
-                # Terminal for audio analysis; metadata/text jobs are separate.
+            if refusal is not None and not await loop.run_in_executor(
+                None, self._transcoder_available
+            ):
+                # Terminal for audio analysis until there is a transcoder (see
+                # _requeue_undecodable); metadata/text jobs are separate.
                 await self.db.fail_job(job["id"], refusal, 1)
                 continue
             if self._unreachable and self.storage.root_of(
@@ -339,10 +399,18 @@ class EmbeddingWorker:
                 deferred += 1
                 continue
 
+            compute = partial(self._compute_clap_audio, file_path, segment)
+            if self._transcoded is not None:
+                compute.keywords["duration_s"] = await self.db.get_duration(track_id)
             try:
-                blob = await loop.run_in_executor(
-                    None, self._compute_clap_audio, file_path, segment
-                )
+                blob = await loop.run_in_executor(None, compute)
+            except FragmentsUnavailable:
+                await self.db.defer_jobs([job["id"]])
+                deferred += 1
+                continue
+            except FragmentsUnsupported as e:
+                await self.db.fail_job(job["id"], f"transcoder: {e}", 1)
+                continue
             except OSError as e:
                 root = await self._unreachable_root(file_path)
                 if root is not None:
@@ -376,6 +444,16 @@ class EmbeddingWorker:
             if settled:
                 await self._update_aggregate_embeddings(settled)
         return deferred < len(batch)
+
+    async def _requeue_undecodable(self) -> None:
+        """Take up again what failed for want of a transcoder, once one is
+        there."""
+        loop = asyncio.get_running_loop()
+        if not await loop.run_in_executor(None, self._transcoder_available):
+            return
+        requeued = await self.db.requeue_failures(CLAP_MODEL_VERSION, ANALYSIS_REFUSALS)
+        if requeued:
+            logger.info("Embedding %d track(s) that need the transcoder", requeued)
 
     async def _unreachable_root(self, file_path: str) -> Optional[str]:
         """The configured folder holding ``file_path`` if it is not answering
@@ -704,6 +782,7 @@ class EmbeddingWorker:
 
             await self.db.schedule_new_jobs(CLAP_MODEL_VERSION)
             await self.db.resume_deferred_jobs()
+            await self._requeue_undecodable()
             self._unreachable.clear()
 
             did_work = False
@@ -800,6 +879,8 @@ async def async_main(
     text_encode_request_queue: Optional[multiprocessing.Queue] = None,
     text_encode_response_queue: Optional[multiprocessing.Queue] = None,
     indexer_busy: Optional[IndexerBusy] = None,
+    fragment_request_queue: Optional[multiprocessing.Queue] = None,
+    fragment_reply_queue: Optional[multiprocessing.Queue] = None,
 ):
     global _shutdown_event
     _shutdown_event = asyncio.Event()
@@ -810,7 +891,10 @@ async def async_main(
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, _shutdown_event.set)
 
-    worker = EmbeddingWorker(config, db, indexer_busy)
+    transcoded = None
+    if fragment_request_queue is not None and fragment_reply_queue is not None:
+        transcoded = FragmentClient(fragment_request_queue, fragment_reply_queue)
+    worker = EmbeddingWorker(config, db, indexer_busy, transcoded)
     try:
         await worker.run(
             _shutdown_event,
@@ -831,8 +915,14 @@ def main(
     text_encode_request_queue: Optional[multiprocessing.Queue] = None,
     text_encode_response_queue: Optional[multiprocessing.Queue] = None,
     indexer_busy: Optional[IndexerBusy] = None,
+    fragment_request_queue: Optional[multiprocessing.Queue] = None,
+    fragment_reply_queue: Optional[multiprocessing.Queue] = None,
 ):
-    """Entry point for the embedder subprocess."""
+    """Entry point for the embedder subprocess.
+
+    @param fragment_request_queue, fragment_reply_queue To a FragmentServer;
+        None while the server has no transcoder to offer.
+    """
     set_proc_title("kal-embedder")
 
     configure_worker_logging(logger_queue)
@@ -845,5 +935,7 @@ def main(
             text_encode_request_queue,
             text_encode_response_queue,
             indexer_busy,
+            fragment_request_queue,
+            fragment_reply_queue,
         )
     )
