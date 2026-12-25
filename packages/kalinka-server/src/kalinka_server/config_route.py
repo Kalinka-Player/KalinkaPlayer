@@ -133,6 +133,8 @@ def register_config_routes(
 
     @app.get("/server/config")
     async def get_config():
+        # Keep polling if approval arrives while a slower status view is resolving.
+        enum_options = await build_enum_options(app.state.options_registry)
         ok_in, _err_in, ok_dev, _err_dev = _partition_modules_and_devices()
         known = await build_values(
             base_config=config,
@@ -140,10 +142,6 @@ def register_config_routes(
             devices=ok_dev,
             dynamic_entries=app.state.dynamic_field_registry.values(),
         )
-        # Resolve dynamic-options enums (ALSA devices etc.) per-request
-        # so hot-plug is reflected without a schema bump. Each entry is
-        # a list of {value, label} option specs.
-        enum_options = await build_enum_options(app.state.options_registry)
         known.values[supervisor_management.STATUS_PATH] = await asyncio.to_thread(
             supervisor_management.status_text,
             config.server.manage_box,

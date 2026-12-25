@@ -1,9 +1,12 @@
 import os
+from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Hashable, Literal, Optional, Union
 from pydantic import AfterValidator, BaseModel, Field
 from kalinka_plugin_sdk import ConfigRecord, ModuleIconFiles, Records, paths
 from kalinka_plugin_sdk.module_config import ModuleConfig
+
+from .enricher.acoustid_keys import clean_key
 
 
 # Shared extras. The presentation layer recognises two tiers:
@@ -180,34 +183,77 @@ class MusicBrainzConfig(BaseModel):
     )
 
 
+def _bundled_application_key() -> str:
+    try:
+        return clean_key(Path(__file__).with_name("acoustid-app-key").read_text("ascii"))
+    except (OSError, UnicodeError):
+        return ""
+
+
+_APPLICATION_KEY = _bundled_application_key()
+
+
+class AcoustIDAction(str, Enum):
+    """Account actions consumed once when settings are applied."""
+
+    NONE = "No change"
+    CONNECT = "Connect to AcoustID"
+    CANCEL = "Cancel pending connection"
+    DISCONNECT = "Disconnect from AcoustID"
+
+
 class AcoustIDConfig(BaseModel):
-    """Audio-fingerprint identification. Active exactly when an application
-    key is set; AcoustID answers lookups only for a user key as well."""
+    """A previously registered application keeps its own linked accounts."""
 
     api_key: str = Field(
         default="",
+        repr=False,
         title="AcoustID application key",
         json_schema_extra={
             "help": (
-                "Identify tracks by their sound when tags are missing or wrong. "
-                "[Get a free application key](https://acoustid.org/new-application)."
+                "Use a [registered application key](https://acoustid.org/new-application) "
+                "for builds without Kalinka’s own key."
             ),
             "widget": "password",
-            **_SIMPLE,
+            "importance": "expert" if _APPLICATION_KEY else "simple",
         },
     )
-    user_key: str = Field(
-        default="",
+    user_key: str | None = Field(
+        default=None,
+        repr=False,
         title="AcoustID user key",
         json_schema_extra={
-            "help": (
-                "Your personal key, which AcoustID requires from 1 January 2027. "
-                "[Copy it from your AcoustID account](https://acoustid.org/api-key)."
-            ),
             "widget": "password",
+            "help": "Set when you connect to AcoustID.",
+        },
+    )
+    pending_link: str = Field(
+        default="", repr=False, exclude=True, json_schema_extra={"widget": "password"}
+    )
+    account: AcoustIDAction = Field(
+        default=AcoustIDAction.NONE,
+        title="AcoustID account",
+        json_schema_extra={
+            "help": "Identify tracks by sound when tags are missing or wrong.",
+            "dynamic_options": True,
+            "one_shot": True,
+            "widget": "enum_dropdown",
+            "apply_immediately": True,
             **_SIMPLE,
         },
     )
+
+    @property
+    def application_key(self) -> str:
+        """Application identity for both account linking and lookups."""
+        return clean_key(self.api_key) or _APPLICATION_KEY
+
+    @property
+    def lookup_key(self) -> str:
+        """Only legacy installations with no user setting use an app key alone."""
+        if self.user_key is None:
+            return clean_key(self.api_key)
+        return self.application_key if clean_key(self.user_key) else ""
 
 
 class WikidataConfig(BaseModel):

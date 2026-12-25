@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, ClassVar, Generic, Optional, TypeVar
+from typing import Any, Callable, ClassVar, Generic, Mapping, Optional, TypeVar
 from .api import EventEmitter, EventListener, LoggerAPI, PlayQueueController
 from .config_feedback import ConfigIssue, ConfigOption
 from .dynamic_fields import DynamicFieldDecl
@@ -51,6 +51,14 @@ T = TypeVar("T", InputModule, ExternalOutputDevice, None)
 
 @dataclass
 class PluginContextBase:
+    """Services available for the lifetime of one plugin instance.
+
+    @param save_secrets SDK 3.30. On the event loop, persist a mapping of
+        plugin-relative password fields to strings together. Updates the live
+        configuration without calling config_changed. Raises on failure.
+        None on servers without this facility.
+    """
+
     logger: LoggerAPI
     plugin_id: str
     sdk_version: str  # the SDK distribution version, kalinka_plugin_sdk.__version__
@@ -70,6 +78,9 @@ class PluginContextBase:
     # together are answered by one check. None on an older server.
     report_state_changed: Callable[[], None] | None = field(
         default=None, kw_only=True
+    )
+    save_secrets: Callable[[Mapping[str, str]], None] | None = field(
+        default=None, kw_only=True, repr=False
     )
 
 

@@ -29,7 +29,11 @@ artist. AcoustID can correct a guessed artist even after a text search matched
 that guess, while artists read from tags are preserved. Its recording matches
 do not assign album membership.
 
-AcoustID lookups carry two keys, both entered under AcoustID in the module's settings. The application key turns fingerprinting on. The user key is the listener's own, copied from their [AcoustID account](https://acoustid.org/api-key), and AcoustID requires it from 1 January 2027. When AcoustID refuses a lookup for want of it, or does not accept a key, the enricher stops asking, the other sources carry on, and the AcoustID status says which key to put right. The tracks that missed their lookup are remembered and looked up once AcoustID takes the keys; no rescan is needed.
+To identify tracks by sound, open **My Library** settings. Under **AcoustID account** choose **Connect to AcoustID**. If your app shows a dropdown, select the action and press **Apply**. Follow the link shown there, or enter the code at [acoustid.org/link](https://acoustid.org/link) on another device. Sign in and approve Kalinka. The player checks for approval in the background and resumes missed lookups without a rescan.
+
+**Cancel pending connection** keeps the previous account. **Disconnect from AcoustID** forgets the account on this player and stops fingerprint lookups. A custom application key stays saved for reconnecting. To revoke access at AcoustID, remove Kalinka from your connected applications there.
+
+Existing application and user keys keep working. If your build has no bundled application key, enter a [registered application key](https://acoustid.org/new-application) before connecting. A listener can sign in with a different account from the one that registered the application.
 
 Fingerprinting reads two minutes of a track's audio, so while MusicBrainz is unreachable, a track whose tags name it waits for up to half an hour: once MusicBrainz identifies it, its audio need not be read. The fingerprint is kept and looked up again on later attempts until the file is indexed again.
 

@@ -43,7 +43,7 @@ from .config_overrides import (
     store_override,
     to_override_value,
 )
-from .config_secrets import is_private_path, loggable
+from .config_secrets import is_private_path, loggable, plugin_secret_writer
 from .direct_playback import DirectPlaybackService
 from .live_audio import LiveAudioRegistry
 from .external_playback import ExternalPlaybackService
@@ -255,6 +255,11 @@ class PreparedPlugin:
         """Shutdown the module if it has a shutdown method."""
         if self.plugin_instance:
             await self.plugin_instance.shutdown()
+
+
+def _plugin_prefix(name: str, plugin: type[PluginBase]) -> str:
+    root = "input_modules" if plugin.PLUGIN_TYPE == PluginType.INPUT_MODULE else "devices"
+    return f"{root}.{name}."
 
 
 @dataclass
@@ -476,11 +481,7 @@ class PreparedModuleCollection:
         it is not built afresh, under new ids, on every start.
         """
         config = plugin_class.CONFIG_MODEL()
-        prefix = (
-            "input_modules."
-            if plugin_class.PLUGIN_TYPE == PluginType.INPUT_MODULE
-            else "devices."
-        ) + f"{plugin_name}."
+        prefix = _plugin_prefix(plugin_name, plugin_class)
         apply_overrides_with_prefix(config, overrides, prefix)
         written = [key[len(prefix):] for key in overrides if key.startswith(prefix)]
         for name, value in reconcile_config(config, written).items():
@@ -512,11 +513,7 @@ class PreparedModuleCollection:
         the in-memory value and skip it, so an action never runs without a
         durable reset.
         """
-        prefix = (
-            "input_modules."
-            if plugin_class.PLUGIN_TYPE == PluginType.INPUT_MODULE
-            else "devices."
-        ) + plugin_name + "."
+        prefix = _plugin_prefix(plugin_name, plugin_class)
 
         armed = find_one_shot_overrides(
             plugin_class.CONFIG_MODEL, prefix, plugin_config, overrides
@@ -591,15 +588,7 @@ class PreparedModuleCollection:
         if prepared.health_state == ModuleHealthState.DISABLED:
             return []
         config = prepared.plugin_context.config
-        prefix = (
-            (
-                "input_modules."
-                if prepared.plugin_class.PLUGIN_TYPE == PluginType.INPUT_MODULE
-                else "devices."
-            )
-            + config.name
-            + "."
-        )
+        prefix = _plugin_prefix(config.name, prepared.plugin_class)
         keys = {
             prefix + path
             for path in paths
@@ -638,11 +627,7 @@ class PreparedModuleCollection:
         """
         if not consumed_keys:
             return
-        prefix = (
-            "input_modules."
-            if plugin_class.PLUGIN_TYPE == PluginType.INPUT_MODULE
-            else "devices."
-        ) + plugin_name + "."
+        prefix = _plugin_prefix(plugin_name, plugin_class)
         default_config = plugin_class.CONFIG_MODEL()
         for key in consumed_keys:
             if not key.startswith(prefix):
@@ -684,11 +669,7 @@ class PreparedModuleCollection:
         added, modified, or removed so the caller can decide whether
         to persist the file.
         """
-        prefix = (
-            "input_modules."
-            if plugin_class.PLUGIN_TYPE == PluginType.INPUT_MODULE
-            else "devices."
-        ) + plugin_name + "."
+        prefix = _plugin_prefix(plugin_name, plugin_class)
 
         default_config = plugin_class.CONFIG_MODEL()
 
@@ -782,6 +763,13 @@ class PreparedModuleCollection:
             entry["context"] = self._make_plugin_context(
                 plugin_name, plugin_class, config
             )
+            if self.overrides_file is not None:
+                entry["context"].save_secrets = plugin_secret_writer(
+                    config,
+                    _plugin_prefix(plugin_name, plugin_class),
+                    overrides,
+                    self.overrides_file,
+                )
         except Exception as e:
             logger.error(
                 f"Failed to prepare plugin {plugin_name}: {e}", exc_info=True

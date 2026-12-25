@@ -57,6 +57,18 @@ jobs:
       - name: Trust the workspace
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
+      - &acoustid
+        name: Include Kalinka's AcoustID application key in My Library
+        env:
+          APP_KEY: ${{ secrets.KALINKA_ACOUSTID_APP_KEY }}
+        working-directory: packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles
+        run: |
+          case "$APP_KEY" in
+            '') echo "::warning::No AcoustID application key. Users will need their own." ;;
+            *[!a-zA-Z0-9_-]*) echo "::error::Invalid AcoustID application key format"; exit 1 ;;
+            *) printf '%s' "$APP_KEY" > acoustid-app-key ;;
+          esac
+
       # Not build-all-deb: that also builds the renderer, which needs a C++
       # toolchain this container has no reason to carry and belongs to
       # renderer-release.yml anyway — its packages are per-arch, and this job
@@ -107,6 +119,8 @@ jobs:
 
       - name: Trust the workspace
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - *acoustid
 
       - name: Build RPM
         run: cd packages/kalinka-server && ./scripts/build_rpm.sh

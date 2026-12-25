@@ -445,6 +445,10 @@ def get_version() -> str:
 # POST /server/storage/shares/open opens an NFS export without saving it.
 # A storage location may report smb or mount_at_start. POST /adopt accepts
 # mount_at_start for NFS, and saves SMB folders as native sources.
+# Also 0.32: My Library offers AcoustID account actions through /server/config.
+# An immediate dropdown's enum_options can carry an action role. Send that
+# choice alone on tap. A cancel action marks a pending operation. Its status
+# can include a selectable code on a line of its own between backticks.
 # Also 0.32: GET /server/release_notes answers {releases: [{component,
 # version, published_at, url, notes, announcement}]}, newest first: the latest
 # minor release of the `server`, `renderer`, `transcoder`, `supervisor` and

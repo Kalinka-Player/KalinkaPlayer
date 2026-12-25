@@ -15,7 +15,7 @@ from ..resolution.resolver import GUESSED
 from ..storage import FileStorage, build_resolver
 from ..utils.name_utils import clean_display_name
 from ..utils.tracklist_names import name_carries_title
-from .acoustid_keys import AcoustIdRefusal, clean_key
+from .acoustid_keys import AcoustIdRefusal, clean_key, key_headers
 from .enricher_plugin import (
     EnricherPlugin,
     TransientEnrichmentError,
@@ -51,10 +51,7 @@ _REFUSAL_LOG = {
         "AcoustID does not accept the application key"
     ),
     AcoustIdRefusal.USER_KEY_REJECTED: "AcoustID does not accept the user key",
-    AcoustIdRefusal.USER_KEY_REQUIRED: (
-        "AcoustID now answers lookups only with a user key "
-        "(https://acoustid.org/api-key)"
-    ),
+    AcoustIdRefusal.USER_KEY_REQUIRED: "AcoustID now requires a user key",
 }
 
 #: How long a refusal is taken as standing before one lookup asks again.
@@ -95,18 +92,17 @@ class AcoustIdPlugin(EnricherPlugin):
     # search identified the shared artist row named by its filename guess.
     ENRICHER_VERSION = 4
 
-    def __init__(self, config: LocalFilesConfig, db_manager):
+    def __init__(self, config: LocalFilesConfig, db_manager, *, approved: bool = False):
         self.config = config
         self.db_manager = db_manager
-        self.api_key = clean_key(config.enricher.plugins.acoustid.api_key)
+        self.api_key = config.enricher.plugins.acoustid.lookup_key
         self.user_key = clean_key(config.enricher.plugins.acoustid.user_key)
         # Set once AcoustID refuses the keys: every later lookup would be
         # turned away the same way, so the chain skips the plugin instead.
         self._refusal: Optional[AcoustIdRefusal] = None
         self._refused_at = 0.0
         self._refusal_logged = False
-        # Whether a lookup was served, which alone shows the keys are taken.
-        self._served = False
+        self._accepted = approved
         # What the settings page was last told: a refusal, or None for none.
         self._recorded_refusal: object = _UNREPORTED
         # Whether a refusal an earlier run left on record has been taken up.
@@ -144,6 +140,10 @@ class AcoustIdPlugin(EnricherPlugin):
 
         # Match confidence thresholds (0-1.0)
         self.min_score_threshold = 0.7  # Minimum score to consider a match valid
+
+    async def close(self) -> None:
+        """Release share connections when this source leaves the pipeline."""
+        await asyncio.to_thread(self.storage.close)
 
     def config_signature(self) -> Dict:
         # Without a key every lookup short-circuits, so the plugin is
@@ -285,6 +285,8 @@ class AcoustIdPlugin(EnricherPlugin):
 
         try:
             self._wait_for_rate_limit()
+            if not self._current_account():
+                return None
             # Lookups queued behind a refused one would only be refused too.
             if self._stands_down():
                 raise _KeysRefused()
@@ -302,8 +304,9 @@ class AcoustIdPlugin(EnricherPlugin):
             response = requests.post(
                 url,
                 data=params,
-                headers=self._key_headers(),
+                headers=key_headers(self.api_key, self.user_key),
                 timeout=_LOOKUP_TIMEOUT_S,
+                allow_redirects=False,
             )
             raise_if_service_unavailable(response.status_code, "AcoustID")
             data = _answer(response)
@@ -337,7 +340,7 @@ class AcoustIdPlugin(EnricherPlugin):
             # nothing of how they are taken now.
             if self._refusal is None or sent_at >= self._refused_at:
                 self._refusal = None
-                self._served = True
+                self._accepted = True
             results = data.get("results", [])
             if not results:
                 logger.debug("No AcoustID matches found")
@@ -360,7 +363,7 @@ class AcoustIdPlugin(EnricherPlugin):
         except (requests.ConnectionError, requests.Timeout) as e:
             raise TransientEnrichmentError(
                 f"AcoustID is unreachable: {self._redacted(str(e))}"
-            ) from e
+            ) from None
         except requests.RequestException as e:
             logger.error(f"AcoustID API request error: {self._redacted(str(e))}")
             return None
@@ -369,14 +372,6 @@ class AcoustIdPlugin(EnricherPlugin):
                 f"Unexpected error during AcoustID lookup: {self._redacted(str(e))}"
             )
             return None
-
-    def _key_headers(self) -> Dict[str, str]:
-        """Both keys in the roles AcoustID documents: the application's, and
-        the user's when there is one."""
-        headers = {"Acoustid-App-Key": self.api_key}
-        if self.user_key:
-            headers["Acoustid-User-Key"] = self.user_key
-        return headers
 
     def _redacted(self, text: str) -> str:
         """``text`` fit for a log: a response or an exception may quote a key
@@ -395,11 +390,10 @@ class AcoustIdPlugin(EnricherPlugin):
         )
 
     async def note_missed(self, track: Dict) -> None:
-        """Remember a track that settles without the lookup it needed while
-        the keys are refused, to be asked about once AcoustID takes them."""
+        """Retry missed lookups after a refusal or a mid-pass account change."""
         # Tried again here if the library could not be told the last time.
         await self._report_refusal()
-        if self._refusal is None:
+        if self._refusal is None and self._current_account():
             return
         try:
             if await self.needs_rescue(track):
@@ -424,7 +418,7 @@ class AcoustIdPlugin(EnricherPlugin):
         if not self._resumed:
             on_record = await self.db_manager.get_acoustid_refusal()
             self._resumed = True
-            if on_record is not None and self._refusal is None and not self._served:
+            if on_record is not None and self._refusal is None and not self._accepted:
                 # As an earlier run left it, and due to be tried.
                 self._refused_at = time.monotonic() - _REFUSAL_HOLD_S
                 self._refusal = on_record
@@ -466,7 +460,7 @@ class AcoustIdPlugin(EnricherPlugin):
         """Tell the settings page, through the library, how AcoustID took
         the keys, once each time that changes."""
         refusal = self._refusal
-        if refusal is None and not self._served:
+        if refusal is None and not self._accepted:
             return
         if self._recorded_refusal is refusal:
             return
@@ -827,7 +821,19 @@ class AcoustIdPlugin(EnricherPlugin):
         # fpcalc is as hard a requirement as the key: there is no fingerprint
         # to look up without it, so the chain must skip this plugin rather
         # than have every track discover the same missing binary.
-        return bool(self.api_key and self.fpcalc) and not self._stands_down()
+        return (
+            bool(self.api_key and self.fpcalc)
+            and self._current_account()
+            and not self._stands_down()
+        )
+
+    def _current_account(self) -> bool:
+        """Stop sending the previous key while a pass drains after a disconnect."""
+        settings = self.config.enricher.plugins.acoustid
+        return (
+            self.api_key == settings.lookup_key
+            and self.user_key == clean_key(settings.user_key)
+        )
 
     async def enrich_artist(self, artist: Dict) -> Optional[Dict]:
         """

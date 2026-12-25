@@ -79,6 +79,7 @@ kalinka-player-*
 *.deb
 
 # Configuration files (may contain sensitive information)
+packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/acoustid-app-key
 .kalinka-private/
 **/var/lib/kalinka/private/
 *.cfg

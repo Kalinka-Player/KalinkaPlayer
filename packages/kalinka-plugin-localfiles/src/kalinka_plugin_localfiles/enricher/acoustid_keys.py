@@ -25,10 +25,18 @@ class AcoustIdRefusal(str, Enum):
     APPLICATION_KEY_REJECTED = "application_key_rejected"
 
 
-def clean_key(key: str) -> str:
+def clean_key(key: str | None) -> str:
     """A pasted key without what it picked up on the way: line breaks,
     spaces, the quotes it was shown in."""
-    return "".join(ch for ch in key if ch in _KEY_CHARACTERS)
+    return "".join(ch for ch in key or "" if ch in _KEY_CHARACTERS)
+
+
+def key_headers(application: str, user: str = "") -> dict[str, str]:
+    """Keep both keys out of request URLs and body parameters."""
+    headers = {"Acoustid-App-Key": application}
+    if user:
+        headers["Acoustid-User-Key"] = user
+    return headers
 
 
 def refusal_on_record(value: Optional[str]) -> Optional[AcoustIdRefusal]:

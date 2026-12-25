@@ -110,6 +110,12 @@ When listeners must act on a release, put one `> [!IMPORTANT]` callout in its no
 > a clean tree**. Between tags you'll get dev versions like `0.2.1.dev3+g<sha>.dYYYYMMDD`,
 > which is expected for development builds but not for a release.
 
+### AcoustID application key
+
+Store Kalinka’s [registered application key](https://acoustid.org/new-application) in the [Actions repository secret](https://github.com/Kalinka-Player/KalinkaPlayer/settings/secrets/actions) `KALINKA_ACOUSTID_APP_KEY`. Never use a personal user key here. Both release jobs include the application key in the My Library wheel. Anyone with the Debian or RPM package can read it. The generated file stays out of Git.
+
+If the secret is absent the workflow warns and builds without a key. Those builds and source checkouts show an application key field in My Library. Changing the registered application can require listeners to reconnect.
+
 ### The browser UI package (kalinka-web)
 
 The browser player is released independently from the [KalinkaAI repo](https://github.com/Kalinka-Player/KalinkaAI/releases) (versioned by the app, not by `kalinka-v*`); the server serves its bundle from `/usr/share/kalinka-web`. It is **not** attached to server releases — `install-release.sh` fetches the latest `kalinka-web_*_all.deb` straight from the app repo at install time, so the two release cadences are decoupled. The server's update check watches the app's releases too, so a box whose browser player is behind offers the upgrade, and installs it overnight when automatic upgrades are on, without a server release. Nothing to do here when cutting a server release.

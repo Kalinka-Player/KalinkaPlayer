@@ -13,9 +13,12 @@ documents when each is called and what a plugin may do inside them.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+
+
+OptionAction = Literal["primary", "secondary", "cancel", "destructive"]
 
 
 class ConfigOption(BaseModel):
@@ -27,6 +30,8 @@ class ConfigOption(BaseModel):
     @param description A dim second line, for what distinguishes this option
         from its neighbours — an address behind a hostname, a filesystem
         behind a mount point.
+    @param action Button role on an immediate one-shot dropdown. A cancel
+        action means the operation is pending and its status can change.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -34,6 +39,7 @@ class ConfigOption(BaseModel):
     value: str
     label: str
     description: Optional[str] = None
+    action: Optional[OptionAction] = None
 
 
 class IssueSeverity(str, Enum):

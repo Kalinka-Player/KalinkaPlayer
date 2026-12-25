@@ -259,6 +259,34 @@ async def test_a_one_shot_acted_on_at_save_time_is_armed_for_the_plugin_only(
         assert "input_modules.fake.pair" not in saved
 
 
+async def test_a_second_action_saved_during_the_first_is_not_disarmed(
+    monkeypatch, tmp_path
+):
+    key = "input_modules.fake.pair"
+    started = asyncio.Event()
+    resume = asyncio.Event()
+
+    class Waiting(_Acting):
+        """Keep the first callback open until the next save lands."""
+
+        async def config_changed(self, changed):
+            await super().config_changed(changed)
+            started.set()
+            await resume.wait()
+            return True
+
+    app = await _app(monkeypatch, tmp_path, Waiting)
+    async with running(app) as client, asyncio.timeout(5):
+        first = asyncio.create_task(_save(client, {key: True}))
+        await started.wait()
+        second = asyncio.create_task(_save(client, {key: True}))
+        await _until(lambda: key in app.state.overrides)
+        resume.set()
+        await asyncio.gather(first, second)
+        assert _Plugin.log == ["setup:", "pair:True", "pair:True"]
+        assert key not in load_overrides(str(tmp_path / "overrides.json"))
+
+
 async def test_a_one_shot_fires_once_when_the_plugin_is_set_up_again_on_it(
     monkeypatch, tmp_path
 ):
