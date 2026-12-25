@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Callable, Optional, TypeVar
 
-from ..config_model import MusicBrainzConfig, MusicBrainzSource
+from ..config_model import MusicBrainzDatabaseConfig, MusicBrainzSource
 from .enricher_db import AsyncEnricherDb
 from .mb_catalogue import WEB_SERVICE, LocalCatalogue, WebCatalogue
 from .mb_copy_state import CopyState, CopyStatus
@@ -53,7 +53,7 @@ class LocalCopyKeeper:
 
     def __init__(
         self,
-        settings: MusicBrainzConfig,
+        settings: MusicBrainzDatabaseConfig,
         plugin: Optional[MusicBrainzPlugin],
         db_manager: AsyncEnricherDb,
         backoff: ServiceBackoff,

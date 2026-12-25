@@ -38,7 +38,9 @@ def library(tmp_path, home):
     config = LocalFilesConfig(
         db_path=str(tmp_path / "localfiles.db"), artwork_path=str(tmp_path / "art")
     )
-    config.enricher.plugins.musicbrainz.local_copy = str(home / "musicbrainz.db")
+    config.enricher.plugins.musicbrainz_database.local_copy = str(
+        home / "musicbrainz.db"
+    )
     asyncio.run(init_db(config.db_path))
     return config
 
@@ -74,7 +76,7 @@ class _Kept:
 
         db.set_musicbrainz_copy = recorded
         self.keeper = LocalCopyKeeper(
-            config.enricher.plugins.musicbrainz,
+            config.enricher.plugins.musicbrainz_database,
             self.plugin,
             db,
             self.backoff,
@@ -128,8 +130,11 @@ class TestACopyThatIsThere:
         for leftover in ("0123456789ab.partial", "packed"):
             (home / f"musicbrainz.db.{leftover}").touch()
         (home / "notes.partial").touch()
-        settings = library.enricher.plugins.musicbrainz
-        setattr(settings, off, MusicBrainzSource.WEB if off == "source" else False)
+        plugins = library.enricher.plugins
+        if off == "source":
+            plugins.musicbrainz_database.source = MusicBrainzSource.WEB
+        else:
+            plugins.musicbrainz.enabled = False
         enricher = MetadataEnricher(library, db)
         before = enricher.compute_fingerprint()
         await enricher.musicbrainz_copy.start()
@@ -233,7 +238,7 @@ class TestGettingACopy:
         monkeypatch.setattr(
             mb_download.shutil, "disk_usage", lambda _path: Usage(0, 0, 10**9)
         )
-        library.enricher.plugins.musicbrainz.source = source
+        library.enricher.plugins.musicbrainz_database.source = source
         async with _Kept(library, monkeypatch, published.url) as kept:
             await kept.until(state)
 
@@ -242,11 +247,11 @@ class TestGettingACopy:
         self, library, home, copy_bytes, monkeypatch, published
     ):
         published.publish(copy_bytes)
-        library.enricher.plugins.musicbrainz.source = MusicBrainzSource.LOCAL
+        library.enricher.plugins.musicbrainz_database.source = MusicBrainzSource.LOCAL
         for taken in (home, home / "other.db"):
             if taken != home:
                 taken.write_bytes(b"precious")
-            library.enricher.plugins.musicbrainz.local_copy = str(taken)
+            library.enricher.plugins.musicbrainz_database.local_copy = str(taken)
             async with _Kept(library, monkeypatch, published.url) as kept:
                 await kept.until(CopyState.WRONG_PATH)
         assert (home / "other.db").read_bytes() == b"precious"
@@ -274,7 +279,7 @@ class TestGettingACopy:
                 waits.append(super().record_failure(service))
                 return 0.0
 
-        library.enricher.plugins.musicbrainz.source = MusicBrainzSource.LOCAL
+        library.enricher.plugins.musicbrainz_database.source = MusicBrainzSource.LOCAL
         monkeypatch.setattr(mb_copy_keeper, "ServiceBackoff", Waits)
         published.publish(copy_bytes)
         kept_back = {p: p.read_bytes() for p in sorted(published.folder.glob("p[12]"))}
@@ -348,7 +353,7 @@ class TestTheStatusLine:
         await AsyncEnricherDb(library).set_musicbrainz_copy(
             CopyStatus(CopyState.IN_USE, version="2026-12-16")
         )
-        library.enricher.plugins.musicbrainz.source = MusicBrainzSource.WEB
+        library.enricher.plugins.musicbrainz_database.source = MusicBrainzSource.WEB
         assert await self._shown(library) == "Matching uses musicbrainz.org."
 
     @pytest.mark.asyncio

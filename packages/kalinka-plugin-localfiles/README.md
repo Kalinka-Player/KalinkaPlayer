@@ -33,7 +33,7 @@ AcoustID lookups carry two keys, both entered under AcoustID in the module's set
 
 Fingerprinting reads two minutes of a track's audio, so while MusicBrainz is unreachable, a track whose tags name it waits for up to half an hour: once MusicBrainz identifies it, its audio need not be read. The fingerprint is kept and looked up again on later attempts until the file is indexed again.
 
-MusicBrainz matching can use a copy of its database on the streamer instead of musicbrainz.org, which allows one request a second and is often busy. **Database**, in the MusicBrainz settings, chooses:
+MusicBrainz matching can use a copy of its database on the streamer instead of musicbrainz.org, which allows one request a second and is often busy. **MusicBrainz database**, in the module's settings, chooses:
 
 | Choice | Matching uses |
 | --- | --- |

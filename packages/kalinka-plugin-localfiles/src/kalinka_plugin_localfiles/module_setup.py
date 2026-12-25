@@ -550,7 +550,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             value_type="str",
         ),
         "musicbrainz.status_view": DynamicFieldDecl(
-            section_id="enricher.plugins.musicbrainz",
+            section_id="enricher.plugins.musicbrainz_database",
             label="Status",
             widget="rich_text",
             value_type="str",
@@ -1005,9 +1005,10 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         if self._context is None or module is None:
             return ""
         config = LocalFilesConfig(**self._context.config.model_dump())
-        settings = config.enricher.plugins.musicbrainz
-        if not (config.enricher.enabled and settings.enabled):
+        plugins = config.enricher.plugins
+        if not (config.enricher.enabled and plugins.musicbrainz.enabled):
             return "**Disabled** — MusicBrainz is not used."
+        settings = plugins.musicbrainz_database
         copy = None
         if settings.source != MusicBrainzSource.WEB and module.db_manager.is_good():
             copy = module.db_manager.musicbrainz_copy()

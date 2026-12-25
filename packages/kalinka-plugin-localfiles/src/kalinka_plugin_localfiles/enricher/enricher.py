@@ -216,7 +216,7 @@ class MetadataEnricher:
             self.plugins.append(musicbrainz)
         #: Decides what MusicBrainzPlugin asks; for the worker to run.
         self.musicbrainz_copy = LocalCopyKeeper(
-            config.enricher.plugins.musicbrainz,
+            config.enricher.plugins.musicbrainz_database,
             musicbrainz,
             self.db_manager,
             self._backoff,
