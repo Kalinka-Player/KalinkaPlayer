@@ -43,6 +43,14 @@ def _flac(path, **tags):
     return str(path)
 
 
+def _cue_beside(audio):
+    audio.with_suffix(".cue").write_text(
+        f'FILE "{audio.name}" WAVE\n'
+        '  TRACK 01 AUDIO\n    TITLE "One"\n    INDEX 01 00:00:00\n'
+        '  TRACK 02 AUDIO\n    TITLE "Two"\n    INDEX 01 00:00:02\n'
+    )
+
+
 def _track_ids(config):
     with closing(sqlite3.connect(config.db_path)) as conn:
         return dict(conn.execute("SELECT file_path, id FROM tracks"))
@@ -70,7 +78,7 @@ async def test_files_the_library_has_no_rows_for_are_not_looked_up(library, monk
         fi.db_manager,
         (
             "get_track_by_path", "get_library_file_by_inode", "file_id_at_path",
-            "get_failure", "clear_failure",
+            "path_of_file", "get_failure", "clear_failure",
         ),
     )
 
@@ -79,7 +87,7 @@ async def test_files_the_library_has_no_rows_for_are_not_looked_up(library, monk
     assert set(_track_ids(config)) == set(paths)
     looked_up = [
         call for call in calls
-        if call[1] in paths or call[0] == "get_library_file_by_inode"
+        if call[1] in paths or call[0] in ("get_library_file_by_inode", "path_of_file")
     ]
     assert looked_up == []
 
@@ -119,18 +127,10 @@ async def test_a_renamed_file_whose_track_was_removed_is_indexed_again(library):
 @pytest.mark.parametrize("with_cue", [False, True])
 async def test_a_removed_file_that_returns_renamed_keeps_its_identity(library, with_cue):
     fi, music, config = library
-
-    def cue_beside(audio):
-        if with_cue:
-            audio.with_suffix(".cue").write_text(
-                f'FILE "{audio.name}" WAVE\n'
-                '  TRACK 01 AUDIO\n    TITLE "One"\n    INDEX 01 00:00:00\n'
-                '  TRACK 02 AUDIO\n    TITLE "Two"\n    INDEX 01 00:00:02\n'
-            )
-
     old = music / "A" / "1.flac"
     _flac(old, title="T")
-    cue_beside(old)
+    if with_cue:
+        _cue_beside(old)
     await fi.run_scan()
     ids = await fi.db_manager.track_ids_at_path(str(old))
     assert len(ids) == (2 if with_cue else 1)
@@ -139,11 +139,41 @@ async def test_a_removed_file_that_returns_renamed_keeps_its_identity(library, w
 
     new = music / "A" / "2.flac"
     os.rename(old, new)
-    old.with_suffix(".cue").unlink(missing_ok=True)
-    cue_beside(new)
+    if with_cue:
+        old.with_suffix(".cue").unlink()
+        _cue_beside(new)
     await fi.run_scan()
 
     assert await fi.db_manager.track_ids_at_path(str(new)) == ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_cue", [False, True])
+async def test_a_file_saved_under_a_renamed_ones_old_name_does_not_replace_it(
+    library, with_cue
+):
+    fi, music, config = library
+    name, renamed = music / "A" / "1.flac", music / "A" / "2.flac"
+    _flac(name, title="First")
+    if with_cue:
+        _cue_beside(name)
+    await fi.run_scan()
+    first = await fi.db_manager.track_ids_at_path(str(name))
+    os.rename(name, renamed)
+    if with_cue:
+        name.with_suffix(".cue").unlink()
+        _cue_beside(renamed)
+    await fi.run_scan()
+
+    _flac(name, title="Second")
+    if with_cue:
+        _cue_beside(name)
+    await fi.run_scan()
+
+    assert await fi.db_manager.track_ids_at_path(str(renamed)) == first
+    second = await fi.db_manager.track_ids_at_path(str(name))
+    assert len(second) == len(first) == (2 if with_cue else 1)
+    assert not second & first
 
 
 @pytest.mark.asyncio

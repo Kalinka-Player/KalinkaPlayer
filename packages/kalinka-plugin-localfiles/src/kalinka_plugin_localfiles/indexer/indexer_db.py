@@ -25,6 +25,7 @@ from ..resolution.provenance_db import ProvenanceDb
 from ..resolution.resolver import OBSERVED
 from ..worker_utils import retry_db_locked
 from ..utils.artist_pictures import folder_range
+from ..utils.id_generator import generate_track_id
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -40,6 +41,8 @@ class IndexedKeys(NamedTuple):
     track_paths: FrozenSet[str]
     #: Where files whose tracks were removed are still recorded.
     trackless_paths: FrozenSet[str]
+    #: The ids of renamed files, which their first paths would give again.
+    renamed_ids: FrozenSet[str]
     identities: FrozenSet[Tuple[str, str]]
     failed_paths: FrozenSet[str]
 
@@ -87,6 +90,15 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
                 row = await cursor.fetchone()
                 return row[0] if row else None
 
+    async def path_of_file(self, file_id: str) -> Optional[str]:
+        """Where the file with this id is recorded, its track removed or not."""
+        async with self._open() as conn:
+            async with conn.execute(
+                "SELECT current_path FROM library_file WHERE file_id = ?", (file_id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+                return row[0] if row else None
+
     async def track_ids_at_path(self, path: str) -> set[str]:
         async with self._open() as conn:
             async with conn.execute("SELECT id FROM tracks WHERE file_path = ?", (path,)) as cursor:
@@ -123,10 +135,13 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
             async with conn.execute("SELECT file_path FROM tracks") as cursor:
                 paths = frozenset(row[0] for row in await cursor.fetchall())
             async with conn.execute(
-                "SELECT current_path FROM library_file WHERE NOT EXISTS "
-                "(SELECT 1 FROM tracks WHERE file_path = current_path)"
+                "SELECT file_id, current_path FROM library_file"
             ) as cursor:
-                trackless = frozenset(row[0] for row in await cursor.fetchall())
+                files = await cursor.fetchall()
+            trackless = frozenset(path for _, path in files if path not in paths)
+            renamed = frozenset(
+                file_id for file_id, path in files if file_id != generate_track_id(path)
+            )
             async with conn.execute(
                 "SELECT device_id, inode FROM library_file "
                 "WHERE device_id IS NOT NULL AND inode IS NOT NULL"
@@ -138,7 +153,7 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
                 "SELECT file_path FROM indexer_failures"
             ) as cursor:
                 failed = frozenset(row[0] for row in await cursor.fetchall())
-        return IndexedKeys(paths, trackless, identities, failed)
+        return IndexedKeys(paths, trackless, renamed, identities, failed)
 
     async def get_track_by_id(self, track_id: str) -> Optional[Dict]:
         """Get track information by ID"""
