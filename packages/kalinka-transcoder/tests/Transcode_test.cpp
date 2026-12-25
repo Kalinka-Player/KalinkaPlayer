@@ -6,6 +6,7 @@
 #include "Signals.h"
 #include "TestAudio.h"
 
+#include <algorithm>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -305,10 +306,14 @@ TEST(Transcode, DescribesWhatItReadsAndPutsOut) {
   EXPECT_EQ(untouched.description().source, whole.format);
   EXPECT_EQ(untouched.description().durationMs, *whole.durationMs() - 500);
   const auto &sent = untouched.description().path.steps;
-  ASSERT_EQ(sent.size(), 1u);
+  ASSERT_EQ(sent.size(), 2u);
   EXPECT_EQ(sent[0].kind, "encode");
-  EXPECT_TRUE(sent[0].summary.starts_with("FLAC, 44.1 kHz"));
+  EXPECT_EQ(sent[0].name, "Encoding");
+  EXPECT_EQ(sent[0].summary, "FLAC, lossless");
   EXPECT_TRUE(sent[0].bitPerfect);
+  EXPECT_EQ(sent[1].kind, "sent");
+  EXPECT_TRUE(sent[1].summary.starts_with("FLAC, 44.1 kHz"));
+  EXPECT_TRUE(sent[1].bitPerfect);
 
   request.output.sampleRate = 48000;
   request.output.bits = 24;
@@ -318,8 +323,10 @@ TEST(Transcode, DescribesWhatItReadsAndPutsOut) {
   EXPECT_EQ(converted.description().path.steps.back().summary,
             "FLAC, 48 kHz, 24-bit");
   request.output.codec = OutputCodec::Wav;
-  EXPECT_EQ(Transcode(request, {}).description().path.steps.back().summary,
-            "PCM, 48 kHz, 24-bit");
+  const auto asPcm = Transcode(request, {}).description().path.steps;
+  EXPECT_EQ(asPcm.back().summary, "PCM, 48 kHz, 24-bit");
+  EXPECT_TRUE(std::ranges::none_of(
+      asPcm, [](const auto &step) { return step.kind == "encode"; }));
 }
 
 TEST(Transcode, DescribesDsdByItsConversion) {
@@ -335,8 +342,9 @@ TEST(Transcode, DescribesDsdByItsConversion) {
   EXPECT_EQ(run.description().source.dsdSampleRate, 2822400u);
   ASSERT_GE(steps.size(), 3u);
   EXPECT_EQ(steps[0].kind, "dsd_to_pcm");
-  EXPECT_EQ(steps[steps.size() - 2].kind, "integer");
-  EXPECT_EQ(steps.back().kind, "encode");
+  EXPECT_EQ(steps[steps.size() - 3].kind, "integer");
+  EXPECT_EQ(steps[steps.size() - 2].kind, "encode");
+  EXPECT_EQ(steps.back().kind, "sent");
 }
 
 TEST(Transcode, ALimitLowersOnlyWhatIsAboveIt) {
@@ -403,7 +411,8 @@ TEST(Transcode, EncodesToVorbisAndSaysSo) {
   EXPECT_EQ(out.pcm.size() / 2 / out.info.format.channels,
             source.info.streamSize);
   const auto steps = Transcode(request, {}).description().path.steps;
-  ASSERT_FALSE(steps.empty());
-  EXPECT_EQ(steps.back().kind, "encode");
-  EXPECT_FALSE(steps.back().bitPerfect);
+  ASSERT_GE(steps.size(), 2u);
+  EXPECT_EQ(steps[steps.size() - 2].summary, "Ogg Vorbis, about 256 kbit/s");
+  EXPECT_FALSE(steps[steps.size() - 2].bitPerfect);
+  EXPECT_EQ(steps.back().summary, "Ogg Vorbis, 44.1 kHz");
 }

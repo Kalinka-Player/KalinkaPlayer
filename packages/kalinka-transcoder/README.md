@@ -46,8 +46,8 @@ track. The transcoder answers `Accepted` at once with the path of the stream,
 which can be read from then on: a reader who comes early waits. It opens the
 source, starts decoding and buffering it, and answers `Opened` with the formats
 going in and out, the duration and the signal path: every step the samples are
-taken through. A source that cannot be
-read or converted is refused, with the reason. Reading the stream is a plain
+taken through, then the stream as it is sent. A source that cannot be read or
+converted is refused, with the reason. Reading the stream is a plain
 `GET`:
 
 - The first `GET` takes the audio already buffered. Each later one runs the

@@ -7,7 +7,7 @@
 /// Ogg Vorbis at about 256 kbit/s. The same input gives the same bytes.
 class VorbisEncoder final : public AudioEncoder {
 public:
-  static constexpr const char *kSummary = "lossy, about 256 kbit/s";
+  static constexpr const char *kBitrate = "about 256 kbit/s";
 
   /// @throws std::runtime_error for an unsupported rate.
   explicit VorbisEncoder(const PcmFormat &format);

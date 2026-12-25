@@ -11,6 +11,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 constexpr StreamId kStream = 1;
@@ -20,6 +21,7 @@ constexpr unsigned kMaxFlacBits = 24;
 constexpr unsigned kUsualDsdMultiple = 4;
 constexpr unsigned kFullBandRate = 44100;
 constexpr const char *kEncode = "encode";
+constexpr const char *kSent = "sent";
 
 InputFactory inputFor(const TranscodeRequest &request) {
   return [credentials = request.smb, other = fileOrHttpInput({})](
@@ -81,18 +83,35 @@ PcmFormat outputFormat(const TranscodeOutput &wanted,
           wanted.bits.value_or(bits)};
 }
 
+std::string codecName(OutputCodec codec) {
+  switch (codec) {
+  case OutputCodec::Flac:
+    return "FLAC";
+  case OutputCodec::Wav:
+    return "PCM";
+  case OutputCodec::Vorbis:
+    return "Ogg Vorbis";
+  }
+  std::unreachable();
+}
+
+/// What @p codec does to the samples; nothing for PCM, which is sent as it is.
+std::optional<SignalStep> encodingTo(OutputCodec codec) {
+  if (codec == OutputCodec::Wav)
+    return std::nullopt;
+  const bool lossless = codec != OutputCodec::Vorbis;
+  return SignalStep{kEncode, "Encoding",
+                    codecName(codec) + ", " +
+                        (lossless ? "lossless" : VorbisEncoder::kBitrate),
+                    lossless};
+}
+
 /// The stream as it is sent, which ends the transcoder's part of the path.
 SignalStep sentAs(OutputCodec codec, const PcmFormat &format) {
-  const bool lossless = codec != OutputCodec::Vorbis;
-  const std::string name = codec == OutputCodec::Flac   ? "FLAC"
-                           : codec == OutputCodec::Wav ? "PCM"
-                                                       : "Ogg Vorbis";
-  std::string summary = name + ", " + pcmRateText(format.sampleRate);
-  if (lossless)
+  auto summary = codecName(codec) + ", " + pcmRateText(format.sampleRate);
+  if (codec != OutputCodec::Vorbis)
     summary += ", " + std::to_string(format.bits) + "-bit";
-  else
-    summary += std::string(", ") + VorbisEncoder::kSummary;
-  return {kEncode, "Transcoded stream", summary, lossless};
+  return {kSent, "Sent to output", summary, true};
 }
 } // namespace
 
@@ -142,6 +161,8 @@ Transcode::Transcode(const TranscodeRequest &request, std::stop_token stop)
   const auto converting = converter->describe();
   described.path.steps.insert(described.path.steps.end(), converting.begin(),
                               converting.end());
+  if (auto encoding = encodingTo(request.output.codec))
+    described.path.steps.push_back(std::move(*encoding));
   described.path.steps.push_back(sentAs(request.output.codec, output));
   encoder = makeEncoder(request.output.codec, output, frames);
 }
