@@ -12,24 +12,24 @@ import (
 // hostSeries keys the whole machine's CPU samples, beside one series per unit.
 const hostSeries = ""
 
+// averagedSamples span fifteen seconds at the five-second sampling interval.
+const averagedSamples = 4
+
 // sample is cumulative CPU use against cumulative capacity, in matching units:
 // ticks for the host, microseconds for a unit's control group.
-type sample struct {
-	at             time.Time
-	used, capacity float64
-}
+type sample struct{ used, capacity float64 }
 
 // Sample records how much CPU the host and each kalinka unit have used so far.
 func (c *Collector) Sample(now time.Time) {
 	readings := map[string]sample{}
 	if busy, total, ok := c.hostTicks(); ok {
-		readings[hostSeries] = sample{now, busy, total}
+		readings[hostSeries] = sample{busy, total}
 	}
 	if cpus := c.cpus(); cpus > 0 {
 		wall := float64(now.UnixMicro()) * float64(cpus)
 		for _, unit := range c.units() {
 			if used, ok := c.cpuUsage(unit); ok {
-				readings[unit] = sample{now, used, wall}
+				readings[unit] = sample{used, wall}
 			}
 		}
 	}
@@ -48,10 +48,7 @@ func (c *Collector) Sample(now time.Time) {
 			series = nil
 		}
 		series = append(series, s)
-		for len(series) > 2 && now.Sub(series[0].at) > c.window {
-			series = series[1:]
-		}
-		c.series[key] = series
+		c.series[key] = series[max(0, len(series)-averagedSamples):]
 	}
 	if s := c.series[hostSeries]; len(s) >= 2 {
 		point.CPUPercent = usageBetween(s[len(s)-2], s[len(s)-1])
