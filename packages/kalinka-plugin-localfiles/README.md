@@ -29,7 +29,7 @@ artist. AcoustID can correct a guessed artist even after a text search matched
 that guess, while artists read from tags are preserved. Its recording matches
 do not assign album membership.
 
-To identify tracks by sound, open **My Library** settings. Under **AcoustID account** choose **Connect to AcoustID** and apply. Follow the link shown there, or enter the code at [acoustid.org/link](https://acoustid.org/link) on another device. Sign in and approve Kalinka. The player checks for approval in the background and resumes missed lookups without a rescan.
+To identify tracks by sound, open **My Library** settings. Under **AcoustID account** choose **Connect to AcoustID**. If your app shows a dropdown, select the action and press **Apply**. Follow the link shown there, or enter the code at [acoustid.org/link](https://acoustid.org/link) on another device. Sign in and approve Kalinka. The player checks for approval in the background and resumes missed lookups without a rescan.
 
 **Cancel pending connection** keeps the previous account. **Disconnect from AcoustID** forgets the account on this player and stops fingerprint lookups. A custom application key stays saved for reconnecting. To revoke access at AcoustID, remove Kalinka from your connected applications there.
 

@@ -731,6 +731,7 @@ def _enricher(config):
     acoustid.request_interval = 0
     acoustid._generate_fingerprint = Mock(return_value=("AQAA", 200, True))
     enricher.plugins = [acoustid]
+    enricher._acoustid_position = 0
     return enricher, acoustid, db
 
 
@@ -764,6 +765,35 @@ NO_MATCH = {"status": "ok", "results": []}
 
 
 class TestLookupsResumeWithoutARescan:
+    @pytest.mark.asyncio
+    async def test_an_account_switch_mid_pass_reopens_only_skipped_lookups(
+        self, tmp_path, service
+    ):
+        config = await _library(tmp_path, user_key="previous")
+        sent = service(_Response(body=NO_MATCH))
+        enricher, _, db = _enricher(config)
+        tracks = await db.get_non_enriched_tracks()
+        await enricher._enrich_track(tracks[0])
+        config.enricher.plugins.acoustid.user_key = USER_KEY
+        for track in tracks[1:]:
+            await enricher._enrich_track(track)
+        assert len(sent.requests) == 1
+        missed = sorted(track["id"] for track in tracks[1:])
+        assert await _owed(config) == missed
+        with patch.object(acoustid_plugin.shutil, "which", return_value=FPCALC):
+            await enricher.refresh_acoustid()
+            await enricher.ask_acoustid_again()
+        assert await _pending(config) == missed
+        assert not await _owed(config)
+        (active,) = enricher.plugins
+        active._generate_fingerprint = Mock(return_value=("AQAA", 200, True))
+        active.request_interval = 0
+        await _enrich_pending(enricher, db)
+        assert [r["headers"]["Acoustid-User-Key"] for r in sent.requests] == [
+            "previous", USER_KEY, USER_KEY
+        ]
+        assert not await _pending(config)
+
     @pytest.mark.asyncio
     async def test_device_approval_reopens_missed_tracks_without_a_cached_fingerprint(
         self, tmp_path, service

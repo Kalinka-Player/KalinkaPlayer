@@ -402,6 +402,7 @@ class MyMusicConfig(ModuleConfig):
 ```
 
 - **Always use the `password` widget for a credential.** The server then never sends it to a client or logs it. Your own logs, exceptions and URLs are yours to keep clean.
+- For action buttons, declare an enum dropdown with `one_shot`, `apply_immediately` and `dynamic_options` set to true. In `resolve_options`, include the idle default for older clients. Give each other `ConfigOption` an `action` of `primary`, `secondary`, `destructive` (confirm first) or `cancel` (refresh while pending). Put a device code on the last line of the adjacent status view in backticks. The client sends only the selected action.
 - For a credential received during account linking, call `context.save_secrets({"api_key": key})` on the server event loop. Supply paths relative to your plugin. Only string fields with the password widget are accepted. The server saves the fields together and updates `context.config` without calling `config_changed()`. Apply the new values to your workers yourself. A failed save raises an exception. Check for `None` on older servers.
 - `validate_config()` checks settings before they are saved. Return a `ConfigIssue` for each problem: an error blocks the save, a warning does not.
 - `resolve_options()` suggests values for a field.
@@ -549,7 +550,7 @@ Declare the oldest version you need in both `REQUIRES_SDK` and your package's de
 | 3.27 | Musepack files |
 | 3.28 | Track format fields, `FIXED_TRACK_FORMAT` |
 | 3.29 | `file_path`, `folder_id`, `DiscImage` |
-| 3.30 | Letter index, `context.save_secrets`, `context.transcoder`, `SmbUrl`, `Artist.loose_track_count`, `TrackSource.sample_rate` |
+| 3.30 | Letter index, `ConfigOption.action`, `context.save_secrets`, `context.transcoder`, `SmbUrl`, `Artist.loose_track_count`, `TrackSource.sample_rate` |
 
 ## Contributing
 

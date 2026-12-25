@@ -102,7 +102,7 @@ Source: [Local Files config_model.py](../packages/kalinka-plugin-localfiles/src/
 | Fill in missing details | Find missing artist, album, genre and artwork details online. |
 | Parallel lookups | Metadata lookups to run at once. High values help little, as the services limit request rates. |
 | AcoustID application key | Use a [registered application key](https://acoustid.org/new-application) for builds without Kalinka’s own key. |
-| AcoustID account | Identify tracks by sound when tags are missing or wrong. Choose Connect to AcoustID and apply to see the link and code. |
+| AcoustID account | Identify tracks by sound when tags are missing or wrong. |
 | Enable Cover Art Archive | Find album covers missing from other sources. |
 | Generate missing album art | Create abstract artwork for albums without covers. |
 

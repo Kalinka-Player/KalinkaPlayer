@@ -19,6 +19,7 @@ Contract:
 
 from __future__ import annotations
 
+import pytest
 from pydantic import BaseModel, Field
 
 from kalinka_plugin_sdk import ConfigRecord, DynamicFieldDecl, Records
@@ -154,10 +155,20 @@ def test_a_dynamic_field_of_an_inline_model_lands_beside_its_fields():
     ]
 
 
-def test_my_library_reads_sources_then_ai_search_then_metadata_then_library():
-    from kalinka_plugin_localfiles.config_model import LocalFilesConfig
+@pytest.mark.parametrize("bundled", [False, True])
+def test_my_library_reads_sources_then_ai_search_then_metadata_then_library(
+    monkeypatch, bundled
+):
+    from kalinka_plugin_localfiles.config_model import AcoustIDConfig, LocalFilesConfig
     from kalinka_plugin_localfiles.module_setup import KalinkaPluginLocalFiles
 
+    field = AcoustIDConfig.model_fields["api_key"]
+    configured = bool(AcoustIDConfig().application_key)
+    assert field.json_schema_extra["importance"] == ("expert" if configured else "simple")
+    if configured != bundled:
+        monkeypatch.setitem(
+            field.json_schema_extra, "importance", "expert" if bundled else "simple"
+        )
     prefix = "input_modules.localfiles."
     registry = {
         prefix + sub: DynamicFieldEntry(
@@ -189,13 +200,13 @@ def test_my_library_reads_sources_then_ai_search_then_metadata_then_library():
     assert [short(f.path) for f in enricher.fields] == [
         "enricher.enabled",
         "enricher.status_view",
-        "enricher.plugins.acoustid.api_key",
+        *([] if bundled else ["enricher.plugins.acoustid.api_key"]),
         "enricher.plugins.acoustid.account",
         "acoustid.status_view",
         "enricher.plugins.procedural_artwork.enabled",
     ]
     account = next(f for f in enricher.fields if f.path.endswith("acoustid.account"))
-    assert account.apply_immediately
+    assert account.apply_immediately and account.dynamic_options
     assert "Connect to AcoustID" in account.enum_values
     assert not any(f.path.endswith("pending_link") for f in schema.expert_fields)
 

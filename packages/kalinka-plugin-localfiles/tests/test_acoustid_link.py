@@ -121,7 +121,7 @@ async def test_pending_survives_restart_and_approval_switches_the_lookup_key(
         await account.apply(CONNECT)
         assert USER in keys.pending_link and not keys.user_key
         assert f"https://acoustid.org/link?code={CODE}" in account.message
-        assert f"**{CODE}**" in account.message
+        assert account.message.endswith(f"\n`{CODE}`")
         for secret in (USER, APP):
             assert secret not in account.message + repr(keys) + config.model_dump_json()
         await account.close()
@@ -206,7 +206,7 @@ async def test_failed_reconnect_keeps_the_previous_account(post, state):
     assert (
         keys.user_key == OLD and keys.lookup_key == "custom" and not keys.pending_link
     )
-    assert "Connect to AcoustID" in account.message
+    assert "Switch account" in account.message
     assert CODE not in account.message
     changed.assert_not_called()
 
@@ -222,6 +222,37 @@ async def test_expiry_stops_polling_without_a_final_request(post, monkeypatch):
     post.assert_called_once()
     assert not keys.pending_link and not keys.user_key
     assert "expired" in account.message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", [AcoustIDAction.CANCEL, AcoustIDAction.DISCONNECT])
+async def test_a_saved_action_awaiting_restart_already_blocks_approval(post, action):
+    post.side_effect = [_link(), _state("approved")]
+    keys = AcoustIDConfig(user_key=OLD)
+    changed = Mock()
+    account = _account(keys, changed)
+    await account.apply(CONNECT)
+    keys.account = action
+    await asyncio.wait_for(account._task, 2)
+    assert keys.user_key == OLD
+    changed.assert_not_called()
+    await account.apply(action)
+    assert not keys.pending_link
+    assert keys.user_key == (OLD if action == AcoustIDAction.CANCEL else "")
+
+
+@pytest.mark.asyncio
+async def test_cancel_after_approval_shows_the_connected_account(post):
+    post.side_effect = [_link(), _state("approved")]
+    keys = AcoustIDConfig(user_key=OLD)
+    changed = Mock()
+    account = _account(keys, changed)
+    await account.apply(CONNECT)
+    await asyncio.wait_for(account._task, 2)
+    await account.apply(AcoustIDAction.CANCEL)
+    changed.assert_called_once_with()
+    assert keys.user_key == USER and not account.message
+    assert [o.label for o in account.actions()] == ["Switch account", "Disconnect"]
 
 
 @pytest.mark.asyncio

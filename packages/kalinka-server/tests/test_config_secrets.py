@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from kalinka_plugin_localfiles.config_model import (
     AccountSignIn,
@@ -106,6 +106,30 @@ def _values(**modules):
 def log(caplog):
     caplog.set_level(logging.DEBUG)
     return caplog
+
+
+def test_assignment_validation_precedes_any_secret_write(tmp_path, log):
+    class Validating(_Config):
+        model_config = ConfigDict(validate_assignment=True)
+
+        @field_validator("token")
+        @classmethod
+        def check_token(cls, value):
+            if value == SECRET:
+                raise ValueError(value)
+            return value.strip()
+
+    config = Validating()
+    live = {}
+    filename = tmp_path / "settings.json"
+    save = plugin_secret_writer(config, "input_modules.mod.", live, str(filename))
+    with pytest.raises(ValueError) as error:
+        save({"login.password": SECRET, "token": SECRET})
+    assert SECRET not in str(error.value) + log.text
+    assert not config.login.password and not config.token
+    assert not live and not filename.exists()
+    save({"token": " accepted "})
+    assert config.token == live["input_modules.mod.token"] == "accepted"
 
 
 def test_a_set_credential_is_named_but_its_value_is_not_sent():

@@ -6,13 +6,15 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 
 import requests
+from kalinka_plugin_sdk import ConfigOption
 from pydantic import AwareDatetime, BaseModel, Field
 
 from .config_model import AcoustIDAction, AcoustIDConfig
-from .enricher.acoustid_keys import key_headers
+from .enricher.acoustid_keys import clean_key, key_headers
 
 _SECTION = "enricher.plugins.acoustid."
 ACCOUNT = _SECTION + "account"
+APP_KEY = _SECTION + "api_key"
 PENDING = _SECTION + "pending_link"
 USER_KEY = _SECTION + "user_key"
 _POLL_SECONDS = 5
@@ -35,11 +37,12 @@ class _Link(BaseModel):
     def remaining(self) -> float:
         return (self.expires - datetime.now(timezone.utc)).total_seconds()
 
-    def instructions(self) -> str:
+    def instructions(self, *, retrying: bool = False) -> str:
+        notice = "Retrying the approval check. " if retrying else ""
         return (
-            f"[Approve Kalinka on AcoustID](https://acoustid.org/link?code={self.code}) "
-            f"or enter **{self.code}** at [acoustid.org/link](https://acoustid.org/link) "
-            "on another device."
+            f"{notice}[Approve Kalinka on AcoustID](https://acoustid.org/link?code={self.code}) "
+            "or enter this code at [acoustid.org/link](https://acoustid.org/link) "
+            f"on another device.\n`{self.code}`"
         )
 
 
@@ -104,6 +107,36 @@ class AcoustIDAccount:
         self._task: asyncio.Task | None = None
         self.message = ""
 
+    def actions(self) -> list[ConfigOption]:
+        """Offer only actions that can be taken in the current account state."""
+        if self._config.pending_link:
+            return [
+                ConfigOption(
+                    value=AcoustIDAction.CANCEL, label="Cancel", action="cancel"
+                )
+            ]
+        if clean_key(self._config.user_key):
+            return [
+                ConfigOption(
+                    value=AcoustIDAction.CONNECT,
+                    label="Switch account",
+                    action="secondary",
+                ),
+                ConfigOption(
+                    value=AcoustIDAction.DISCONNECT,
+                    label="Disconnect",
+                    description="This removes the AcoustID account from this player.",
+                    action="destructive",
+                ),
+            ]
+        return [
+            ConfigOption(
+                value=AcoustIDAction.CONNECT,
+                label=AcoustIDAction.CONNECT,
+                action="primary",
+            )
+        ]
+
     def _store(self, changes: dict[str, str]) -> None:
         assert self._save is not None
         try:
@@ -117,6 +150,13 @@ class AcoustIDAccount:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
+
+    def _stopping(self) -> bool:
+        """A mixed save can leave a cancellation waiting for a server restart."""
+        return self._config.account in (
+            AcoustIDAction.CANCEL,
+            AcoustIDAction.DISCONNECT,
+        )
 
     async def apply(self, action: AcoustIDAction) -> None:
         """Handle a saved action or resume a pending link after a restart."""
@@ -133,8 +173,10 @@ class AcoustIDAccount:
                 self.message = "AcoustID account removed from this player."
                 return
             if action == AcoustIDAction.CANCEL:
-                self._store({PENDING: ""})
-                self.message = "Connection cancelled."
+                if self._config.pending_link:
+                    self._store({PENDING: ""})
+                    if not clean_key(self._config.user_key):
+                        self.message = "Connection cancelled."
                 return
             application = self._config.application_key
             pending = self._config.pending_link
@@ -157,7 +199,7 @@ class AcoustIDAccount:
             link = await asyncio.wait_for(
                 asyncio.to_thread(_request_link, application), 2.5
             )
-            if self._config.application_key != application:
+            if self._stopping() or self._config.application_key != application:
                 return
             if link.remaining() <= 0:
                 raise _LinkError("The code expired. Connect again.")
@@ -188,10 +230,11 @@ class AcoustIDAccount:
                     break
                 except _LinkError:
                     delay = min(60, delay * 2)
-                    self.message = f"{link.instructions()} Retrying the approval check…"
+                    self.message = link.instructions(retrying=True)
                     continue
                 if (
-                    self._config.application_key != link.application
+                    self._stopping()
+                    or self._config.application_key != link.application
                     or self._config.user_key != original
                 ):
                     return
@@ -211,4 +254,9 @@ class AcoustIDAccount:
 
     def _discard(self, state: str) -> None:
         self._store({PENDING: ""})
-        self.message = f"{_FAILURES[state]} Choose Connect to AcoustID to try again."
+        action = (
+            "Switch account"
+            if clean_key(self._config.user_key)
+            else AcoustIDAction.CONNECT.value
+        )
+        self.message = f"{_FAILURES[state]} Choose {action} to try again."

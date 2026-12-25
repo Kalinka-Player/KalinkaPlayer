@@ -26,7 +26,7 @@ from kalinka_plugin_sdk.plugin import InputPluginContext, InputModulePlugin
 from kalinka_plugin_sdk.inputmodule import InputModule
 from kalinka_plugin_sdk.storage import LocationStatus, SourcesChange, StorageLocation
 
-from .acoustid_link import ACCOUNT, PENDING, USER_KEY, AcoustIDAccount
+from .acoustid_link import ACCOUNT, APP_KEY, PENDING, USER_KEY, AcoustIDAccount
 from .config_model import (
     AccountSignIn,
     AcoustIDAction,
@@ -147,10 +147,10 @@ def _without_wheels(keys) -> list[str]:
 
 _ACOUSTID_REFUSAL_MESSAGES = {
     AcoustIdRefusal.USER_KEY_REQUIRED: (
-        "Choose **Connect to AcoustID** and apply to identify tracks by sound."
+        "Choose **Connect to AcoustID** to identify tracks by sound."
     ),
     AcoustIdRefusal.USER_KEY_REJECTED: (
-        "AcoustID does not accept the user key. Choose **Connect to AcoustID** "
+        "AcoustID does not accept the user key. Choose **Switch account** "
         "to reconnect."
     ),
     AcoustIdRefusal.APPLICATION_KEY_REJECTED: (
@@ -758,9 +758,9 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         config = self._live_config
         self._evaluate_acoustid(config)
         if config.enricher.enabled:
-            key = clean_key(config.enricher.plugins.acoustid.user_key)
+            settings = config.enricher.plugins.acoustid
             try:
-                self._account_updates.send_bytes(key.encode("ascii"))
+                self._account_updates.send((settings.api_key, settings.user_key))
             except OSError:
                 logger.warning(
                     "The librarian is unavailable. Restart to apply the AcoustID change."
@@ -777,7 +777,9 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             await self._acoustid.apply(AcoustIDAction.CANCEL)
         if ACCOUNT in changed:
             await self._acoustid.apply(settings.account)
-            return changed == {ACCOUNT}
+            if APP_KEY in changed and settings.account != AcoustIDAction.DISCONNECT:
+                self._account_changed()
+            return changed <= {ACCOUNT, APP_KEY}
         return False
 
     # ------------------------------------------------------------------
@@ -882,7 +884,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         if not config.enricher.enabled:
             feature.message = "Metadata enrichment is disabled."
         elif not keys.application_key:
-            feature.message = "No application key configured."
+            feature.message = "Save an AcoustID application key before connecting."
         elif not keys.lookup_key:
             feature.message = "Connect to AcoustID to identify tracks by sound."
         elif not shutil.which("fpcalc"):
@@ -1126,21 +1128,31 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             if sf_id == "acoustid" and self._acoustid is not None:
                 if self._acoustid.message:
                     return self._acoustid.message
+                settings = self._live_config.enricher.plugins.acoustid
+                if (
+                    sf.state == ModuleHealthState.DISABLED
+                    and self._live_config.enricher.enabled
+                    and settings.application_key
+                    and not settings.lookup_key
+                ):
+                    return ""
                 if sf.state == ModuleHealthState.READY:
-                    if clean_key(self._live_config.enricher.plugins.acoustid.user_key):
+                    if clean_key(settings.user_key):
                         return "**Connected to AcoustID**"
                     return "Connect to AcoustID to keep identifying tracks by sound."
             return _format_subfeature_status(sf)
         raise KeyError(path)
 
     async def resolve_options(self, path: str) -> list[ConfigOption]:
-        """Places the user could point a music folder or source at: mounted
-        disks for a folder, file servers on the network for a share's server.
+        """Account actions and suggestions for music folders and shares.
 
         Offers what each suggester already knows and asks it for more in the
         same breath, so a NAS that answers late is on the list the next
         time the page is read rather than making this call wait for it.
         """
+        if path == ACCOUNT:
+            idle = ConfigOption(value=AcoustIDAction.NONE, label=AcoustIDAction.NONE)
+            return [idle, *self._acoustid.actions()] if self._acoustid else [idle]
         if path not in _SUGGESTED_FIELDS:
             raise KeyError(path)
         options: list[ConfigOption] = []
@@ -1203,7 +1215,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             settings = cast(LocalFilesConfig, candidate).enricher.plugins.acoustid
             if settings.account == AcoustIDAction.CONNECT and not settings.application_key:
                 return [
-                    ConfigIssue(path=ACCOUNT, message="Set the AcoustID application key first.")
+                    ConfigIssue(path=ACCOUNT, message="Save the AcoustID application key first.")
                 ]
         folders_edited = "music_folders" in changed
         sources_edited = "music_sources" in changed

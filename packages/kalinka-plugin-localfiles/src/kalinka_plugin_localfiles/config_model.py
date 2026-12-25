@@ -234,10 +234,8 @@ class AcoustIDConfig(BaseModel):
         default=AcoustIDAction.NONE,
         title="AcoustID account",
         json_schema_extra={
-            "help": (
-                "Identify tracks by sound when tags are missing or wrong. "
-                "Choose Connect to AcoustID and apply to see the link and code."
-            ),
+            "help": "Identify tracks by sound when tags are missing or wrong.",
+            "dynamic_options": True,
             "one_shot": True,
             "widget": "enum_dropdown",
             "apply_immediately": True,

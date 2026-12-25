@@ -111,13 +111,15 @@ def plugin_secret_writer(
         pending = dict(overrides)
         updates = []
         try:
+            staged = config.model_copy(deep=True)
             for path, value in changes.items():
                 *parts, name = path.split(".")
-                owner = config
+                owner, candidate = config, staged
                 for part in parts:
                     if part not in type(owner).model_fields:
                         raise ValueError
                     owner = getattr(owner, part)
+                    candidate = getattr(candidate, part)
                     if not isinstance(owner, BaseModel):
                         raise ValueError
                 info = type(owner).model_fields.get(name)
@@ -131,15 +133,22 @@ def plugin_secret_writer(
                 ):
                     raise ValueError
                 secret = coerce_field_value(owner, name, value)
+                setattr(candidate, name, secret)
+                updates.append((path, owner, candidate, name))
+            for path, _, candidate, name in updates:
+                secret = getattr(candidate, name)
+                if not isinstance(secret, str):
+                    raise ValueError
                 store_override(pending, prefix + path, secret)
-                updates.append((owner, name, secret))
-        except (ValueError, AttributeError, TypeError):
+        except Exception:
             raise ValueError("Invalid plugin credential setting.") from None
         save_overrides(filename, pending)
         overrides.clear()
         overrides.update(pending)
-        for owner, name, secret in updates:
-            setattr(owner, name, secret)
+        for _, owner, candidate, name in updates:
+            # Assignment validators already ran before the durable write.
+            owner.__dict__[name] = candidate.__dict__[name]
+            owner.model_fields_set.add(name)
 
     return save
 

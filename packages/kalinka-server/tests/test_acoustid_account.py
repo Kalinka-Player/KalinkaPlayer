@@ -23,6 +23,12 @@ USER = "linked-do-not-log"
 APP = "application-do-not-log"
 
 
+def _actions(response):
+    options = response.json()["enum_options"][ACTION]
+    assert options[0]["value"] == "No change" and options[0]["action"] is None
+    return [(o["label"], o["action"]) for o in options[1:]]
+
+
 async def test_linking_through_settings(monkeypatch, tmp_path, caplog):
     isolate_app(monkeypatch, tmp_path)
     for path in (paths.state_dir(), paths.media_dir()):
@@ -71,6 +77,9 @@ async def test_linking_through_settings(monkeypatch, tmp_path, caplog):
     filename = str(tmp_path / "overrides.json")
     app = await server.create_app(filename, KalinkaConfig(), {})
     async with running(app) as client, asyncio.timeout(8):
+        assert _actions(await client.get("/server/config")) == [
+            ("Connect to AcoustID", "primary")
+        ]
         invalid = {"changes": {SETTINGS + "pending_link": USER}}
         assert (await client.put("/server/config", json=invalid)).status_code == 422
         connect = {"changes": {ACTION: "Connect to AcoustID"}}
@@ -80,16 +89,34 @@ async def test_linking_through_settings(monkeypatch, tmp_path, caplog):
         answer = await client.put("/server/config", json=connect)
         assert answer.status_code == 200
         pending = await client.get("/server/config")
+        assert _actions(pending) == [("Cancel", "cancel")]
         assert link["url"] in pending.json()["values"][STATUS]
         assert pending.json()["values"][ACTION] == "No change"
         assert SETTINGS + "user_key" not in pending.json()["secrets_set"]
         assert USER in load_overrides(filename)[SETTINGS + "pending_link"]
         assert not readers[0].poll()
-        state = "approved"
-        while not readers[0].poll():
-            await asyncio.sleep(0.01)
-        assert readers[0].recv_bytes().decode() == USER
+        plugin = modules.prepared("localfiles").plugin_instance
+        resolve = plugin.resolve_dynamic_field
+
+        async def approve_during_read(path):
+            nonlocal state
+            value = await resolve(path)
+            if path == "acoustid.status_view" and state == "pending":
+                state = "approved"
+                while not readers[0].poll():
+                    await asyncio.sleep(0.01)
+            return value
+
+        monkeypatch.setattr(plugin, "resolve_dynamic_field", approve_during_read)
+        approving = await client.get("/server/config")
+        assert link["url"] in approving.json()["values"][STATUS]
+        assert _actions(approving) == [("Cancel", "cancel")]
+        assert readers[0].poll() and readers[0].recv() == ("", USER)
         linked = await client.get("/server/config")
+        assert _actions(linked) == [
+            ("Switch account", "secondary"),
+            ("Disconnect", "destructive"),
+        ]
         assert "Connected to AcoustID" in linked.json()["values"][STATUS]
         assert SETTINGS + "user_key" in linked.json()["secrets_set"]
         assert load_overrides(filename)[SETTINGS + "user_key"] == USER
@@ -101,7 +128,19 @@ async def test_linking_through_settings(monkeypatch, tmp_path, caplog):
         )
         assert answer.status_code == 200
         assert len(readers) == 1
-        assert readers[0].poll() and readers[0].recv_bytes() == b""
+        assert readers[0].poll() and readers[0].recv() == ("", "")
         assert SETTINGS + "user_key" not in answer.json()["secrets_set"]
         assert USER not in str(load_overrides(filename))
+        assert _actions(await client.get("/server/config")) == [
+            ("Connect to AcoustID", "primary")
+        ]
+        send.side_effect = None
+        send.return_value = Mock(status_code=400, json=lambda: {"error": {"code": 4}})
+        mixed = {"changes": {ACTION: "Connect to AcoustID", SETTINGS + "api_key": APP}}
+        assert (await client.put("/server/config", json=mixed)).status_code == 200
+        failed = await client.get("/server/config")
+        assert "rejected the application key" in failed.json()["values"][STATUS]
+        assert len(readers) == 1 and readers[0].poll()
+        assert readers[0].recv() == (APP, "")
+        assert APP not in failed.text + caplog.text
         readers[0].close()

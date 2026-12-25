@@ -76,11 +76,12 @@ async def async_main(
 
         def account_changed() -> None:
             try:
-                key = account_reader.recv_bytes().decode("ascii")
+                application, user = account_reader.recv()
             except (EOFError, OSError):
                 loop.remove_reader(account_reader)
                 return
-            config.enricher.plugins.acoustid.user_key = key
+            settings = config.enricher.plugins.acoustid
+            settings.api_key, settings.user_key = application, user
             enrich_queue.put_nowait("acoustid")
 
         loop.add_reader(account_reader, account_changed)

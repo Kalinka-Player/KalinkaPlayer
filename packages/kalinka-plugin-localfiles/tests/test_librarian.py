@@ -121,10 +121,11 @@ async def test_approval_wakes_the_idle_enricher_and_disconnect_removes_the_sourc
     task = asyncio.create_task(librarian.async_main(config, account_reader=reader))
     try:
         with caplog.at_level("DEBUG"):
-            writer.send_bytes(b"account-never-logged")
+            writer.send(("custom-app", "account-never-logged"))
             assert await asyncio.wait_for(passes.get(), 3) == ["account-never-logged"]
+            assert config.enricher.plugins.acoustid.lookup_key == "custom-app"
             assert await db.get_enrichment_fingerprint() != disconnected
-            writer.send_bytes(b"")
+            writer.send(("custom-app", ""))
             async with asyncio.timeout(3):
                 while await db.get_enrichment_fingerprint() != disconnected:
                     await asyncio.sleep(0.01)

@@ -40,6 +40,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 from kalinka_plugin_sdk import ModuleIcons
+from kalinka_plugin_sdk.config_feedback import OptionAction
 
 
 class Importance(str, Enum):
@@ -159,6 +160,7 @@ class OptionSpec(BaseModel):
     value: str
     label: str
     description: Optional[str] = None
+    action: Optional[OptionAction] = None
 
 
 class FieldSpec(BaseModel):

@@ -446,7 +446,9 @@ def get_version() -> str:
 # A storage location may report smb or mount_at_start. POST /adopt accepts
 # mount_at_start for NFS, and saves SMB folders as native sources.
 # Also 0.32: My Library offers AcoustID account actions through /server/config.
-# acoustid.status_view shows the approval link and code while the request is pending.
+# An immediate dropdown's enum_options can carry an action role. Send that
+# choice alone on tap. A cancel action marks a pending operation. Its status
+# can include a selectable code on a line of its own between backticks.
 REST_API_VERSION = "0.32"
 
 

@@ -390,11 +390,10 @@ class AcoustIdPlugin(EnricherPlugin):
         )
 
     async def note_missed(self, track: Dict) -> None:
-        """Remember a track that settles without the lookup it needed while
-        the keys are refused, to be asked about once AcoustID takes them."""
+        """Retry missed lookups after a refusal or a mid-pass account change."""
         # Tried again here if the library could not be told the last time.
         await self._report_refusal()
-        if self._refusal is None:
+        if self._refusal is None and self._current_account():
             return
         try:
             if await self.needs_rescue(track):
