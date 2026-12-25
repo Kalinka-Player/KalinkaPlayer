@@ -28,6 +28,7 @@ from kalinka_server import update_check, upgrade_route
 from kalinka_server.config_model import KalinkaConfig
 from kalinka_server.playback_arbiter import PlaybackArbiter
 from kalinka_server.playqueue import PlayQueueImpl
+from kalinka_server.release_notes import ReleaseNotes
 from kalinka_server.renderer_proto import renderer_pb2 as pb
 from kalinka_server.renderer_registry import RendererRegistry
 from kalinka_server.renderer_sessions import RendererBusy, SessionPool
@@ -142,7 +143,7 @@ def fired(checker, monkeypatch):
 
 
 @pytest.fixture
-async def core(monkeypatch, emitter):
+async def core(monkeypatch, emitter, tmp_path):
     """The pool and upgrade service wired as create_app() wires them."""
     registry = RendererRegistry(offline_timeout_s=30.0)
     pool = SessionPool(registry, "test-server-id")
@@ -163,9 +164,15 @@ async def core(monkeypatch, emitter):
     )
     pool.set_upgrade_guard(service.is_upgrading)
     app = FastAPI()
-    register_upgrade_routes(app, service)
+    release_notes = ReleaseNotes(tmp_path / "notes.json")
+    register_upgrade_routes(app, service, release_notes)
     yield SimpleNamespace(
-        registry=registry, pool=pool, service=service, app=app, arbiter=arbiter
+        registry=registry,
+        pool=pool,
+        service=service,
+        app=app,
+        arbiter=arbiter,
+        release_notes=release_notes,
     )
     if app.state.upgrade_task is not None:
         app.state.upgrade_task.cancel()
@@ -475,7 +482,9 @@ async def test_a_supervisor_upgrade_is_no_longer_offered_once_installed(
 
 async def test_the_demo_does_not_offer_or_start_an_upgrade(core, fired):
     app = FastAPI()
-    register_upgrade_routes(app, core.service, demo_mode=lambda: True)
+    register_upgrade_routes(
+        app, core.service, core.release_notes, demo_mode=lambda: True
+    )
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://kalinka"
     ) as client:
@@ -489,7 +498,9 @@ async def test_the_report_says_whether_the_release_check_is_on(core, checker):
     assert (await _report(core.app))["update_check_enabled"] is True
 
     app = FastAPI()
-    register_upgrade_routes(app, core.service, update_check_enabled=lambda: False)
+    register_upgrade_routes(
+        app, core.service, core.release_notes, update_check_enabled=lambda: False
+    )
     assert (await _report(app))["update_check_enabled"] is False
 
 

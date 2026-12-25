@@ -445,6 +445,17 @@ def get_version() -> str:
 # POST /server/storage/shares/open opens an NFS export without saving it.
 # A storage location may report smb or mount_at_start. POST /adopt accepts
 # mount_at_start for NFS, and saves SMB folders as native sources.
+# Also 0.32: GET /server/release_notes answers {releases: [{component,
+# version, published_at, url, notes, announcement}]}, newest first: the latest
+# minor release of the `server`, `renderer`, `transcoder`, `supervisor` and
+# `app`, with its patches, and earlier releases that carry an announcement.
+# `notes` is Markdown, empty for a release that has none. `announcement` is null
+# or {text, action, link}, what a client should put in front of the listener
+# once that release is installed: `text` may hold inline Markdown without links,
+# `action` names where `link` leads and both are null without one. A link is an
+# https page or `kalinka:settings/<page>[/<module>]`. The server keeps its own
+# copy, so it answers offline; the list is empty until a first release check has
+# read them.
 REST_API_VERSION = "0.32"
 
 

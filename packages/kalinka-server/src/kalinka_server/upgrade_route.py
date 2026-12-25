@@ -1,4 +1,5 @@
 """``/server/update`` and ``/server/upgrade``: this install's own upgrade;
+``/server/release_notes``: what the latest releases changed;
 ``/renderer/{id}/upgrade``: one renderer's.
 
 What is published comes from :mod:`update_check`'s cache; the renderers this
@@ -14,6 +15,7 @@ from typing import Any, Callable, Dict
 from fastapi import FastAPI, HTTPException
 
 from . import update_check
+from .release_notes import ReleaseNotes
 from .renderer_registry import RendererUnavailable
 from .renderer_upgrade import INSTALL_TIMEOUT_S, RendererUpgradeService, UpgradeRefused
 from .version import get_version
@@ -25,6 +27,7 @@ RECHECK_INTERVAL_S = 1.0
 def register_upgrade_routes(
     app: FastAPI,
     renderer_upgrades: RendererUpgradeService,
+    release_notes: ReleaseNotes,
     *,
     demo_mode: Callable[[], bool] = lambda: False,
     update_check_enabled: Callable[[], bool] = lambda: True,
@@ -104,6 +107,24 @@ def register_upgrade_routes(
             "upgrade_supported": not demo_mode() and update_check.upgrade_supported(),
             "update_check_enabled": update_check_enabled(),
         }
+
+    @app.get("/server/release_notes")
+    def get_release_notes():
+        """Each component's latest minor release and its patches, and earlier
+        releases with an announcement.
+
+        Served from this machine's own copy, so it answers offline and while
+        ``server.update_check`` is off, and is empty until a first check has
+        read them. ``component`` is ``server``, ``renderer``, ``transcoder``,
+        ``supervisor`` or ``app``; ``notes`` is Markdown without the install
+        steps and the commit list, and empty for a release that has none.
+
+        ``announcement`` is null, or the ``text`` to show once to a listener
+        who has that release installed, with the label (``action``) and target
+        (``link``) of where it leads, null without one. Whether it has been
+        seen is purely client-side state.
+        """
+        return {"releases": release_notes.all()}
 
     @app.put("/server/upgrade")
     async def upgrade_server(payload: Dict[str, Any]):
