@@ -12,6 +12,8 @@ import httpx
 import musicbrainzngs
 import pytest
 
+from mb_stub import make_mb_plugin
+
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.enricher.deezer_plugin import DeezerPlugin
 from kalinka_plugin_localfiles.enricher.enricher import MetadataEnricher
@@ -166,3 +168,24 @@ async def test_deezer_throttle_and_outage_are_transient(tmp_path, status):
 @pytest.mark.parametrize("status", [200, 400, 404])
 def test_service_verdicts_pass_through(status):
     raise_if_service_unavailable(status, "Deezer")
+
+
+@pytest.mark.asyncio
+async def test_musicbrainz_lost_between_search_and_release_is_transient(monkeypatch):
+    """The search answered and the release lookup did not: still an outage,
+    not an album without a match."""
+    monkeypatch.setattr(
+        musicbrainzngs, "search_releases",
+        lambda *a, **k: {"release-list": [
+            {"id": "r1", "title": "Album", "ext:score": "100"}
+        ]},
+    )
+
+    def down(*_a, **_k):
+        raise musicbrainzngs.NetworkError("down")
+
+    monkeypatch.setattr(musicbrainzngs, "get_release_by_id", down)
+    with pytest.raises(TransientEnrichmentError):
+        await make_mb_plugin().enrich_album(
+            {"id": "al1", "title": "Album", "artist_name": "Band"}
+        )

@@ -12,6 +12,7 @@ from ..utils.name_utils import (
 )
 from .enricher_plugin import (
     EnricherPlugin,
+    TransientEnrichmentError,
     inferred_claims,
     raise_musicbrainz_unreachable,
 )
@@ -438,10 +439,10 @@ class MusicBrainzPlugin(EnricherPlugin):
 
             return self._identified_artist(best_match, score, similarity)
 
+        except TransientEnrichmentError:
+            raise
         except musicbrainzngs.NetworkError as e:
             raise_musicbrainz_unreachable(e)
-            logger.error(f"Error enriching artist {artist['name']}: {str(e)}")
-            return None
         except Exception as e:
             logger.error(f"Error enriching artist {artist['name']}: {str(e)}")
             return None
@@ -736,10 +737,10 @@ class MusicBrainzPlugin(EnricherPlugin):
 
             return self._identified_release(best, best_similarity, mb_release_data)
 
+        except TransientEnrichmentError:
+            raise
         except musicbrainzngs.NetworkError as e:
             raise_musicbrainz_unreachable(e)
-            logger.error(f"Error enriching album {album['title']}: {str(e)}")
-            return None
         except Exception as e:
             logger.error(f"Error enriching album {album['title']}: {str(e)}")
             return None
@@ -1230,10 +1231,10 @@ class MusicBrainzPlugin(EnricherPlugin):
             # Return data for further enrichment if needed
             return {"updates": updates, "mbid": recording_mbid}
 
+        except TransientEnrichmentError:
+            raise
         except musicbrainzngs.NetworkError as e:
             raise_musicbrainz_unreachable(e)
-            logger.error(f"Error enriching track {track['title']}: {str(e)}")
-            return None
         except Exception as e:
             logger.error(f"Error enriching track {track['title']}: {str(e)}")
             return None
