@@ -52,6 +52,7 @@ from kalinka_server.playback_events import PlaybackEventRelay
 from kalinka_server.playback_view import token_to_play_id
 from kalinka_server.playqueue import PlayQueueImpl
 from kalinka_server.renderer_output_device import RendererVolumeDevice
+from kalinka_server.renderer_player import OutdatedStreams
 from kalinka_server.renderer_registry import RendererRegistry
 from kalinka_server.renderer_sessions import RendererBusy, SessionPool
 from kalinka_server.renderer_test_tone import TonePlayer
@@ -2050,4 +2051,37 @@ async def test_live_pending_append_cannot_claim_a_fallback_renderer(
     assert hold.active and not source.closed
     assert _enqueued(other) == [] and not live_audio.routes
     assert not any(state.state == PlayerStateEnum.ERROR for state in listener.states)
+    await hold.release()
+
+
+async def test_a_queued_source_is_sent_anew_when_its_conversion_changed(renderer, direct):
+    hold = await _hold_and_play(direct, Listener())
+    await hold.set_next(*_connect_track("222"))
+    await asyncio.sleep(SETTLE_S)
+    queued = hold._queued.stream_id
+    sent = len(_enqueued(renderer))
+
+    await hold._send_anew(OutdatedStreams(None, 0, frozenset({queued + 1000})))
+    assert hold._queued.stream_id == queued
+    await hold._send_anew(OutdatedStreams(None, 0, frozenset({queued})))
+    await asyncio.sleep(SETTLE_S)
+    assert hold._queued.stream_id != queued
+    assert _enqueued(renderer)[sent:] == ["https://streaming.qobuz.test/222"]
+    await hold.release()
+
+
+async def test_a_queued_source_the_renderer_just_switched_to_is_sent_anew(
+    renderer, direct
+):
+    listener = Listener()
+    hold = await _hold_and_play(direct, listener)
+    source, track = _connect_track("222")
+    await hold.set_next(source, track)
+    await asyncio.sleep(SETTLE_S)
+    sent = len(_enqueued(renderer))
+
+    await hold._send_anew(OutdatedStreams(hold._queued.stream_id, 0, frozenset()))
+    await asyncio.sleep(SETTLE_S)
+    assert _enqueued(renderer)[sent:] == [source.source.url]
+    assert listener.started_next == [track]
     await hold.release()

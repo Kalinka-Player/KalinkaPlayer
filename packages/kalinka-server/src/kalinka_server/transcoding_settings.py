@@ -18,8 +18,8 @@ class TranscodeMode(str, Enum):
 
 
 class TranscodeFormat(str, Enum):
-    flac = "flac"
     wav = "wav"
+    flac = "flac"
     vorbis = "vorbis"
 
     @property
@@ -65,7 +65,7 @@ class TranscodingSettings:
     """DSD values match the renderer's ``output.dsd_*``."""
 
     mode: TranscodeMode = TranscodeMode.automatic
-    format: TranscodeFormat = TranscodeFormat.flac
+    format: TranscodeFormat = TranscodeFormat.wav
     sample_rate: TranscodeRate = TranscodeRate.output
     dsd_pcm_rate: DsdPcmRate = DsdPcmRate.auto
     dsd_filter: DsdFilter = DsdFilter.auto

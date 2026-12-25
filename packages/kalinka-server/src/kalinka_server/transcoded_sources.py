@@ -13,6 +13,7 @@ import logging
 from dataclasses import replace
 from typing import Callable, Optional
 
+from kalinka_plugin_sdk.datamodel import TranscodedFormat
 from kalinka_plugin_sdk.inputmodule import (
     DirectUrl,
     InputModule,
@@ -29,9 +30,9 @@ from kalinka_plugin_sdk.transcoder import (
 )
 
 from .content_urls import content_url
-from .media_formats import DASH, canonical_media_type
+from .media_formats import DASH, FLAC, OGG, WAV, canonical_media_type
 from .netutils import server_base_url
-from .stream_state import SignalPath, StreamInfo, StreamState
+from .stream_state import AudioFormatInfo, SignalPath, StreamInfo, StreamState
 from .transcoder_client import OpeningStream, TranscodedStream, TranscoderClient
 from .transcoding_settings import TranscodingSettings
 
@@ -41,6 +42,8 @@ logger = logging.getLogger(__name__.split(".")[-1])
 _LOCATE_TIMEOUT_S = 10.0
 # A seek to the very end still has this much to play.
 _LEFT_TO_PLAY_MS = 100
+#: The codec in each container the transcoder makes, and whether it keeps a depth.
+_CODECS = {FLAC: ("flac", True), WAV: ("pcm", True), OGG: ("vorbis", False)}
 
 
 class TranscodedRoute:
@@ -91,6 +94,21 @@ class TranscodedRoute:
         else:
             _in_background(self._taken_in.aclose())
 
+    def sent_format(self) -> Optional[TranscodedFormat]:
+        """What the renderer is sent; None until the source is open."""
+        stream = self._stream()
+        if stream is None:
+            return None
+        codec, keeps_depth = _CODECS.get(stream.media_type, (None, True))
+        format = stream.output_format or AudioFormatInfo()
+        return TranscodedFormat(
+            mime_type=stream.media_type,
+            audio_codec=codec,
+            sample_rate=format.sample_rate,
+            channels=format.channels,
+            bits_per_sample=(format.bits_per_sample or None) if keeps_depth else None,
+        )
+
     def seekable_position(self, position_ms: int) -> Optional[int]:
         """``position_ms``, or the nearest one a new stream can start at; None
         when the source is known to have no way to get there."""
@@ -129,6 +147,7 @@ class TranscodedRoute:
         steps = [step for path in paths for step in path.steps]
         return replace(
             info,
+            as_received=info,
             format=stream.source_format or info.format,
             duration_ms=None if length is None else length + self._start_offset_ms,
             signal_path=(
@@ -162,6 +181,7 @@ class TranscodedSources:
         self._transcoder = transcoder
         self.settings_for = settings_for
         self._observers: list[Callable[[], None]] = []
+        self._settings_observers: list[Callable[[str], None]] = []
         self._module_for = module_for
         self._routes: set[TranscodedRoute] = set()
 
@@ -174,9 +194,22 @@ class TranscodedSources:
         self._transcoder.on_available_changed(callback)
         self._observers.append(callback)
 
-    def settings_changed(self) -> None:
-        for observer in self._observers:
+    def on_settings_changed(
+        self, callback: Callable[[str], None]
+    ) -> Callable[[], None]:
+        """``callback`` takes the renderer whose settings changed.
+
+        @return Ends that. Safe to repeat.
+        """
+        observers = self._settings_observers
+        observers.append(callback)
+        return lambda: observers.remove(callback) if callback in observers else None
+
+    def settings_changed(self, renderer_id: str) -> None:
+        for observer in list(self._observers):
             observer()
+        for follow in list(self._settings_observers):
+            follow(renderer_id)
 
     async def bind(
         self,
@@ -230,7 +263,16 @@ class TranscodedSources:
     async def _locate(
         self, source: TrackSource, server_addr: tuple[str, int]
     ) -> TranscodeSource:
-        """Where the transcoder reads it itself, rather than through here."""
+        """Where the transcoder reads it itself, rather than through here. A
+        disc's track is read from the disc, not from what its module cuts out."""
+        if image := source.disc_image:
+            disc = await self._locate(
+                TrackSource(source=image.asset, format=image.format), server_addr
+            )
+            return replace(
+                disc,
+                frame_range=(image.start_frame, image.end_frame, image.sample_rate_hz),
+            )
         where = source.source
         if isinstance(where, DirectUrl):
             return TranscodeSource(where.url, source.format)

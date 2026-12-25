@@ -51,7 +51,7 @@ from kalinka_plugin_sdk.api import PlayQueueController, EventEmitter
 
 from .playback_arbiter import PlaybackArbiter
 from .playback_view import to_audio_info, to_play_id, to_state_name
-from .renderer_player import PLAYING_STATES, RendererPlayer
+from .renderer_player import PLAYING_STATES, OutdatedStreams, RendererPlayer
 from .stream_state import (
     AudioGraphNodeState,
     StateMonitor,
@@ -669,6 +669,7 @@ class PlayQueueImpl(PlayQueueController):
         )
         player.on_interrupted(self._resume_interrupted)
         player.on_session_lost(lambda reason: self._session_lost(player, reason))
+        player.on_outdated(self._send_anew)
         return player
 
     def _session_lost(
@@ -1092,6 +1093,7 @@ class PlayQueueImpl(PlayQueueController):
             audio_info=to_audio_info(stream_state.stream_info),
             mime_type=self.current_format,
             audio_codec=self.current_audio_codec,
+            transcoded=self._track_player.transcoded_format(self.current_stream_id),
             stream_url=self._track_player.stream_uri(self.current_stream_id),
             play_id=to_play_id(stream_state.state, self.current_stream_id),
             timestamp_ns=time.monotonic_ns(),
@@ -1491,6 +1493,39 @@ class PlayQueueImpl(PlayQueueController):
         except asyncio.CancelledError:
             logger.debug("Prefetch timer cancelled")
             raise
+
+    @serialised
+    async def _send_anew(self, outdated: OutdatedStreams) -> None:
+        """The conversion settings changed: play the current track again from
+        where it is, and fetch the next one again. A track still being resolved
+        to play in their place gets the new settings as it is, but may turn out
+        not to play."""
+        if self._resolution.active and not self._resolution.is_current(
+            self._prefetch_generation
+        ):
+            detach(self._reconvert_once_resolved())
+            return
+        if outdated.playing is not None:
+            if self._prepared_index_of(outdated.playing) is not None:
+                self._adopt_source(outdated.playing)
+            if self.current_stream_id == outdated.playing:
+                await self._retry_current_track_async(outdated.position_ms)
+            return
+        dropped = [
+            index
+            for index, (_, stream_id) in self.prepared_tracks.items()
+            if stream_id in outdated.queued
+        ]
+        for index in dropped:
+            _, stream_id = self.prepared_tracks.pop(index)
+            self._track_player.remove(stream_id)
+        if dropped:
+            self._cancel_prefetch_timer()
+            self._prefetch_task = asyncio.create_task(self._play_next_track_async())
+
+    async def _reconvert_once_resolved(self) -> None:
+        await self._resolution.ended()
+        self._track_player.reconvert()
 
     def _next_index(self) -> int:
         """The index that should play after the current track, honoring the

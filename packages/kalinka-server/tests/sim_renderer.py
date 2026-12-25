@@ -94,6 +94,10 @@ class SimRenderer:
         self.reports_interruptions = True
         self.queued: list[str] = []
         self.start_offsets: dict[str, int] = {}
+        #: None for a source without an end, such as a radio station.
+        self.duration_ms: Optional[int] = DURATION_MS
+        #: While set, a source started stays in PREPARING.
+        self.buffering = False
         self.position_ms = 0
         self.commands: list[pb.Command] = []
         self.volume = 40
@@ -402,11 +406,14 @@ class SimRenderer:
     def _start(self, token: str) -> None:
         previous, self.current = self.current, token
         self.finished = False
-        # Where the source was told to begin, as the decoder's start offset.
-        self.position_ms = self.start_offsets.get(token, 0)
+        # 0 until the decoder has the format, wherever it was told to begin.
+        self.position_ms = 0
         self._report_switch(previous)
         self.format_known = False
         self._emit_state(pb.PLAYBACK_STATE_PREPARING, token)
+        if self.buffering:
+            return
+        self.position_ms = self.start_offsets.get(token, 0)
         self.format_known = True
         self._emit_state(pb.PLAYBACK_STATE_PLAYING, token)
 
@@ -439,7 +446,8 @@ class SimRenderer:
             self._fill_format(state.format)
             self._fill_device_info(state.device_info)
             self._fill_signal_path(state)
-            state.duration_ms = DURATION_MS
+            if self.duration_ms is not None:
+                state.duration_ms = self.duration_ms
         state.position_ms = self.position_ms
         state.position_valid = state_value in (
             pb.PLAYBACK_STATE_PLAYING,
@@ -465,7 +473,8 @@ class SimRenderer:
             self._fill_format(snapshot.format)
             self._fill_device_info(snapshot.device_info)
             self._fill_signal_path(snapshot)
-            snapshot.duration_ms = DURATION_MS
+            if self.duration_ms is not None:
+                snapshot.duration_ms = self.duration_ms
         self._fill_volume(snapshot.volume)
         return snapshot
 

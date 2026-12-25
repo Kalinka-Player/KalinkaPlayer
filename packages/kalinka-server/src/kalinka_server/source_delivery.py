@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Optional
 
 from kalinka_plugin_sdk.inputmodule import DiscImage, SmbUrl, TrackSource
@@ -129,7 +130,7 @@ def _pcm_rate(source: TrackSource) -> Optional[int]:
 def _suits_output(source: TrackSource, renderer: RendererRecord) -> bool:
     """Whether the output takes the source's rate and plays all of it.
 
-    Lossy audio is not held to the second: it would only grow in FLAC.
+    Lossy audio is not held to the second: it would only grow.
     """
     rate, capabilities = _pcm_rate(source), renderer.capabilities
     if rate is None or capabilities is None:
@@ -164,7 +165,10 @@ def transcode_output(
     ):
         return None
     chosen = settings.in_effect
-    media_type = _format_it_plays(renderer, chosen.format.media_type)
+    preferred = chosen.format.media_type
+    if preferred == WAV and not _reads_open_ended_wav(renderer):
+        preferred = FLAC
+    media_type = _format_it_plays(renderer, preferred)
     if media_type is None:
         return None
     rate, limit, rates = _output_rates(renderer, chosen, media_type)
@@ -178,6 +182,41 @@ def transcode_output(
             filter=chosen.dsd_filter.value,
             gain=chosen.dsd_gain_db.value,
         ),
+    )
+
+
+def converts_alike(
+    source: TrackSource,
+    one: Optional[TranscodeOutput],
+    other: Optional[TranscodeOutput],
+) -> bool:
+    """Whether both make the same of ``source``, however they differ otherwise."""
+    if one is None or other is None:
+        return one is other
+    return _applied(source, one) == _applied(source, other)
+
+
+def _applied(source: TrackSource, output: TranscodeOutput) -> TranscodeOutput:
+    """``output`` without what makes no difference to ``source``."""
+    if canonical_media_type(source.format) not in (DSD, None):
+        output = replace(output, dsd=DsdToPcm())
+    own, limit = _pcm_rate(source), output.max_sample_rate_hz
+    if own is None or (output.sample_rates_hz and own not in output.sample_rates_hz):
+        return output
+    if (output.sample_rate_hz or own) == own and (
+        output.sample_rate_hz or limit is None or own <= limit
+    ):
+        return replace(output, sample_rate_hz=None, max_sample_rate_hz=None)
+    return output
+
+
+def _reads_open_ended_wav(renderer: RendererRecord) -> bool:
+    """Whether it plays a WAV that does not state its length, as the transcoder
+    sends when the length is unknown or the audio exceeds 4 GB."""
+    capabilities = renderer.capabilities
+    # Renderers learnt both in the same release.
+    return capabilities is not None and bool(
+        capabilities.output_rates or capabilities.accepted_rates
     )
 
 

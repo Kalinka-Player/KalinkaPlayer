@@ -304,14 +304,22 @@ TEST(Transcode, DescribesWhatItReadsAndPutsOut) {
   const auto whole = decodeFlac(testFile("tone440.flac")).info;
   EXPECT_EQ(untouched.description().source, whole.format);
   EXPECT_EQ(untouched.description().durationMs, *whole.durationMs() - 500);
-  EXPECT_TRUE(untouched.description().path.steps.empty());
+  const auto &sent = untouched.description().path.steps;
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].kind, "encode");
+  EXPECT_TRUE(sent[0].summary.starts_with("FLAC, 44.1 kHz"));
+  EXPECT_TRUE(sent[0].bitPerfect);
 
   request.output.sampleRate = 48000;
   request.output.bits = 24;
   const Transcode converted(request, {});
   EXPECT_EQ(converted.description().output.sampleRate, 48000u);
   EXPECT_EQ(converted.description().output.bits, 24u);
-  EXPECT_FALSE(converted.description().path.steps.empty());
+  EXPECT_EQ(converted.description().path.steps.back().summary,
+            "FLAC, 48 kHz, 24-bit");
+  request.output.codec = OutputCodec::Wav;
+  EXPECT_EQ(Transcode(request, {}).description().path.steps.back().summary,
+            "PCM, 48 kHz, 24-bit");
 }
 
 TEST(Transcode, DescribesDsdByItsConversion) {
@@ -325,9 +333,10 @@ TEST(Transcode, DescribesDsdByItsConversion) {
       {});
   const auto &steps = run.description().path.steps;
   EXPECT_EQ(run.description().source.dsdSampleRate, 2822400u);
-  ASSERT_GE(steps.size(), 2u);
+  ASSERT_GE(steps.size(), 3u);
   EXPECT_EQ(steps[0].kind, "dsd_to_pcm");
-  EXPECT_EQ(steps.back().kind, "integer");
+  EXPECT_EQ(steps[steps.size() - 2].kind, "integer");
+  EXPECT_EQ(steps.back().kind, "encode");
 }
 
 TEST(Transcode, ALimitLowersOnlyWhatIsAboveIt) {

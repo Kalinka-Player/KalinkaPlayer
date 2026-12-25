@@ -28,9 +28,9 @@ The URL a renderer is given points either at the source or at the server. The pl
 
 Either way the source goes out in the container the plugin named, unless the renderer says it does not decode that one. A renderer lists the containers it decodes when it registers (`Capabilities.formats`), and a track in one it does not list is passed over, with the reason shown on the track. The exception is a DASH presentation for a renderer that plays MP4, a browser being one: the server serves it at `/repackaged/<id>` as the one MP4 file it amounts to. The file's header is written from the sample tables of every segment, read once when the track is queued up, and its audio is still each segment's own bytes, fetched as the renderer asks for them, so nothing is decoded and nothing is kept ([`dash_remux.py`](../packages/kalinka-server/src/kalinka_server/dash_remux.py)).
 
-Anything else goes through the transcoder, if it is running. Each renderer has its own **Transcoder** settings, kept by the server:
+Anything else goes through the transcoder, if it is running. Each renderer has its own **Audio conversion** settings, kept by the server:
 
-- **Automatic** transcodes to FLAC what the renderer cannot decode, a sample rate its output does not accept (`Capabilities.accepted_rates_hz`), and lossless audio above the rates its output plays without resampling (`Capabilities.output_rates_hz`). A browser states only the second, and a renderer behind PipeWire or PulseAudio only the first.
+- **Automatic** transcodes to PCM what the renderer cannot decode, a sample rate its output does not accept (`Capabilities.accepted_rates_hz`), and lossless audio above the rates its output plays without resampling (`Capabilities.output_rates_hz`). A browser states only the second, and a renderer behind PipeWire or PulseAudio only the first.
 - **Enabled** transcodes every track except live audio, with the format, rate and DSD settings chosen there.
 - **Disabled** never transcodes.
 

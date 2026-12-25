@@ -1,14 +1,17 @@
 """Whether a renderer can be sent a source, going by what it says it decodes."""
 
+from dataclasses import replace
+
 import pytest
 from kalinka_plugin_sdk.direct_playback import OutputCapabilities
 from kalinka_plugin_sdk.inputmodule import DirectUrl, SmbUrl, TrackSource
 from kalinka_plugin_sdk.live_audio import LiveAudioRef, LivePolicy
-from kalinka_plugin_sdk.transcoder import DsdToPcm
+from kalinka_plugin_sdk.transcoder import DsdToPcm, TranscodeOutput
 from kalinka_server.media_formats import FLAC, MP4, OGG, WAV, MediaFormat, PlayableFormats
 from kalinka_server.renderer_capabilities import RendererCapabilities
 from kalinka_server.renderer_registry import RendererRecord
 from kalinka_server.source_delivery import (
+    converts_alike,
     repackaged_format,
     transcode_output,
     unplayable_reason,
@@ -164,6 +167,8 @@ def test_a_sequential_source_is_never_repackaged():
 SHARED = TrackSource(source=SmbUrl(url="smb://nas/music/a.flac"), format="flac")
 
 
+DAC = (44100, 48000, 96000)
+ANY = (44100, 48000, 88200, 96000, 176400, 192000)
 AUTOMATIC = TranscodingSettings()
 DISABLED = TranscodingSettings(mode=TranscodeMode.disabled)
 
@@ -187,20 +192,29 @@ def test_automatic_leaves_what_the_renderer_plays_alone():
     assert _format(_source("audio/webm"), _renderer()) is None
 
 
+LOSSLESS = PlayableFormats((MediaFormat(FLAC), MediaFormat(WAV)))
+
+
 def test_automatic_converts_what_it_does_not_play_whatever_else_is_chosen():
-    both = _renderer(PlayableFormats((MediaFormat(FLAC), MediaFormat(WAV))))
-    assert _format(_source("audio/x-dsf"), both) == FLAC
+    both = _renderer(LOSSLESS, accepted_rates=ANY)
+    assert _format(_source("audio/x-dsf"), both) == WAV
     chosen = TranscodingSettings(
-        format=TranscodeFormat.wav, sample_rate=TranscodeRate.r44100
+        format=TranscodeFormat.flac, sample_rate=TranscodeRate.r44100
     )
-    assert _format(_source("audio/x-dsf"), both, chosen) == FLAC
-    assert _rates(_source("audio/x-dsf"), both, chosen) == (None, None, ())
+    assert _format(_source("audio/x-dsf"), both, chosen) == WAV
+    assert _rates(_source("audio/x-dsf"), both, chosen) == (None, None, ANY)
+
+
+def test_a_renderer_that_may_refuse_an_open_ended_wav_gets_flac():
+    older = _renderer(LOSSLESS)
+    assert _format(_source("audio/x-dsf"), older) == FLAC
+    assert _format(_source("flac"), older, _enabled(format=TranscodeFormat.wav)) == FLAC
 
 
 def test_enabled_converts_even_what_the_renderer_plays():
-    both = _renderer(PlayableFormats((MediaFormat(FLAC), MediaFormat(WAV))))
-    assert _format(_source("flac"), both, _enabled()) == FLAC
-    assert _format(_source("flac"), both, _enabled(format=TranscodeFormat.wav)) == WAV
+    both = _renderer(LOSSLESS, output_rates=ANY)
+    assert _format(_source("flac"), both, _enabled()) == WAV
+    assert _format(_source("flac"), both, _enabled(format=TranscodeFormat.flac)) == FLAC
     assert _format(_source(DASH, "flac"), _renderer(), _enabled()) == FLAC
 
 
@@ -264,10 +278,6 @@ def test_what_only_runs_forward_or_live_is_never_transcoded():
             assert _format(source, _renderer(), settings) is None
 
 
-DAC = (44100, 48000, 96000)
-ANY = (44100, 48000, 88200, 96000, 176400, 192000)
-
-
 def test_automatic_leaves_a_rate_the_output_plays_alone():
     dac = _renderer(output_rates=DAC, accepted_rates=DAC)
     assert _format(_source("flac", rate=96000), dac) is None
@@ -289,7 +299,7 @@ def test_a_rate_no_renderer_is_asked_about_is_not_taken_for_refused():
 def test_automatic_sends_no_more_than_a_resampling_output_plays():
     mixing = _renderer(PlayableFormats(), output_rates=(48000,), accepted_rates=ANY)
     assert _rates(_source("flac", rate=192000), mixing) == (None, 48000, ANY)
-    assert _format(_source("audio/mp4", "alac", rate=96000), mixing) == FLAC
+    assert _format(_source("audio/mp4", "alac", rate=96000), mixing) == WAV
     assert _format(_source("flac", rate=44100), mixing) is None
 
 
@@ -342,3 +352,23 @@ def test_dsd_is_converted_as_set_while_enabled():
     assert output.dsd == DsdToPcm("2x", "wide", "6")
     output = transcode_output(dsd, _renderer(), TranscodingSettings(**chosen))
     assert output.dsd == DsdToPcm()
+
+
+@pytest.mark.parametrize(
+    "source, changed, alike",
+    [
+        (_source("flac", rate=44100), {"dsd": DsdToPcm(gain="6")}, True),
+        (_source("dsd"), {"dsd": DsdToPcm(gain="6")}, False),
+        (_source("audio/dsd"), {"dsd": DsdToPcm(gain="6")}, False),
+        (_source("flac", rate=44100), {"max_sample_rate_hz": 48000}, True),
+        (_source("flac", rate=44100), {"sample_rate_hz": 44100}, True),
+        (_source("flac", rate=96000), {"max_sample_rate_hz": 48000}, False),
+        (_source("flac"), {"max_sample_rate_hz": 48000}, False),
+        (_source("flac", rate=44100), {"sample_rate_hz": 96000}, False),
+    ],
+)
+def test_only_what_touches_the_source_makes_conversions_differ(source, changed, alike):
+    base = TranscodeOutput()
+    assert converts_alike(source, base, replace(base, **changed)) is alike
+    assert converts_alike(source, base, base)
+    assert not converts_alike(source, None, base)

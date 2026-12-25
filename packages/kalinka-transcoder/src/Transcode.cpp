@@ -80,6 +80,20 @@ PcmFormat outputFormat(const TranscodeOutput &wanted,
           wanted.channels.value_or(decoded.channels),
           wanted.bits.value_or(bits)};
 }
+
+/// The stream as it is sent, which ends the transcoder's part of the path.
+SignalStep sentAs(OutputCodec codec, const PcmFormat &format) {
+  const bool lossless = codec != OutputCodec::Vorbis;
+  const std::string name = codec == OutputCodec::Flac   ? "FLAC"
+                           : codec == OutputCodec::Wav ? "PCM"
+                                                       : "Ogg Vorbis";
+  std::string summary = name + ", " + pcmRateText(format.sampleRate);
+  if (lossless)
+    summary += ", " + std::to_string(format.bits) + "-bit";
+  else
+    summary += std::string(", ") + VorbisEncoder::kSummary;
+  return {kEncode, "Transcoded stream", summary, lossless};
+}
 } // namespace
 
 Transcode::Transcode(const TranscodeRequest &request, std::stop_token stop)
@@ -128,9 +142,7 @@ Transcode::Transcode(const TranscodeRequest &request, std::stop_token stop)
   const auto converting = converter->describe();
   described.path.steps.insert(described.path.steps.end(), converting.begin(),
                               converting.end());
-  if (request.output.codec == OutputCodec::Vorbis)
-    described.path.steps.push_back(
-        {kEncode, "Ogg Vorbis", VorbisEncoder::kSummary});
+  described.path.steps.push_back(sentAs(request.output.codec, output));
   encoder = makeEncoder(request.output.codec, output, frames);
 }
 

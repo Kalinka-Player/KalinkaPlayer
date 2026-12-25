@@ -32,7 +32,7 @@ def changes():
 
 @pytest.fixture
 def section(prefs, changes):
-    return TranscoderSection(prefs, lambda: True, lambda: changes.append(1))
+    return TranscoderSection(prefs, lambda: True, changes.append)
 
 
 def _fields(section, renderer_id=RENDERER):
@@ -60,8 +60,15 @@ def test_it_is_automatic_and_the_rest_waits_for_enabled(section):
 
 
 def test_it_says_when_no_transcoder_is_running(prefs):
-    missing = TranscoderSection(prefs, lambda: False, lambda: None)
+    missing = TranscoderSection(prefs, lambda: False, lambda _: None)
     assert "not running" in _fields(missing)[MODE_PATH]["description"]
+
+
+def test_the_dsd_settings_are_a_group_of_their_own(section):
+    headed = {
+        path: f["heading"] for path, f in _fields(section).items() if "heading" in f
+    }
+    assert headed == {f"{SECTION_PATH}.dsd_pcm_rate": "DSD"}
 
 
 async def test_a_change_is_kept_for_that_renderer_alone(section, prefs, path, changes):
@@ -72,7 +79,7 @@ async def test_a_change_is_kept_for_that_renderer_alone(section, prefs, path, ch
         (True, "enabled"),
         (True, "vorbis"),
     ]
-    assert changes == [1]
+    assert changes == [RENDERER]
     kept = RendererPreferences(path)
     assert kept.transcoding(RENDERER) == TranscodingSettings(
         mode=TranscodeMode.enabled, format=TranscodeFormat.vorbis
@@ -80,14 +87,14 @@ async def test_a_change_is_kept_for_that_renderer_alone(section, prefs, path, ch
     assert kept.transcoding("other") == TranscodingSettings()
 
     await section.apply(RENDERER, {MODE_PATH: "enabled"})
-    assert changes == [1]
-    await section.apply(RENDERER, {MODE_PATH: "automatic", FORMAT_PATH: "flac"})
+    assert changes == [RENDERER]
+    await section.apply(RENDERER, {MODE_PATH: "automatic", FORMAT_PATH: "wav"})
     assert RendererPreferences(path).to_dict()["renderers"] == {}
 
 
 async def test_what_is_not_a_choice_is_refused(section, prefs, changes):
     (outcome,) = await section.apply(RENDERER, {FORMAT_PATH: "mp3"})
-    assert (outcome["applied"], outcome["value"]) == (False, "flac")
+    assert (outcome["applied"], outcome["value"]) == (False, "wav")
     assert outcome["error"]
     assert changes == []
 
@@ -103,7 +110,7 @@ def test_a_saved_value_no_longer_offered_falls_back():
 
 def test_choices_have_no_effect_until_enabled():
     chosen = TranscodingSettings(format=TranscodeFormat.wav)
-    assert chosen.in_effect.format is TranscodeFormat.flac
+    assert chosen.in_effect.format is TranscodeFormat.wav
 
 
 async def test_it_rides_the_renderers_page_after_the_cores_own(section, prefs):

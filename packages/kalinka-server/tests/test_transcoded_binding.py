@@ -175,12 +175,12 @@ async def test_the_queues_track_tells_the_rate_a_plugin_leaves_out(
     assert output.max_sample_rate_hz == 48000
 
 
-async def test_turning_it_off_and_on_again_holds_from_the_next_play(
+async def test_turning_it_off_and_on_again_offers_every_track_anew(
     queue, renderer, transcoder, transcoded, modes
 ):
     renderer_id = renderer.registry.active_id()
     modes[renderer_id] = TranscodeMode.disabled
-    transcoded.settings_changed()
+    transcoded.settings_changed(renderer.registry.active_id())
     await queue.add(_tracks("dsd", "flac"))
     await queue.play()
     await settled()
@@ -188,12 +188,256 @@ async def test_turning_it_off_and_on_again_holds_from_the_next_play(
     assert queue._unavailable_indices
 
     modes[renderer_id] = TranscodeMode.enabled
-    transcoded.settings_changed()
+    transcoded.settings_changed(renderer.registry.active_id())
     await settled()
     assert not queue._unavailable_indices
-    await queue.play(1)
-    await settled()
     assert [source.uri for source, _ in transcoder.opened] == ["http://h/flac"]
+
+
+def set_mode(renderer, transcoded, modes, mode: TranscodeMode) -> None:
+    modes[renderer.registry.active_id()] = mode
+    transcoded.settings_changed(renderer.registry.active_id())
+
+
+async def test_a_changed_setting_restarts_the_playing_track_where_it_is(
+    queue, renderer, transcoder, transcoded, modes
+):
+    await queue.add(_tracks("flac"))
+    await queue.play()
+    await settled()
+    renderer.report_position(60_000)
+    await settled()
+    assert (await queue.get_playback_state()).transcoded is None
+
+    set_mode(renderer, transcoded, modes, TranscodeMode.enabled)
+    await settled()
+    ((source, _),) = transcoder.opened
+    assert 60_000 <= source.start_offset_ms < 62_000
+    state = await queue.get_playback_state()
+    assert state.state is PlayerStateEnum.PLAYING
+    assert 60_000 <= state.position < 62_000
+    assert state.transcoded.model_dump() == {
+        "mime_type": "audio/flac",
+        "audio_codec": "flac",
+        "sample_rate": 176400,
+        "channels": 2,
+        "bits_per_sample": 24,
+    }
+
+    set_mode(renderer, transcoded, modes, TranscodeMode.disabled)
+    await settled()
+    assert sent(renderer)[-1].uri == "http://h/flac"
+    assert 60_000 <= sent(renderer)[-1].start_offset_ms < 63_000
+    assert transcoder.streams[0].closed
+
+
+async def test_a_setting_that_changes_nothing_for_the_track_leaves_it_alone(
+    queue, renderer, transcoded, modes
+):
+    await queue.add(_tracks("flac"))
+    await queue.play()
+    await settled()
+    set_mode(renderer, transcoded, modes, TranscodeMode.disabled)
+    await settled()
+    assert len(sent(renderer)) == 1
+
+
+async def test_a_paused_track_takes_up_a_changed_setting_as_it_resumes(
+    queue, renderer, transcoder, transcoded, modes
+):
+    await queue.add(_tracks("flac"))
+    await queue.play()
+    await settled()
+    await queue.pause(True)
+    await settled()
+
+    set_mode(renderer, transcoded, modes, TranscodeMode.enabled)
+    await settled()
+    assert not transcoder.opened
+    await queue.seek(90_000)
+    await settled()
+    state = await queue.get_playback_state()
+    assert (state.state, state.position) == (PlayerStateEnum.PAUSED, 90_000)
+
+    await queue.pause(False)
+    await settled()
+    assert transcoder.opened[0][0].start_offset_ms == 90_000
+
+
+async def test_a_changed_setting_fetches_only_the_next_track_again(
+    queue, renderer, transcoder, transcoded, modes
+):
+    await queue.add(_tracks("dsd", "flac"))
+    await queue.play()
+    await settled()
+    await queue.play_next(1)
+    await settled()
+    assert [s.uri for s in sent(renderer)][1:] == ["http://h/flac"]
+
+    set_mode(renderer, transcoded, modes, TranscodeMode.enabled)
+    await settled()
+    assert [source.uri for source, _ in transcoder.opened] == [
+        "http://h/dsd",
+        "http://h/flac",
+    ]
+    assert not transcoder.streams[0].closed
+    assert queue.current_track_id == 0
+
+
+async def test_a_setting_changed_again_as_the_track_restarts_keeps_the_place(
+    queue, renderer, transcoder, transcoded, modes
+):
+    await queue.add(_tracks("flac"))
+    await queue.play()
+    await settled()
+    renderer.report_position(60_000)
+    await settled()
+    renderer.buffering = True
+    set_mode(renderer, transcoded, modes, TranscodeMode.enabled)
+    await settled()
+    set_mode(renderer, transcoded, modes, TranscodeMode.disabled)
+    await settled()
+    set_mode(renderer, transcoded, modes, TranscodeMode.enabled)
+    await settled()
+    assert len(sent(renderer)) == 4
+    assert all(60_000 <= s.start_offset_ms < 63_000 for s, _ in transcoder.opened)
+    assert 60_000 <= sent(renderer)[2].start_offset_ms < 63_000
+
+
+async def test_a_changed_setting_does_not_cancel_a_track_just_picked(
+    queue, renderer, transcoded, modes
+):
+    tracks = _tracks("flac", "next", "picked")
+    released = asyncio.Event()
+
+    async def slowly() -> TrackSource:
+        await released.wait()
+        return await _source(tracks[2].id)
+
+    queue._sources.serve(tracks[2].id, slowly)
+    await queue.add(tracks)
+    await queue.play()
+    await settled()
+    await queue.play(2)
+    await asyncio.sleep(0.05)
+    set_mode(renderer, transcoded, modes, TranscodeMode.enabled)
+    await settled()
+    released.set()
+    await settled()
+    assert queue.current_track_id == 2
+    state = await queue.get_playback_state()
+    assert state.state is PlayerStateEnum.PLAYING
+
+
+async def test_a_picked_track_that_does_not_play_leaves_the_change_to_the_one_playing(
+    queue, renderer, transcoder, transcoded, modes
+):
+    tracks = _tracks("flac", "picked")
+    released = asyncio.Event()
+
+    async def fails_slowly() -> TrackSource:
+        await released.wait()
+        raise RuntimeError("gone")
+
+    queue._sources.serve(tracks[1].id, fails_slowly)
+    await queue.add(tracks)
+    await queue.play()
+    await settled()
+    await queue.play(1)
+    await asyncio.sleep(0.05)
+    set_mode(renderer, transcoded, modes, TranscodeMode.enabled)
+    await settled()
+    assert not transcoder.opened
+    released.set()
+    await settled()
+    assert queue.current_track_id == 0
+    assert [source.uri for source, _ in transcoder.opened] == ["http://h/flac"]
+
+
+async def test_a_radio_station_plays_on_when_settings_change(
+    queue, renderer, transcoder, transcoded, modes
+):
+    renderer.duration_ms = None
+    await queue.add(_tracks("flac"))
+    await queue.play()
+    await settled()
+    renderer.report_position(600_000)
+    await settled()
+    set_mode(renderer, transcoded, modes, TranscodeMode.enabled)
+    await settled()
+    assert not transcoder.opened
+    assert len(sent(renderer)) == 1
+
+
+async def test_settings_changed_while_the_link_is_down_wait_for_it(
+    queue, renderer, transcoder, transcoded, modes
+):
+    await queue.add(_tracks("flac"))
+    await queue.play()
+    await settled()
+    renderer.report_position(60_000)
+    await settled()
+    renderer.drop_link()
+    modes[renderer.RENDERER_ID] = TranscodeMode.enabled
+    transcoded.settings_changed(renderer.RENDERER_ID)
+    await settled()
+    state = await queue.get_playback_state()
+    assert state.state is not PlayerStateEnum.ERROR
+    assert not transcoder.opened
+
+    await renderer.relink()
+    await settled()
+    ((source, _),) = transcoder.opened
+    assert 60_000 <= source.start_offset_ms < 63_000
+
+
+async def test_another_outputs_settings_leave_the_track_alone(
+    queue, renderer, transcoder, transcoded, modes
+):
+    await queue.add(_tracks("flac"))
+    await queue.play()
+    await settled()
+    modes[renderer.RENDERER_ID] = TranscodeMode.enabled
+    transcoded.settings_changed("another")
+    await settled()
+    assert not transcoder.opened
+
+
+async def test_a_track_that_cannot_restart_still_lets_the_next_one_change(
+    queue, renderer, transcoder, transcoded, modes, monkeypatch
+):
+    set_mode(renderer, transcoded, modes, TranscodeMode.enabled)
+    await queue.add(_tracks("flac", "next"))
+    await queue.play()
+    await settled()
+    await queue.play_next(1)
+    await settled()
+    assert len(transcoder.opened) == 2
+    monkeypatch.setattr(
+        queue._track_player, "_restart_position", lambda stream_id: None
+    )
+    set_mode(renderer, transcoded, modes, TranscodeMode.disabled)
+    await settled()
+    assert queue.current_track_id == 0
+    assert [stream.closed for stream in transcoder.streams] == [False, True]
+    assert sent(renderer)[-1].uri == "http://h/next"
+
+
+async def test_disabling_it_stops_a_track_the_renderer_cannot_play(
+    queue, renderer, transcoded, modes, emitter
+):
+    await queue.add(_tracks("dsd"))
+    await queue.play()
+    await settled()
+    set_mode(renderer, transcoded, modes, TranscodeMode.disabled)
+    await settled()
+    state = await queue.get_playback_state()
+    assert state.state is PlayerStateEnum.STOPPED
+    messages = [
+        getattr(call.args[0], "message", None)
+        for call in emitter.dispatch.call_args_list
+    ]
+    assert "Sim Renderer cannot play DSD" in messages
 
 
 async def test_the_state_joins_the_transcoders_and_the_renderers(queue, renderer):

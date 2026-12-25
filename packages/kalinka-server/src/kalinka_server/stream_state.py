@@ -117,6 +117,9 @@ class StreamInfo:
     duration_ms: Optional[int] = None
     # None when the renderer did nothing at all to the samples.
     signal_path: Optional[SignalPath] = None
+    # What the renderer says of a transcoded stream; `format` is then the
+    # track's own and `signal_path` begins with the transcoder's steps.
+    as_received: Optional[StreamInfo] = None
 
     @property
     def lossless_path(self) -> bool:
@@ -129,7 +132,14 @@ class StreamInfo:
         bits, or integer samples in a wider integer container, which a renderer
         that reports the step says it padded. A float device never takes the
         source's bits, and the rate and the channels never change.
+
+        For a transcoded track, transcoder and renderer must each keep them.
         """
+        if self.as_received is not None:
+            return self.as_received.lossless_path and all(
+                step.bit_perfect
+                for step in (self.signal_path.steps if self.signal_path else [])
+            )
         if self.device is None or self.device.access is not DeviceAccess.EXCLUSIVE:
             return False
         steps = self.signal_path.steps if self.signal_path is not None else []

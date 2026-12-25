@@ -1,4 +1,4 @@
-"""The Transcoder section of a renderer's settings page."""
+"""The audio conversion section of a renderer's settings."""
 
 from __future__ import annotations
 
@@ -21,9 +21,10 @@ from .transcoding_settings import (
 SECTION_PATH = "core.transcoder"
 MODE_PATH = f"{SECTION_PATH}.mode"
 
-_NEXT_TRACK = "A change applies from the next track."
+_AT_ONCE = "A change restarts the playing track where it is."
 _NOT_RUNNING = (
-    "The transcoder is not running on the server, so nothing is converted now."
+    "The conversion service is not running on the server, so nothing is "
+    "converted now."
 )
 
 
@@ -32,33 +33,36 @@ class _Setting(NamedTuple):
     description: str
     details: str
     options: dict[Enum, tuple[str, str]]
+    #: Starts a group of settings under this title.
+    heading: str | None = None
 
 
 _SETTINGS = {
     "mode": _Setting(
-        "Transcoder",
-        "Converts tracks on the server before they are sent to this output.",
-        "The transcoder runs beside the server. It reads a track, converts it "
-        "and sends the result to this output.\n\n"
+        "Convert tracks",
+        "Which tracks the server converts before they are played.",
+        "The server can convert a track to another format or sample rate, and "
+        "send the result to the output instead of the original. Each output "
+        "has its own choice.\n\n"
         "**Automatic**\n"
-        "- Tracks this output can play reach it unchanged.\n"
+        "- Tracks the output can play reach it unchanged.\n"
         "- Tracks it cannot play, such as DSD in a browser, are converted to "
-        "FLAC.\n"
+        "PCM.\n"
         "- Lossless tracks above the rate the output plays at are lowered to "
         "it, because the output would do that anyway.\n"
         "- The settings below are chosen for you.\n\n"
         "**Enabled**\n"
-        "- Every track is converted with the settings below, even one this "
+        "- Every track is converted with the settings below, even one the "
         "output could play itself.\n"
         "- Use it to save network traffic, or to give a DAC one fixed rate.\n"
         "- Bluetooth and AirPlay are never converted.\n\n"
         "**Disabled**\n"
         "- Nothing is converted.\n"
-        "- Tracks this output cannot play are skipped, with the reason.",
+        "- Tracks the output cannot play are skipped, with the reason.",
         {
             TranscodeMode.automatic: (
                 "Automatic",
-                "Converts only what this output cannot play in full.",
+                "Converts only what the output cannot play in full.",
             ),
             TranscodeMode.enabled: (
                 "Enabled",
@@ -70,24 +74,26 @@ _SETTINGS = {
     "format": _Setting(
         "Format",
         "What converted tracks are sent as.",
-        "**FLAC**\n"
-        "- Lossless, and the best choice for most outputs.\n"
-        "- About half the traffic of PCM.\n\n"
         "**PCM (WAV)**\n"
         "- Lossless and uncompressed.\n"
         "- The least work for the server and the output, and the most "
-        "traffic.\n\n"
+        "traffic. The best choice on a home network.\n\n"
+        "**FLAC**\n"
+        "- Lossless, at about half the traffic of PCM.\n"
+        "- The server compresses each track and the output unpacks it "
+        "again.\n\n"
         "**Ogg Vorbis**\n"
         "- Lossy, at about 256 kbit/s and no more than 48 kHz.\n"
         "- The least traffic, for a slow or metered connection.\n\n"
-        "If this output cannot play the chosen format, FLAC or PCM is used "
-        "instead. " + _NEXT_TRACK,
+        "If the output cannot play the chosen format, or runs an older version "
+        "that cannot take every PCM stream, FLAC or PCM is used instead. "
+        + _AT_ONCE,
         {
+            TranscodeFormat.wav: ("PCM (WAV)", "Lossless and uncompressed."),
             TranscodeFormat.flac: (
                 "FLAC",
                 "Lossless, at about half the traffic of PCM.",
             ),
-            TranscodeFormat.wav: ("PCM (WAV)", "Lossless and uncompressed."),
             TranscodeFormat.vorbis: (
                 "Ogg Vorbis",
                 "Lossy, about 256 kbit/s, for slow connections.",
@@ -108,7 +114,7 @@ _SETTINGS = {
         "at, unless the output refuses it.\n\n"
         "**A fixed rate**\n"
         "- Every track is resampled to it, up or down. Going up adds traffic, "
-        "not detail.\n\n" + _NEXT_TRACK,
+        "not detail.\n\n" + _AT_ONCE,
         {
             TranscodeRate.output: (
                 "Up to the output’s rate",
@@ -137,7 +143,7 @@ _SETTINGS = {
         "- Otherwise converts to 176.4 or 192 kHz, and resamples from there if "
         "needed.\n\n"
         "This applies only when the server converts DSD. An output that "
-        "converts it has a setting of its own. " + _NEXT_TRACK,
+        "converts it has a setting of its own. " + _AT_ONCE,
         {
             DsdPcmRate.auto: ("Automatic", "Goes by Resample to."),
             DsdPcmRate.x1: ("44.1 or 48 kHz", ""),
@@ -145,6 +151,7 @@ _SETTINGS = {
             DsdPcmRate.x4: ("176.4 or 192 kHz", ""),
             DsdPcmRate.x8: ("352.8 or 384 kHz", ""),
         },
+        heading="DSD",
     ),
     "dsd_filter": _Setting(
         "DSD to PCM filter",
@@ -162,7 +169,7 @@ _SETTINGS = {
         "**Wide**\n"
         "- Keeps as much as the PCM rate allows, noise included.\n"
         "- Use it only when the DAC or amplifier filters ultrasonics "
-        "itself.\n\n" + _NEXT_TRACK,
+        "itself.\n\n" + _AT_ONCE,
         {
             DsdFilter.auto: (
                 "Automatic",
@@ -186,7 +193,7 @@ _SETTINGS = {
         "- The level as converted.\n\n"
         "**+6 dB**\n"
         "- DSD’s 0 dB lands at full scale, as in many DACs.\n"
-        "- Peaks above it clip.\n\n" + _NEXT_TRACK,
+        "- Peaks above it clip.\n\n" + _AT_ONCE,
         {
             DsdGain.safe: (
                 "Safe, +2.8 dB",
@@ -200,17 +207,17 @@ _SETTINGS = {
 
 
 class TranscoderSection:
-    """An output's Transcoder page, kept in the renderer preferences.
+    """An output's audio conversion settings, kept in the renderer preferences.
 
     @param available Whether a transcoder is running.
-    @param on_changed Runs once a changed setting is saved.
+    @param on_changed Takes the renderer id once a changed setting is saved.
     """
 
     def __init__(
         self,
         prefs: RendererPreferences,
         available: Callable[[], bool],
-        on_changed: Callable[[], None],
+        on_changed: Callable[[str], None],
     ):
         self._prefs = prefs
         self._available = available
@@ -236,6 +243,8 @@ class TranscoderSection:
                 ],
                 help_details=setting.details,
             )
+            if setting.heading:
+                field["heading"] = setting.heading
             if name != "mode":
                 field["active_when"] = {
                     "path": MODE_PATH,
@@ -246,7 +255,7 @@ class TranscoderSection:
             fields.append(field)
         return {
             "path": SECTION_PATH,
-            "title": "Transcoder",
+            "title": "Audio conversion",
             "description": "",
             "fields": fields,
         }
@@ -266,5 +275,5 @@ class TranscoderSection:
             outcomes.append(outcome(path, True, choice.value))
         if settings != before:
             self._prefs.set_transcoding(renderer_id, settings)
-            self._on_changed()
+            self._on_changed(renderer_id)
         return outcomes

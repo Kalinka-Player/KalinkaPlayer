@@ -19,6 +19,7 @@ from .live_audio import LiveAudioRegistry, LiveRoute, route_url
 from .renderer_registry import RendererRecord, RendererRegistry, RendererUnavailable
 from .repackaged_sources import RepackagedSources, repackaged_url
 from .source_delivery import (
+    converts_alike,
     playable_image,
     repackaged_format,
     transcode_output,
@@ -39,6 +40,12 @@ class Delivery:
     start_offset_ms: int = 0
     #: The disc fetched for the track, when the renderer took that option.
     image: Optional[DiscImage] = None
+    #: What it was made of, and the conversion its renderer's settings called
+    #: for, carried out or not. None for a live source.
+    source: Optional[TrackSource] = None
+    wanted: Optional[TranscodeOutput] = None
+    #: Where in the track it was asked to start.
+    begun_at_ms: int = 0
     #: The route behind ``uri``, where its owner has more to do with it; None
     #: again once released.
     live: Optional[LiveRoute] = None
@@ -118,12 +125,38 @@ class SourceRoutes:
 
         Raises :class:`RendererUnavailable` when there is no address to give.
         """
+        wanted = self._conversion_for(source, renderer_id)
+        delivery = await self._deliver(source, wanted, renderer_id, start_offset_ms)
+        delivery.source, delivery.wanted = source, wanted
+        delivery.begun_at_ms = start_offset_ms
+        return delivery
+
+    def outdated(self, delivery: Delivery, renderer_id: str) -> bool:
+        """Whether the renderer's settings now call for another conversion."""
+        source = delivery.source
+        return source is not None and not converts_alike(
+            source, self._conversion_for(source, renderer_id), delivery.wanted
+        )
+
+    def _conversion_for(
+        self, source: TrackSource, renderer_id: str
+    ) -> Optional[TranscodeOutput]:
+        record = self._registry.get(renderer_id)
+        return self._transcode_output(source, renderer_id, record) if record else None
+
+    async def _deliver(
+        self,
+        source: TrackSource,
+        output: Optional[TranscodeOutput],
+        renderer_id: str,
+        start_offset_ms: int,
+    ) -> Delivery:
         record = self._registry.get(renderer_id)
         if record is None or record.server_addr is None:
             return Delivery(
                 _own_address(source, record), source.format or "", start_offset_ms
             )
-        if output := self._transcode_output(source, renderer_id, record):
+        if output:
             delivery = await self._deliver_transcoded(
                 source, output, record, start_offset_ms
             )

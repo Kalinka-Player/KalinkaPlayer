@@ -6,6 +6,7 @@ import pytest
 from kalinka_plugin_sdk.inputmodule import (
     ContentInfo,
     DirectUrl,
+    DiscImage,
     ModuleAsset,
     SmbUrl,
     SourceUnavailableError,
@@ -21,6 +22,8 @@ from kalinka_plugin_sdk.transcoder import (
 from kalinka_server.stream_state import (
     AudioFormatInfo,
     AudioGraphNodeState,
+    DeviceAccess,
+    DeviceInfo,
     SignalPath,
     SignalStep,
     StreamError,
@@ -93,6 +96,28 @@ async def test_the_stream_is_closed_with_the_route(sources, transcoder):
     assert transcoder.streams[0].closed
 
 
+async def test_a_discs_track_is_read_from_the_disc(sources, transcoder, modules):
+    modules["mod"] = Module(ContentInfo(mime_type="a/b", local_path="/m/disc.flac"))
+    track = TrackSource(
+        source=ModuleAsset(module="mod", asset_id="cut"),
+        format="audio/wav",
+        audio_codec="pcm",
+        disc_image=DiscImage(
+            asset=ModuleAsset(module="mod", asset_id="disc"),
+            format="audio/flac",
+            audio_codec="flac",
+            start_frame=1000,
+            end_frame=9000,
+            sample_rate_hz=44100,
+        ),
+    )
+    await sources.bind(track, TO_FLAC, SERVER, 50)
+    source = transcoder.opened[0][0]
+    assert (source.uri, source.mime_type) == ("file:///m/disc.flac", "audio/flac")
+    assert source.frame_range == (1000, 9000, 44100)
+    assert source.start_offset_ms == 50
+
+
 async def test_it_is_converted_to_what_was_asked_for(sources, transcoder):
     wanted = TranscodeOutput("audio/ogg", dsd=DsdToPcm("2x"), max_sample_rate_hz=48000)
     await sources.bind(TRACK, wanted, SERVER)
@@ -103,7 +128,7 @@ def test_whoever_asked_hears_of_the_transcoder_and_of_the_settings(sources, tran
     heard = []
     sources.on_changed(lambda: heard.append(1))
     transcoder.become(False)
-    sources.settings_changed()
+    sources.settings_changed("rid")
     assert heard == [1, 1]
 
 
@@ -268,3 +293,42 @@ async def test_an_error_names_what_went_wrong_in_the_transcoder(sources, transco
     assert route.seen_from_track(FAILED).error.message == "transfer closed"
     stream.failure = "The share went away"
     assert route.seen_from_track(FAILED).error.message == "The share went away"
+
+
+def _step(kind: str, bit_perfect: bool) -> SignalStep:
+    return SignalStep(kind, kind, bit_perfect=bit_perfect)
+
+
+@pytest.mark.parametrize(
+    "transcoder_steps, renderer_steps, access, bit_perfect",
+    [
+        ([("encode", True)], [("zero_padding", True)], DeviceAccess.EXCLUSIVE, True),
+        # It does not say that it only padded them.
+        ([("encode", True)], [], DeviceAccess.EXCLUSIVE, False),
+        (
+            [("resample", False), ("encode", True)],
+            [("zero_padding", True)],
+            DeviceAccess.EXCLUSIVE,
+            False,
+        ),
+        ([("encode", False)], [], DeviceAccess.EXCLUSIVE, False),
+        ([("encode", True)], [("peq", False)], DeviceAccess.EXCLUSIVE, False),
+        ([("encode", True)], [], DeviceAccess.SHARED, False),
+    ],
+)
+async def test_bits_are_kept_only_if_transcoder_and_renderer_both_keep_them(
+    sources, transcoder, transcoder_steps, renderer_steps, access, bit_perfect
+):
+    route = await sources.bind(TRACK, TO_FLAC, SERVER)
+    stream = await route.opened()
+    stream.source_format = AudioFormatInfo(96000, 2, 24, "PCM24_LE")
+    stream.signal_path = SignalPath([_step(*step) for step in transcoder_steps])
+    state = StreamState(
+        state=AudioGraphNodeState.STREAMING,
+        stream_info=StreamInfo(
+            format=AudioFormatInfo(96000, 2, 24, "PCM24_LE"),
+            device=DeviceInfo(AudioFormatInfo(96000, 2, 32, "PCM32_LE"), access),
+            signal_path=SignalPath([_step(*step) for step in renderer_steps]),
+        ),
+    )
+    assert route.seen_from_track(state).stream_info.lossless_path is bit_perfect
