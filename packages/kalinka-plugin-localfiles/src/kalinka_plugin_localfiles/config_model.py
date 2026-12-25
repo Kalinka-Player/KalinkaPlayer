@@ -1,4 +1,5 @@
 import os
+from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Hashable, Literal, Optional, Union
 from pydantic import AfterValidator, BaseModel, Field
@@ -158,8 +159,35 @@ class AiSearchConfig(BaseModel):
     )
 
 
+class MusicBrainzSource(str, Enum):
+    """Where MusicBrainz matches come from. The settings page shows the values."""
+
+    AUTOMATIC = "Automatic"
+    WEB = "Web"
+    LOCAL = "Local copy"
+
+
 class MusicBrainzConfig(BaseModel):
     enabled: bool = Field(default=True, title="Enable MusicBrainz")
+    source: MusicBrainzSource = Field(
+        default=MusicBrainzSource.AUTOMATIC,
+        title="Database",
+        json_schema_extra={
+            "help": (
+                "Automatic downloads a copy of the database, about 2.2 GB, when "
+                "the disk has 4 GB to spare beside it, and uses musicbrainz.org "
+                "otherwise."
+            ),
+            "help_details": (
+                "A local copy is much faster and does not depend on the web "
+                "service, which is often busy. **Local copy** downloads it "
+                "however little space that leaves for your library. It is "
+                "replaced by a new one every three months or so. Changing to "
+                "**Web** keeps a copy that is already here."
+            ),
+            **_SIMPLE,
+        },
+    )
     artist_threshold: int = Field(
         default=90, title="Artist match threshold", ge=0, le=100,
         json_schema_extra={"constraints": {"unit": "%"}},
@@ -178,6 +206,15 @@ class MusicBrainzConfig(BaseModel):
     debug_matching: bool = Field(
         default=False, title="Enable detailed matching logs",
     )
+    local_copy: str = Field(
+        default_factory=lambda: os.path.join(paths.state_dir(), "musicbrainz.db"),
+        title="Local copy file",
+        json_schema_extra={"widget": "path"},
+    )
+
+    @property
+    def copy_path(self) -> Path:
+        return Path(os.path.expanduser(self.local_copy))
 
 
 class AcoustIDConfig(BaseModel):

@@ -56,6 +56,8 @@ dependencies = [
     "zeroconf>=0.47.0,<1",
     "sqlite-vec>=0.1.6,<0.2",
     "ftfy>=6.0,<7",
+    # Unpacks the local MusicBrainz copy, whose records are compressed.
+    "zstandard>=0.21,<1",
     # CRF runtime for the bundled filename parser; imports as "pycrfsuite".
     # Pinned exactly, not ranged: filename_model/weights/model.crfsuite was
     # written by this CRFsuite version, and a format change in a later one

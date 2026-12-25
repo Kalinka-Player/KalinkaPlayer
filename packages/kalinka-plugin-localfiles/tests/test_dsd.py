@@ -237,10 +237,13 @@ def test_dff_native_artist_title_and_id3_precedence(tmp_path, tagged):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["dsf", "dff"])
-async def test_musicbrainz_recording_search_still_enriches_dsd(monkeypatch, kind):
+async def test_musicbrainz_recording_search_still_enriches_dsd(kind):
     from kalinka_plugin_localfiles.enricher import musicbrainz_plugin as module
 
-    plugin = module.MusicBrainzPlugin(LocalFilesConfig(), db_manager=Mock())
+    catalogue = Mock()
+    plugin = module.MusicBrainzPlugin(
+        LocalFilesConfig(), db_manager=Mock(), catalogue=catalogue
+    )
     plugin._lookup_track_in_accepted_map = AsyncMock(return_value=None)
     query = AsyncMock(
         return_value={
@@ -254,7 +257,7 @@ async def test_musicbrainz_recording_search_still_enriches_dsd(monkeypatch, kind
             ]
         }
     )
-    monkeypatch.setattr(module, "mb_call", query)
+    catalogue.search_recordings = query
     result = await plugin.enrich_track(
         {
             "id": "t",

@@ -62,6 +62,7 @@ def _settings(instance: KalinkaInstance, *, enricher: bool, ai_search: bool) -> 
         f"{_LOCALFILES}.music_folders": [str(instance.music_dir)],
         f"{_LOCALFILES}.daily_rescan": False,
         f"{_LOCALFILES}.enricher.enabled": enricher,
+        f"{_LOCALFILES}.enricher.plugins.musicbrainz.source": "Web",
         f"{_LOCALFILES}.ai_search.enabled": ai_search,
     }
 

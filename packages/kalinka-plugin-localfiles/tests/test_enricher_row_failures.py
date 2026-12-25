@@ -16,6 +16,8 @@ finish.
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from kalinka_plugin_localfiles.enricher.enricher import (
@@ -234,21 +236,12 @@ class TestAnAlreadyIdentifiedArtist:
             db_path=str(tmp_path / "db.sqlite"),
             artwork_path=str(tmp_path / "artwork"),
         )
-        plugin = MusicBrainzPlugin(config, db_manager=None)
+        catalogue = AsyncMock()
+        plugin = MusicBrainzPlugin(config, db_manager=None, catalogue=catalogue)
 
-        async def fail(*_a, **_k):
-            raise AssertionError("MusicBrainz was asked to search")
-
-        plugin_module = __import__(
-            "kalinka_plugin_localfiles.enricher.musicbrainz_plugin",
-            fromlist=["mb_call"],
+        result = await plugin.enrich_artist(
+            {"id": "ar1", "name": "Vangelis", "mbid": "57fca0e2"}
         )
-        original, plugin_module.mb_call = plugin_module.mb_call, fail
-        try:
-            result = await plugin.enrich_artist(
-                {"id": "ar1", "name": "Vangelis", "mbid": "57fca0e2"}
-            )
-        finally:
-            plugin_module.mb_call = original
 
         assert result is None
+        catalogue.search_artists.assert_not_awaited()

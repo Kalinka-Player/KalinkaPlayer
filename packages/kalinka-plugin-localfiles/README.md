@@ -33,6 +33,18 @@ AcoustID lookups carry two keys, both entered under AcoustID in the module's set
 
 Fingerprinting reads two minutes of a track's audio, so while MusicBrainz is unreachable, a track whose tags name it waits for up to half an hour: once MusicBrainz identifies it, its audio need not be read. The fingerprint is kept and looked up again on later attempts until the file is indexed again.
 
+MusicBrainz matching can use a copy of its database on the streamer instead of musicbrainz.org, which allows one request a second and is often busy. **Database**, in the MusicBrainz settings, chooses:
+
+| Choice | Matching uses |
+| --- | --- |
+| Automatic | A local copy, when the disk has at least 4 GB to spare beside it for your library; musicbrainz.org otherwise |
+| Web | musicbrainz.org |
+| Local copy | A local copy, as long as it fits |
+
+The copy takes about 2.2 GB and downloads by itself, continuing where it was after a restart. Until it is complete, matching uses musicbrainz.org; then everything still unmatched is looked up again. Once a copy three months newer is published, that is downloaded beside the old one, if there is room for both, and takes its place. A copy found damaged is removed, and downloaded again a day later. It is kept as `musicbrainz.db` in Kalinka's state directory unless **Local copy file** says otherwise. A complete copy stays there after a change to Web.
+
+Names are looked up in the copy alone, so music released after it was made is matched by name only once a newer copy is in place. Only a MusicBrainz id in a file's tags that it lacks, because the entry was merged or added since, is asked of the web service; while that is unavailable, those rows wait and all others are matched. The copy holds artists, releases and tracklists. It carries no genres, which are under a different licence, so they come from the files' tags and Deezer.
+
 Recently Added contains Albums, Tracks and Artists sections, with name, genre
 and entity-type filters. Tracks includes every track, including album members.
 Albums and artists are dated by their newest track's first arrival. Adding a

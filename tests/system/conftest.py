@@ -140,6 +140,8 @@ def kalinka(new_instance, cache_dir: Path, samba: SambaShare) -> KalinkaInstance
             ],
             "input_modules.localfiles.daily_rescan": False,
             "input_modules.localfiles.ai_search.enabled": True,
+            # Automatic would download 2 GB on every run.
+            "input_modules.localfiles.enricher.plugins.musicbrainz.source": "Web",
         },
         cache_dir / "models",
     )

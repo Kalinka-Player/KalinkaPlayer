@@ -23,11 +23,13 @@ from ..worker_utils import nudge
 
 from .enricher_plugin import (
     EntityEnrichmentError,
+    EntityOutageError,
     TransientEnrichmentError,
     has_real_cover,
 )
 from .service_backoff import ServiceBackoff
 from .service_timings import ServiceTimings
+from .mb_copy_keeper import LocalCopyKeeper
 from .musicbrainz_plugin import MusicBrainzPlugin
 from .acoustid_plugin import AcoustIdPlugin
 from .wikidata_plugin import WikidataPlugin, is_name_match
@@ -142,6 +144,12 @@ MAX_DEFERRALS = 5
 OUTAGE_WORTH_WAITING_S = 1800.0
 
 
+def _setup_changed() -> None:
+    """Have the worker look again at what is unmatched."""
+    if _enricher_queue is not None:
+        _enricher_queue.put_nowait("setup_changed")
+
+
 class _RetryLedger:
     """What the next :meth:`MetadataEnricher.save_retries` writes down."""
 
@@ -201,9 +209,19 @@ class MetadataEnricher:
         # replaces it.
         self.plugins.append(FolderArtistImagePlugin(config, self.db_manager))
 
+        musicbrainz = None
         if config.enricher.plugins.musicbrainz.enabled:
             logger.info("Loading MusicBrainzPlugin")
-            self.plugins.append(MusicBrainzPlugin(config, self.db_manager))
+            musicbrainz = MusicBrainzPlugin(config, self.db_manager)
+            self.plugins.append(musicbrainz)
+        #: Decides what MusicBrainzPlugin asks; for the worker to run.
+        self.musicbrainz_copy = LocalCopyKeeper(
+            config.enricher.plugins.musicbrainz,
+            musicbrainz,
+            self.db_manager,
+            self._backoff,
+            _setup_changed,
+        )
 
         if config.enricher.plugins.wikidata.enabled:
             logger.info("Loading WikidataPlugin")
@@ -532,6 +550,10 @@ class MetadataEnricher:
                     service, entity_id, e,
                 )
                 deferred = True
+                if isinstance(e, EntityOutageError):
+                    outage = self._backoff.failing_for(e.service)
+                    awaited |= outage < OUTAGE_WORTH_WAITING_S
+                    self._retries.outage.add(updated.get("id"))
                 continue
 
             self._backoff.record_success(service)
@@ -1185,33 +1207,38 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
 
     enricher_instance = MetadataEnricher(config, db_manager)
 
-    # One-time, *gated* retry of previously-FAILED rows. A plain restart
-    # no longer re-hammers MusicBrainz/Deezer for rows that will fail
-    # identically: FAILED rows are re-opened only when the enrichment
-    # fingerprint changed since the last run — i.e. a plugin was
-    # enabled/disabled/reordered, a plugin's ENRICHER_VERSION was bumped
-    # (new matcher code), or a match-affecting config field changed (an
-    # AcoustID key added, an MB threshold lowered). The first run after
-    # this ships has no stored fingerprint, so it resets once and then
-    # settles.
-    try:
-        fingerprint = enricher_instance.compute_fingerprint()
-        retried = await db_manager.reset_failed_for_fingerprint(fingerprint)
-        if retried is None:
-            logger.info(
-                "Enrichment fingerprint unchanged; leaving FAILED rows as-is"
-            )
-        else:
-            logger.info(
-                "Enrichment setup changed; reset %d previously-FAILED rows for "
-                "retry: %d artists, %d albums, %d tracks",
-                sum(retried.values()),
-                retried["artists"],
-                retried["albums"],
-                retried["tracks"],
-            )
-    except Exception as e:
-        logger.warning(f"Failed-row retry reset skipped: {e}")
+    async def reopen_if_setup_changed() -> None:
+        # One-time, *gated* retry of previously-FAILED rows. A plain restart
+        # no longer re-hammers MusicBrainz/Deezer for rows that will fail
+        # identically: FAILED rows are re-opened only when the enrichment
+        # fingerprint changed since the last run — i.e. a plugin was
+        # enabled/disabled/reordered, a plugin's ENRICHER_VERSION was bumped
+        # (new matcher code), or a match-affecting config field changed (an
+        # AcoustID key added, an MB threshold lowered). The first run after
+        # this ships has no stored fingerprint, so it resets once and then
+        # settles.
+        try:
+            fingerprint = enricher_instance.compute_fingerprint()
+            retried = await db_manager.reset_failed_for_fingerprint(fingerprint)
+            if retried is None:
+                logger.info(
+                    "Enrichment fingerprint unchanged; leaving FAILED rows as-is"
+                )
+            else:
+                logger.info(
+                    "Enrichment setup changed; reset %d previously-FAILED rows for "
+                    "retry: %d artists, %d albums, %d tracks",
+                    sum(retried.values()),
+                    retried["artists"],
+                    retried["albums"],
+                    retried["tracks"],
+                )
+        except Exception as e:
+            logger.warning(f"Failed-row retry reset skipped: {e}")
+
+    await enricher_instance.musicbrainz_copy.start()
+    await reopen_if_setup_changed()
+    keeping = asyncio.create_task(enricher_instance.musicbrainz_copy.run())
 
     async def run_pass() -> Optional[float]:
         """Run one enrichment pass; returns seconds until deferred rows are
@@ -1260,8 +1287,10 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
                     logger.info("Stopping enricher task")
                     _shutdown_event.set()
                     break
-                elif command == "enrich":
-                    logger.debug("Manual enrichment triggered")
+                elif command in ("enrich", "setup_changed"):
+                    if command == "setup_changed":
+                        await reopen_if_setup_changed()
+                    logger.debug("Enrichment triggered: %s", command)
                     delay = await run_pass()
                     retry_at = None if delay is None else time.monotonic() + delay
 
@@ -1295,6 +1324,7 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
         except Exception as e:
             logger.exception(f"Error in enricher worker: {str(e)}")
             await asyncio.sleep(5)  # Sleep longer on errors
+    keeping.cancel()
 
 
 def start_enricher(config, db_manager: AsyncEnricherDb) -> Optional[asyncio.Task]:
