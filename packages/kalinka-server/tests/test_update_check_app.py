@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from kalinka_server import server, update_check
+from kalinka_server import release_notes, server, update_check
 from kalinka_server.config_model import KalinkaConfig
 from tests.app_harness import isolate_app, running
 
@@ -33,7 +33,11 @@ def github(monkeypatch, tmp_path):
         asked.append(repo)
         return _FEED
 
+    async def fetch_releases(repo):
+        return []
+
     monkeypatch.setattr(update_check, "_fetch_feed", fetch_feed)
+    monkeypatch.setattr(release_notes, "fetch_releases", fetch_releases)
     return asked
 
 
