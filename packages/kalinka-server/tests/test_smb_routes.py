@@ -298,7 +298,7 @@ async def test_custom_smb_ports_are_distinct_and_survive_the_handoff(client, tmp
 
 
 async def test_only_adoption_supplies_the_mount_login(client):
-    library = Mock()
+    library = SimpleNamespace(smb_folder=Mock())
     folder = library.smb_folder.return_value
     folder.location_status = AsyncMock(return_value=LocationStatus(holds=False))
     folder.adopt_smb = AsyncMock(return_value=None)
