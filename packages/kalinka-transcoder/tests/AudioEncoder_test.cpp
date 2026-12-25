@@ -2,6 +2,9 @@
 
 #include "TestAudio.h"
 
+#include <cmath>
+#include <numbers>
+
 namespace {
 std::vector<int32_t> ramp(size_t samples, unsigned bits) {
   std::vector<int32_t> out(samples);
@@ -73,4 +76,41 @@ TEST(WavEncoder, LeavesALengthItCannotStateOpen) {
       ->finish(tooLong);
   EXPECT_EQ(word(unknown, 40), 0xffffffffu);
   EXPECT_EQ(word(tooLong, 40), 0xffffffffu);
+}
+
+TEST(VorbisEncoder, KeepsTheSoundAndTheLength) {
+  constexpr size_t kFrames = 48000;
+  std::vector<int32_t> samples(kFrames * 2);
+  for (size_t i = 0; i < samples.size(); ++i)
+    samples[i] = int32_t(
+        1e9 * std::sin(2 * std::numbers::pi * 1000 * double(i / 2) / 48000));
+  const auto encoder = [] {
+    return makeEncoder(OutputCodec::Vorbis, {48000, 2, 24}, {});
+  };
+  const auto ogg = encode(*encoder(), samples);
+  EXPECT_EQ(ogg, encode(*encoder(), samples));
+
+  const auto decoded = decodeVorbis(ogg);
+  EXPECT_EQ(decoded.info.format.sampleRate, 48000u);
+  EXPECT_EQ(decoded.info.format.channels, 2u);
+  ASSERT_EQ(decoded.pcm.size(), samples.size() * 2);
+  double error = 0;
+  for (size_t i = 0; i < samples.size(); ++i) {
+    int16_t sample;
+    std::memcpy(&sample, decoded.pcm.data() + i * 2, 2);
+    error += std::pow((sample * 65536.0 - samples[i]) / 1e9, 2);
+  }
+  EXPECT_LT(std::sqrt(error / double(samples.size())), 0.02);
+}
+
+TEST(VorbisEncoder, CanBeAbandonedMidway) {
+  auto encoder = makeEncoder(OutputCodec::Vorbis, {44100, 1, 24}, {});
+  Bytes out;
+  encoder->encode(ramp(20002, 24), out);
+  EXPECT_FALSE(out.empty());
+}
+
+TEST(VorbisEncoder, RefusesARateVorbisCannotCarry) {
+  EXPECT_THROW(makeEncoder(OutputCodec::Vorbis, {768000, 2, 24}, {}),
+               std::runtime_error);
 }

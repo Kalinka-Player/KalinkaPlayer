@@ -377,6 +377,8 @@ def _open_message(
         request.source.smb.domain = source.account.domain
     request.output.media_type = output.media_type
     request.output.sample_rate_hz = output.sample_rate_hz or 0
+    request.output.max_sample_rate_hz = output.max_sample_rate_hz or 0
+    request.output.sample_rates_hz.extend(output.sample_rates_hz)
     request.output.channels = output.channels or 0
     request.output.bits_per_sample = output.bits_per_sample or 0
     request.output.dsd.pcm_rate = output.dsd.pcm_rate

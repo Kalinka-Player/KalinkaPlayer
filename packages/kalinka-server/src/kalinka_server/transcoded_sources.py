@@ -13,6 +13,7 @@ import logging
 from dataclasses import replace
 from typing import Callable, Optional
 
+from kalinka_plugin_sdk.datamodel import TranscodedFormat
 from kalinka_plugin_sdk.inputmodule import (
     DirectUrl,
     InputModule,
@@ -22,19 +23,18 @@ from kalinka_plugin_sdk.inputmodule import (
     TrackSource,
 )
 from kalinka_plugin_sdk.transcoder import (
-    DsdToPcm,
     TranscodeOutput,
     TranscodeRefused,
     TranscoderUnavailable,
     TranscodeSource,
 )
 
-from .config_model import TranscodeRate, TranscoderConfig
 from .content_urls import content_url
-from .media_formats import DASH, canonical_media_type
+from .media_formats import DASH, FLAC, OGG, WAV, canonical_media_type
 from .netutils import server_base_url
-from .stream_state import SignalPath, StreamInfo, StreamState
+from .stream_state import AudioFormatInfo, SignalPath, StreamInfo, StreamState
 from .transcoder_client import OpeningStream, TranscodedStream, TranscoderClient
+from .transcoding_settings import TranscodingSettings
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -42,6 +42,8 @@ logger = logging.getLogger(__name__.split(".")[-1])
 _LOCATE_TIMEOUT_S = 10.0
 # A seek to the very end still has this much to play.
 _LEFT_TO_PLAY_MS = 100
+#: The codec in each container the transcoder makes, and whether it keeps a depth.
+_CODECS = {FLAC: ("flac", True), WAV: ("pcm", True), OGG: ("vorbis", False)}
 
 
 class TranscodedRoute:
@@ -73,6 +75,14 @@ class TranscodedRoute:
         """The stream once its source is open; None when it cannot be."""
         return None if self._opening is None else await asyncio.shield(self._opening)
 
+    async def failed_within(self, seconds: float) -> bool:
+        """Whether it is known by then that there is no stream."""
+        try:
+            async with asyncio.timeout(seconds):
+                return await self.opened() is None
+        except TimeoutError:
+            return False
+
     def close(self) -> None:
         opening = self._opening
         if opening is None:
@@ -83,6 +93,21 @@ class TranscodedRoute:
             opening.add_done_callback(lambda _: self.close())
         else:
             _in_background(self._taken_in.aclose())
+
+    def sent_format(self) -> Optional[TranscodedFormat]:
+        """What the renderer is sent; None until the source is open."""
+        stream = self._stream()
+        if stream is None:
+            return None
+        codec, keeps_depth = _CODECS.get(stream.media_type, (None, True))
+        format = stream.output_format or AudioFormatInfo()
+        return TranscodedFormat(
+            mime_type=stream.media_type,
+            audio_codec=codec,
+            sample_rate=format.sample_rate,
+            channels=format.channels,
+            bits_per_sample=(format.bits_per_sample or None) if keeps_depth else None,
+        )
 
     def seekable_position(self, position_ms: int) -> Optional[int]:
         """``position_ms``, or the nearest one a new stream can start at; None
@@ -122,6 +147,7 @@ class TranscodedRoute:
         steps = [step for path in paths for step in path.steps]
         return replace(
             info,
+            as_received=info,
             format=stream.source_format or info.format,
             duration_ms=None if length is None else length + self._start_offset_ms,
             signal_path=(
@@ -141,18 +167,21 @@ class TranscodedRoute:
 class TranscodedSources:
     """The routes being served.
 
-    @param settings Read at every bind, so a change holds from the next track.
+    @param settings_for Takes a renderer id. Call :meth:`settings_changed`
+        after changing them.
     @param module_for The set-up input module of a name, or None.
     """
 
     def __init__(
         self,
         transcoder: TranscoderClient,
-        settings: Callable[[], TranscoderConfig],
+        settings_for: Callable[[str], TranscodingSettings],
         module_for: Callable[[str], Optional[InputModule]],
     ):
         self._transcoder = transcoder
-        self._settings = settings
+        self.settings_for = settings_for
+        self._observers: list[Callable[[], None]] = []
+        self._settings_observers: list[Callable[[str], None]] = []
         self._module_for = module_for
         self._routes: set[TranscodedRoute] = set()
 
@@ -160,22 +189,37 @@ class TranscodedSources:
     def available(self) -> bool:
         return self._transcoder.available
 
-    @property
-    def preferred_format(self) -> str:
-        return self._settings().format.media_type
-
-    def on_available_changed(self, callback: Callable[[], None]) -> None:
+    def on_changed(self, callback: Callable[[], None]) -> None:
+        """``callback`` runs when availability or settings change."""
         self._transcoder.on_available_changed(callback)
+        self._observers.append(callback)
+
+    def on_settings_changed(
+        self, callback: Callable[[str], None]
+    ) -> Callable[[], None]:
+        """``callback`` takes the renderer whose settings changed.
+
+        @return Ends that. Safe to repeat.
+        """
+        observers = self._settings_observers
+        observers.append(callback)
+        return lambda: observers.remove(callback) if callback in observers else None
+
+    def settings_changed(self, renderer_id: str) -> None:
+        for observer in list(self._observers):
+            observer()
+        for follow in list(self._settings_observers):
+            follow(renderer_id)
 
     async def bind(
         self,
         source: TrackSource,
-        media_type: str,
+        output: TranscodeOutput,
         server_addr: tuple[str, int],
         start_offset_ms: int = 0,
     ) -> TranscodedRoute:
-        """Start converting ``source`` to ``media_type`` from an offset on, and
-        be back once it can be read, before it is open.
+        """Start converting ``source`` to ``output`` from an offset on, and be
+        back once it can be read, before it is open.
 
         What stands in the way does not raise: the track may only be the next
         one. The renderer gets an address with nothing at it instead, and fails
@@ -184,7 +228,6 @@ class TranscodedSources:
         @param server_addr Where the renderer reaches this server, and so the
             transcoder too.
         """
-        output = _output(self._settings(), media_type)
         opening: OpeningStream | str
         try:
             async with asyncio.timeout(_LOCATE_TIMEOUT_S):
@@ -220,7 +263,16 @@ class TranscodedSources:
     async def _locate(
         self, source: TrackSource, server_addr: tuple[str, int]
     ) -> TranscodeSource:
-        """Where the transcoder reads it itself, rather than through here."""
+        """Where the transcoder reads it itself, rather than through here. A
+        disc's track is read from the disc, not from what its module cuts out."""
+        if image := source.disc_image:
+            disc = await self._locate(
+                TrackSource(source=image.asset, format=image.format), server_addr
+            )
+            return replace(
+                disc,
+                frame_range=(image.start_frame, image.end_frame, image.sample_rate_hz),
+            )
         where = source.source
         if isinstance(where, DirectUrl):
             return TranscodeSource(where.url, source.format)
@@ -247,19 +299,6 @@ class TranscodedSources:
         if info.smb is not None:
             return replace(served, uri=info.smb.url, account=info.smb.account)
         return served
-
-
-def _output(settings: TranscoderConfig, media_type: str) -> TranscodeOutput:
-    rate = settings.sample_rate
-    return TranscodeOutput(
-        media_type=media_type,
-        sample_rate_hz=None if rate is TranscodeRate.source else int(rate.value),
-        dsd=DsdToPcm(
-            pcm_rate=settings.dsd_pcm_rate.value,
-            filter=settings.dsd_filter.value,
-            gain=settings.dsd_gain_db.value,
-        ),
-    )
 
 
 _background: set[asyncio.Future] = set()

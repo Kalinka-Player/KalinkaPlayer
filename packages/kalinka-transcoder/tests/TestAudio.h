@@ -4,6 +4,7 @@
 #include "FlacStreamDecoder.h"
 #include "StateMonitor.h"
 #include "Transcode.h"
+#include "VorbisStreamDecoder.h"
 
 #include <gtest/gtest.h>
 #include <unistd.h>
@@ -91,6 +92,17 @@ inline Decoded decodeFlac(const std::string &path) {
 inline Decoded decodeFlac(const Bytes &flac) {
   ScratchDir dir;
   return decodeFlac(dir.write("out.flac", flac));
+}
+
+inline Decoded decodeVorbis(const Bytes &ogg) {
+  ScratchDir dir;
+  VorbisStreamDecoder decoder(1, 1 << 20);
+  const auto input =
+      std::make_shared<FileInputNode>(1, dir.write("out.ogg", ogg));
+  decoder.connectTo(input);
+  auto decoded = drain(decoder);
+  decoder.disconnect(input);
+  return decoded;
 }
 
 inline Bytes transcodeAll(const TranscodeRequest &request) {

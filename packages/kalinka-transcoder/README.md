@@ -15,11 +15,12 @@ with the renderer's.
 | | |
 |---|---|
 | Reads from | `http`, `https`, `file` and `smb` addresses, and MPEG-DASH over HTTP |
-| Puts out | FLAC (16 or 24 bits) or WAV (16, 24 or 32 bits), mono or stereo |
+| Puts out | FLAC (16 or 24 bits), WAV (16, 24 or 32 bits) or Ogg Vorbis (about 256 kbit/s), mono or stereo |
 | Converts | sample rate, bit depth, stereo to mono and back, DSD to PCM |
 
 Whatever is not asked for stays as the source has it, and audio that needs no
-converting comes out sample for sample. A track can start at an offset and stop
+converting comes out sample for sample, except as Vorbis. A sample rate can be
+fixed, an upper limit or one of a list. A track can start at an offset and stop
 after a given length, and can be one stretch of a longer FLAC or WAV file. DSD
 is converted with the same rate, filter and level choices as in the renderer.
 All of this is asked for per track, and nothing is kept between tracks.
@@ -45,8 +46,8 @@ track. The transcoder answers `Accepted` at once with the path of the stream,
 which can be read from then on: a reader who comes early waits. It opens the
 source, starts decoding and buffering it, and answers `Opened` with the formats
 going in and out, the duration and the signal path: every step the samples are
-taken through. A source that cannot be
-read or converted is refused, with the reason. Reading the stream is a plain
+taken through, then the stream as it is sent. A source that cannot be read or
+converted is refused, with the reason. Reading the stream is a plain
 `GET`:
 
 - The first `GET` takes the audio already buffered. Each later one runs the

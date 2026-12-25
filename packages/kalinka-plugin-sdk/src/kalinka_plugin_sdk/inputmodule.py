@@ -136,6 +136,8 @@ class TrackSource(BaseModel):
         disc_image (DiscImage): SDK 3.29. An alternative for renderers that can
             seek and stop at exact frame boundaries. The ordinary source
             must still play just this track on older renderers.
+        sample_rate (Optional[int]): SDK 3.30. In Hz. When left out, the play
+            queue takes the Track's if the module has ``FIXED_TRACK_FORMAT``.
     """
 
     source: ModuleAsset | DirectUrl | SmbUrl | LiveAudioRef
@@ -145,6 +147,7 @@ class TrackSource(BaseModel):
     timeline_offset_ms: NonNegativeInt = 0
     live_policy: Optional[LivePolicy] = None
     disc_image: Optional[DiscImage] = None
+    sample_rate: Optional[PositiveInt] = None
 
     @model_validator(mode="after")
     def _offset_only_when_sequential(self) -> "TrackSource":

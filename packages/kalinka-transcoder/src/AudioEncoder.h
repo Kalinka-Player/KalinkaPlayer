@@ -26,7 +26,7 @@ public:
 };
 
 /**
- * @param frames The stream's length, stated in its header when known.
+ * @param frames The stream's length, if known.
  * @throws std::runtime_error for a format @p codec cannot carry.
  */
 std::unique_ptr<AudioEncoder> makeEncoder(OutputCodec codec,

@@ -419,6 +419,11 @@ converts it otherwise; it never sends DoP. DSD chosen for conversion leaves
 the container as `DSD_RAW`, a format no device is opened in, so a DAC's own
 `DSD_U8` passes the converter untouched.
 
+The Core now has DSD converted by the transcoder, and leaves the rate, filter
+and gain out of the settings page of a renderer that sends
+`Capabilities.dsd_output`. The converter here still serves an older Core, and a
+track the transcoder is not there for.
+
 Phase 2. The first six settings are implemented.
 
 | Path | Type | Values | Default | Apply cost | Importance |

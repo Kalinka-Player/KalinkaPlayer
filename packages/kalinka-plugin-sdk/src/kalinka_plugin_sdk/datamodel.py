@@ -952,6 +952,17 @@ class PlayerStateEnum(str, Enum):
     ERROR = "ERROR"
 
 
+class TranscodedFormat(BaseModel):
+    """SDK 3.30. The format the server's transcoder sends a track in."""
+
+    mime_type: str
+    audio_codec: Optional[str] = None
+    sample_rate: int = 0
+    channels: int = 0
+    #: None for a lossy codec, which keeps no depth.
+    bits_per_sample: Optional[int] = None
+
+
 class PlaybackState(BaseModel):
     """
     Complete state information for the audio player.
@@ -969,6 +980,11 @@ class PlaybackState(BaseModel):
         mime_type (Optional[str]): MIME type of the audio stream
         audio_codec (Optional[str]): SDK 3.19. Encoded audio codec for display,
             when known, separately from the source MIME type/container.
+        transcoded (Optional[TranscodedFormat]): SDK 3.30. What the renderer is
+            sent while the server transcodes the track; the fields above stay
+            those of the original. In the signal path the step of kind
+            ``encode`` ends the transcoder's part. None when it is not
+            transcoded, or not open yet.
         stream_url (Optional[str]): Where the renderer is fetching the current
             stream from, as it was handed over. Absent while nothing is loaded.
         play_id (Optional[str]): SDK 3.23. Identifies this play of the current
@@ -988,6 +1004,7 @@ class PlaybackState(BaseModel):
     audio_info: Optional[AudioInfo] = None
     mime_type: Optional[str] = None
     audio_codec: Optional[str] = None
+    transcoded: Optional[TranscodedFormat] = None
     stream_url: Optional[str] = None
     play_id: Optional[str] = None
     timestamp_ns: NonNegativeInt = 0

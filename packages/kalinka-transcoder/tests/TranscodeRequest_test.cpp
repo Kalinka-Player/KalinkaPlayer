@@ -52,6 +52,31 @@ TEST(TranscodeRequest, CarriesWhatWasAskedFor) {
   EXPECT_EQ(request->output.bits, 32u);
 }
 
+TEST(TranscodeRequest, TakesEveryMediaTypeItNames) {
+  for (const auto codec :
+       {OutputCodec::Flac, OutputCodec::Wav, OutputCodec::Vorbis}) {
+    auto open = opening("file:///a.flac");
+    open.mutable_output()->set_media_type(mediaTypeOf(codec));
+    open.mutable_output()->set_max_sample_rate_hz(48000);
+    const auto request = parseTranscode(open);
+    ASSERT_TRUE(request) << request.error();
+    EXPECT_EQ(request->output.codec, codec);
+    EXPECT_EQ(request->output.maxSampleRate, 48000u);
+  }
+}
+
+TEST(TranscodeRequest, ADeviceMayTakeMoreThanIsEverMade) {
+  auto open = opening("file:///a.flac");
+  auto &output = *open.mutable_output();
+  output.set_max_sample_rate_hz(3072000);
+  for (const unsigned rate : {48000u, 3072000u})
+    output.add_sample_rates_hz(rate);
+  const auto request = parseTranscode(open);
+  ASSERT_TRUE(request) << request.error();
+  EXPECT_EQ(request->output.maxSampleRate, 768000u);
+  EXPECT_EQ(request->output.sampleRates, std::vector{48000u});
+}
+
 TEST(TranscodeRequest, TakesTheRenderersDsdSettings) {
   auto open = opening("file:///a.dsf", "audio/dsd");
   const auto unset = parseTranscode(open);
@@ -112,10 +137,11 @@ TEST(TranscodeRequest, RefusesOutputsNoEncoderMakes) {
     change(*open.mutable_output());
     return !parseTranscode(open);
   };
-  EXPECT_TRUE(refused([](auto &out) { out.set_media_type("audio/ogg"); }));
+  EXPECT_TRUE(refused([](auto &out) { out.set_media_type("audio/mpeg"); }));
   EXPECT_TRUE(refused([](auto &out) { out.set_media_type(""); }));
   EXPECT_TRUE(refused([](auto &out) { out.set_sample_rate_hz(1); }));
   EXPECT_TRUE(refused([](auto &out) { out.set_sample_rate_hz(1000000); }));
+  EXPECT_TRUE(refused([](auto &out) { out.set_max_sample_rate_hz(1); }));
   EXPECT_TRUE(refused([](auto &out) { out.set_channels(3); }));
   EXPECT_TRUE(refused([](auto &out) { out.set_bits_per_sample(20); }));
   EXPECT_TRUE(refused([](auto &out) { out.set_bits_per_sample(32); }));

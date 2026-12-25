@@ -18,7 +18,7 @@ std::optional<unsigned> stated(uint32_t value) {
 }
 
 std::optional<OutputCodec> codecOf(std::string_view mediaType) {
-  for (const auto codec : {OutputCodec::Flac, OutputCodec::Wav})
+  for (const auto codec : {OutputCodec::Flac, OutputCodec::Wav, OutputCodec::Vorbis})
     if (mediaType == mediaTypeOf(codec))
       return codec;
   return std::nullopt;
@@ -49,7 +49,15 @@ const std::vector<std::string> &sourceSchemes() {
 }
 
 const char *mediaTypeOf(OutputCodec codec) {
-  return codec == OutputCodec::Flac ? "audio/flac" : "audio/wav";
+  switch (codec) {
+  case OutputCodec::Flac:
+    return "audio/flac";
+  case OutputCodec::Vorbis:
+    return "audio/ogg";
+  case OutputCodec::Wav:
+    break;
+  }
+  return "audio/wav";
 }
 
 std::expected<TranscodeRequest, std::string>
@@ -95,15 +103,24 @@ parseTranscode(const kalinka::transcoder::v1::Open &open) {
                     stated(wanted.sample_rate_hz()),
                     stated(wanted.channels()),
                     stated(wanted.bits_per_sample()),
-                    {}};
+                    {},
+                    stated(wanted.max_sample_rate_hz())};
   try {
     request.output.dsd = dsdConversion(wanted.dsd());
   } catch (const std::invalid_argument &error) {
     return std::unexpected(std::string("Unsupported output: ") + error.what());
   }
-  const auto &output = request.output;
-  if (output.sampleRate &&
-      (*output.sampleRate < kMinRate || *output.sampleRate > kMaxRate))
+  auto &output = request.output;
+  // A device may take more than is ever made here.
+  if (output.maxSampleRate)
+    output.maxSampleRate = std::min(*output.maxSampleRate, kMaxRate);
+  for (const unsigned rate : wanted.sample_rates_hz())
+    if (rate >= kMinRate && rate <= kMaxRate)
+      output.sampleRates.push_back(rate);
+  const auto carried = [](std::optional<unsigned> rate) {
+    return !rate || (*rate >= kMinRate && *rate <= kMaxRate);
+  };
+  if (!carried(output.sampleRate) || !carried(output.maxSampleRate))
     return std::unexpected("Unsupported output sample rate");
   if (output.channels && *output.channels > 2)
     return std::unexpected("Unsupported output channel count");

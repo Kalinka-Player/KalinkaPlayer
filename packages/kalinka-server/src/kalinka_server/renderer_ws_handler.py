@@ -118,6 +118,13 @@ def _capabilities(capabilities: pb.Capabilities) -> RendererCapabilities:
             if capabilities.HasField("output_device")
             else None
         ),
+        output_rates=tuple(capabilities.output_rates_hz),
+        accepted_rates=tuple(capabilities.accepted_rates_hz),
+        dsd_rates=(
+            tuple(capabilities.dsd_output.rates_hz)
+            if capabilities.HasField("dsd_output")
+            else None
+        ),
     )
 
 

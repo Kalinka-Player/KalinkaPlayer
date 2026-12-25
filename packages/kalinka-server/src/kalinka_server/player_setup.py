@@ -1158,7 +1158,7 @@ async def setup(
     arbiter = PlaybackArbiter(playqueue_eventbus)
     repackaged = RepackagedSources(modules.set_up_input_module)
     transcoded = TranscodedSources(
-        transcoder, lambda: config.transcoder, modules.set_up_input_module
+        transcoder, renderer_prefs.transcoding, modules.set_up_input_module
     )
     player_context = PlayerContext(
         playqueue_eventbus=playqueue_eventbus,

@@ -138,12 +138,13 @@ int main(int argc, char **argv) {
   auto capabilities = std::make_shared<CapabilityService>(
       std::vector<std::shared_ptr<const CapabilitySource>>{player,
                                                            outputDevice});
-  // Weak: the service already holds the watch as one of its sources.
-  outputDevice->start(
-      [weak = std::weak_ptr<CapabilityService>(capabilities)] {
-        if (const auto service = weak.lock())
-          service->refresh();
-      });
+  // Weak: the service already holds both as its sources.
+  const auto restate = [weak = std::weak_ptr<CapabilityService>(capabilities)] {
+    if (const auto service = weak.lock())
+      service->refresh();
+  };
+  outputDevice->start(restate);
+  player->onSessionVolume(restate);
   RendererServices services{
       std::make_shared<SessionManager>(
           ioc, std::chrono::seconds(opts.sessionGraceSeconds), player),

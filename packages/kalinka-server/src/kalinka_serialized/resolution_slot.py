@@ -49,6 +49,12 @@ class ResolutionSlot:
         self._task = asyncio.create_task(make_coro(gen))
         return gen
 
+    async def ended(self) -> None:
+        """Returns once the operation in flight now is over, whether applied,
+        failed or cancelled."""
+        if self._task is not None:
+            await asyncio.wait({self._task})
+
     def supersede(self) -> None:
         """Fence any queued continuation and cancel the in-flight task."""
         self._gen += 1

@@ -21,7 +21,7 @@ import hashlib
 import logging
 import re
 from pathlib import Path
-from typing import Awaitable, Callable, Mapping
+from typing import Awaitable, Callable, Mapping, Optional
 
 from .renderer_core_settings import DEVICE_MODULE_PATH
 from .renderer_prefs import RendererPreferences, RendererSettingsCopy
@@ -137,9 +137,12 @@ class LocalRendererSettings:
         self._lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
 
-    def ready(self, renderer_id: str) -> None:
-        """The renderer has been welcomed and can answer settings requests."""
-        self._spawn(renderer_id, self._reconcile)
+    def ready(self, renderer_id: str) -> Optional[asyncio.Task]:
+        """The renderer has been welcomed and can answer settings requests.
+
+        @return The work this starts; None for a renderer that needs none.
+        """
+        return self._spawn(renderer_id, self._reconcile)
 
     def changed(self, renderer_id: str) -> None:
         """The renderer's settings were changed through this Core."""
@@ -160,12 +163,15 @@ class LocalRendererSettings:
             and record.kind == "native"
         )
 
-    def _spawn(self, renderer_id: str, work: Callable[[str], Awaitable[None]]) -> None:
+    def _spawn(
+        self, renderer_id: str, work: Callable[[str], Awaitable[None]]
+    ) -> Optional[asyncio.Task]:
         if not self._connected_here(renderer_id):
-            return
+            return None
         task = asyncio.create_task(self._serialised(renderer_id, work))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     async def _serialised(
         self, renderer_id: str, work: Callable[[str], Awaitable[None]]

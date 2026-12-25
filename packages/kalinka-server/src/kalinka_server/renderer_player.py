@@ -27,10 +27,11 @@ import asyncio
 import inspect
 import logging
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable, Optional
 
 from kalinka_plugin_sdk.direct_playback import OutputUnavailable
+from kalinka_plugin_sdk.datamodel import TranscodedFormat
 from kalinka_plugin_sdk.inputmodule import DiscImage, TrackSource
 from kalinka_plugin_sdk.live_audio import LiveAudioRef
 
@@ -87,6 +88,18 @@ PLAYING_STATES = (
 )
 
 
+@dataclass(frozen=True)
+class OutdatedStreams:
+    """What is no longer sent as the conversion settings ask."""
+
+    #: The playing stream, and where to play it again from; None when it is up
+    #: to date, or cannot start there.
+    playing: Optional[int]
+    position_ms: int
+    #: Those behind it.
+    queued: frozenset[int]
+
+
 class RendererPlayer:
 
     def __init__(
@@ -110,6 +123,16 @@ class RendererPlayer:
         # one after it, which waits until the renderer has come to that.
         self._announced: Optional[int] = None
         self._seek_once_announced: Optional[int] = None
+        # Likewise for conversion settings that changed before it was.
+        self._reconvert_once_announced = False
+        self._outdated: Optional[Callable[[OutdatedStreams], Any]] = None
+        # The last stream that was reported to play or to be paused.
+        self._heard: Optional[int] = None
+        self._unfollow = (
+            transcoded.on_settings_changed(self._follow_conversion_settings)
+            if transcoded is not None
+            else lambda: None
+        )
         self._live_input = False
         # Whether a source is on its way to the session, which may take seconds.
         self._delivering = False
@@ -167,6 +190,11 @@ class RendererPlayer:
         that cannot play the track again says so with decline_resume()."""
         self._interrupted = callback
 
+    def on_outdated(self, callback: Callable[[OutdatedStreams], Any]) -> None:
+        """Called when the conversion settings ask for streams to be sent anew.
+        An async callback runs on its own."""
+        self._outdated = callback
+
     def decline_resume(self) -> bool:
         """The owner cannot play again what was cut short. While the session
         it was cut short on is still held, report the stop it was spared, and
@@ -188,6 +216,13 @@ class RendererPlayer:
         with the renderer's close reason, or None after the idle timeout. Not
         called for a close resumed through on_interrupted()."""
         self._session_lost = callback
+
+    def transcoded_format(
+        self, stream_id: Optional[int]
+    ) -> Optional[TranscodedFormat]:
+        """What the renderer is sent of a transcoded stream; None for others."""
+        route = self._transcoded_route(stream_id)
+        return route.sent_format() if route is not None else None
 
     def append(
         self, stream_id: int, source: TrackSource, start_offset_ms: int = 0
@@ -217,6 +252,7 @@ class RendererPlayer:
 
     async def shutdown(self) -> None:
         """Drop the session and stop the sender; the monitor is the caller's."""
+        self._unfollow()
         self._release_streams()
         tasks = (self._release_task, self._sender_task)
         self._release_task = None
@@ -343,12 +379,84 @@ class RendererPlayer:
         elif op == "seek":
             stream_id = next(iter(self._streams), None)
             route = self._transcoded_route(stream_id)
-            if route is None or self._interrupted is None:
+            if route is None and self._resume_at is not None:
+                self._hold_at(args[0])
+            elif route is None or self._interrupted is None:
                 await session.seek(args[0])
             elif stream_id != self._announced:
                 self._seek_once_announced = args[0]
             else:
                 self._seek_transcoded(route, args[0])
+        elif op == "reconvert":
+            self._reconvert()
+
+    def _follow_conversion_settings(self, renderer_id: str) -> None:
+        if renderer_id == self._held_renderer_id():
+            self.reconvert()
+
+    def reconvert(self) -> None:
+        """Compare what is sent with the conversion settings again, and report
+        what no longer matches through on_outdated()."""
+        if self._session is not None:
+            self._submit("reconvert")
+
+    def _reconvert(self) -> None:
+        """Have the owner send anew what the settings now ask for otherwise:
+        the playing track from where it is, a paused one once it resumes."""
+        renderer_id = self._held_renderer_id()
+        if renderer_id is None or self._outdated is None:
+            return
+        if not self._session.connected:
+            # It may be playing on; the snapshot on resume says so.
+            self._reconvert_once_announced = True
+            return
+        outdated = {
+            stream_id
+            for stream_id, delivery in self._streams.items()
+            if self._routes.outdated(delivery, renderer_id)
+        }
+        current = next(iter(self._streams), None)
+        restart_at = None
+        if current in outdated:
+            if current != self._announced:
+                self._reconvert_once_announced = True
+                return
+            outdated.remove(current)
+            position_ms = self._restart_position(current)
+            if self._last_state.state in PLAYING_STATES:
+                restart_at = position_ms
+            elif (
+                self._last_state.state is AudioGraphNodeState.PAUSED
+                and position_ms is not None
+            ):
+                self._hold_at(position_ms)
+                return
+        if restart_at is None and not outdated:
+            return
+        result = self._outdated(
+            OutdatedStreams(
+                None if restart_at is None else current,
+                restart_at or 0,
+                frozenset(outdated),
+            )
+        )
+        if inspect.isawaitable(result):
+            detach(result)
+
+    def _restart_position(self, stream_id: int) -> Optional[int]:
+        """Where to play it again from; None when it cannot start there."""
+        # Until it plays, a renderer may say 0 wherever it is to start.
+        if self._heard != stream_id:
+            position_ms = self._streams[stream_id].begun_at_ms
+        else:
+            position_ms = self._last_state.position_at(time.monotonic_ns())
+        route = self._transcoded_route(stream_id)
+        if route is not None:
+            return route.seekable_position(position_ms)
+        info = self._last_state.stream_info
+        endless = info is None or info.duration_ms is None
+        # A radio station has no place to start from but its present.
+        return None if self._heard == stream_id and endless else position_ms
 
     def _transcoded_route(self, stream_id: Optional[int]) -> Optional[TranscodedRoute]:
         delivery = self._streams.get(stream_id)
@@ -364,8 +472,11 @@ class RendererPlayer:
         if self._last_state.state in PLAYING_STATES:
             self._resume(position_ms)
             return
-        if self._last_state.state is not AudioGraphNodeState.PAUSED:
-            return
+        if self._last_state.state is AudioGraphNodeState.PAUSED:
+            self._hold_at(position_ms)
+
+    def _hold_at(self, position_ms: int) -> None:
+        """Stay paused, to be played again from there on resume."""
         self._resume_at = position_ms
         self._publish(
             replace(
@@ -373,13 +484,16 @@ class RendererPlayer:
             )
         )
 
-    def _seek_as_announced(self) -> None:
-        """Carry out the seek that waited for the stream now announced."""
-        target_ms = self._seek_once_announced
-        if target_ms is None or self._announced != next(iter(self._streams), None):
+    def _catch_up_as_announced(self) -> None:
+        """Carry out what waited for the stream now announced."""
+        if self._announced != next(iter(self._streams), None):
             return
-        self._seek_once_announced = None
-        self._seek_transcoded(self._transcoded_route(self._announced), target_ms)
+        target_ms, self._seek_once_announced = self._seek_once_announced, None
+        outdated, self._reconvert_once_announced = self._reconvert_once_announced, False
+        if target_ms is not None:
+            self._seek_transcoded(self._transcoded_route(self._announced), target_ms)
+        elif outdated:
+            self._reconvert()
 
     def retain_live_input(self, active: bool) -> None:
         self._live_input = active
@@ -395,6 +509,7 @@ class RendererPlayer:
         """Stop serving what was bound for one stream, or for all of them."""
         if stream_id is None or stream_id == next(iter(self._streams), None):
             self._resume_at = self._seek_once_announced = None
+            self._reconvert_once_announced = False
         for key in list(self._streams) if stream_id is None else [stream_id]:
             delivery = self._streams.pop(key, None)
             if delivery is not None:
@@ -570,6 +685,12 @@ class RendererPlayer:
         if translated is None:
             return
         translated = self._as_of_the_track(translated)
+        # A snapshot need not name the stream; it is then the one already heard.
+        if translated.stream_id is not None and translated.state in (
+            AudioGraphNodeState.STREAMING,
+            AudioGraphNodeState.PAUSED,
+        ):
+            self._heard = translated.stream_id
         if change is StateChange.SNAPSHOT:
             if (
                 route is not None
@@ -591,20 +712,19 @@ class RendererPlayer:
                 self._record(translated)
             else:
                 self._publish(translated)
-            self._seek_as_announced()
+            self._catch_up_as_announced()
             return
         if change is StateChange.PLAYBACK:
             if translated.interrupted and self._resumable():
                 self._resume_on_this_session()
                 return
             self._publish(translated)
-            self._seek_as_announced()
+            self._catch_up_as_announced()
 
     def _as_of_the_track(self, state: StreamState) -> StreamState:
         route = self._transcoded_route(state.stream_id)
-        if route is None:
-            return state
-        state = route.seen_from_track(state)
+        if route is not None:
+            state = route.seen_from_track(state)
         if self._resume_at is not None and state.state is AudioGraphNodeState.PAUSED:
             return replace(state, position=self._resume_at)
         return state

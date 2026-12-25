@@ -55,7 +55,7 @@ from .output_capabilities import OutputCapabilityTracker
 from .output_device_router import OutputDeviceRouter
 from .playback_arbiter import PlaybackArbiter
 from .playback_view import to_audio_info, to_play_id, to_state_name
-from .renderer_player import RendererPlayer
+from .renderer_player import OutdatedStreams, RendererPlayer
 from .renderer_registry import RendererRegistry, RendererUnavailable
 from .renderer_sessions import (
     CloseReason,
@@ -530,6 +530,7 @@ class HolderSession:
             transcoded=self._transcoded,
         )
         player.on_interrupted(self._replay)
+        player.on_outdated(self._send_anew)
         player.on_session_lost(self._on_session_lost)
         return player
 
@@ -577,6 +578,19 @@ class HolderSession:
         if queued is not None:
             await self.set_next(queued.source, queued.track)
 
+    async def _send_anew(self, outdated: OutdatedStreams) -> None:
+        """The conversion settings changed for these."""
+        if self._ended:
+            return
+        if outdated.playing is not None:
+            self._follow_to(outdated.playing)
+            if outdated.playing == self._stream_id:
+                await self._replay(outdated.position_ms)
+            return
+        queued = self._queued
+        if queued is not None and queued.stream_id in outdated.queued:
+            await self.set_next(queued.source, queued.track)
+
     async def _on_session_lost(self, reason: Optional[CloseReason]) -> None:
         if (
             self._live_source is not None
@@ -618,22 +632,27 @@ class HolderSession:
             await self._player.shutdown()
         self._monitor.stop()
 
+    def _follow_to(self, stream_id: Optional[int]) -> None:
+        """Take up the queued source if that is what plays now."""
+        queued = self._queued
+        if queued is None or stream_id != queued.stream_id:
+            return
+        previous = self._stream_id
+        self._stream_id = queued.stream_id
+        self._source, self._track = queued.source, queued.track
+        self._timeline_offset_ms = queued.source.timeline_offset_ms
+        self._queued = None
+        if previous is not None:
+            self._player.remove(previous)
+        self._bridge.send("on_next_started", queued.track)
+
     async def _consume(self) -> None:
         async for state in self._monitor:
             if self._ended:
                 continue
             if self._live_source is not None and self._live_paused:
                 continue  # Queue-clear acknowledgements must not erase PAUSED.
-            queued = self._queued
-            if queued is not None and state.stream_id == queued.stream_id:
-                previous = self._stream_id
-                self._stream_id = queued.stream_id
-                self._source, self._track = queued.source, queued.track
-                self._timeline_offset_ms = queued.source.timeline_offset_ms
-                self._queued = None
-                if previous is not None:
-                    self._player.remove(previous)
-                self._bridge.send("on_next_started", queued.track)
+            self._follow_to(state.stream_id)
             if state.stream_id is not None and state.stream_id != self._stream_id:
                 continue
             if state.state is AudioGraphNodeState.SOURCE_CHANGED:
@@ -693,6 +712,7 @@ class HolderSession:
             audio_info=to_audio_info(state.stream_info),
             mime_type=media.format if media else None,
             audio_codec=media.audio_codec if media else None,
+            transcoded=self._player.transcoded_format(self._stream_id),
             stream_url=self._player.stream_uri(self._stream_id),
             play_id=to_play_id(state.state, self._stream_id),
             timestamp_ns=time.monotonic_ns(),

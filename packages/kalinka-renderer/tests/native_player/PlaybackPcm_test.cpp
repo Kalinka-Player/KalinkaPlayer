@@ -205,6 +205,22 @@ TEST_F(Iec958PlaybackTest, S32ContainersOnlyCarry24SignificantBits) {
     EXPECT_LE(format.bitsPerSample, 24u);
 }
 
+TEST_F(Iec958PlaybackTest, AlsasOwnResamplingIsToldFromWhatTheCardPlays) {
+  std::ofstream(directory / "alsa.conf") << R"(
+    pcm.fixed48 {
+      type plug
+      slave { pcm { type null } rate 48000 format S16_LE }
+    }
+  )";
+  snd_config_update_free_global();
+  const auto caps = probeOutput("fixed48");
+  ASSERT_FALSE(caps.formats.empty());
+  for (const auto &format : caps.formats)
+    EXPECT_EQ(format.sampleRate, 48000u);
+  for (const unsigned rate : {12000u, 24000u, 44100u, 192000u})
+    EXPECT_TRUE(std::ranges::contains(caps.acceptedRates, rate)) << rate;
+}
+
 TEST_F(Iec958PlaybackTest, DirectHdmiSkipsControlsLeftBehindBySoftVolume) {
   EXPECT_TRUE(reachesTheCardItself("hdmi:CARD=0"));
   EXPECT_FALSE(reachesTheCardItself("framed"));

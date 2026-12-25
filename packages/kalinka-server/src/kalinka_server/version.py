@@ -430,6 +430,15 @@ def get_version() -> str:
 # here. `current_version` is null while it is not installed. The fields of the
 # renderer, supervisor and web player stay for clients that predate the list; a
 # new package gets none.
+# Also 0.32: GET /renderer/{id}/config has a `core.transcoder` section. A field
+# may carry `active_when`, {path, values}: show it disabled unless the field at
+# `path`, staged edits included, has one of `values`. `heading` on a field starts
+# a group under that title. `help_details` may use "- " lists and whole-line
+# bold as headings. The renderer's own settings for converting DSD are left out
+# for one that leaves the conversion to the server.
+# Also 0.32: a playback state carries `transcoded` while the server transcodes the
+# track: {mime_type, audio_codec, sample_rate, channels, bits_per_sample} as the
+# renderer is sent it, null otherwise. The other fields stay the original's.
 REST_API_VERSION = "0.32"
 
 

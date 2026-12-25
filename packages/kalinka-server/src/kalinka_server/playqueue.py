@@ -51,7 +51,7 @@ from kalinka_plugin_sdk.api import PlayQueueController, EventEmitter
 
 from .playback_arbiter import PlaybackArbiter
 from .playback_view import to_audio_info, to_play_id, to_state_name
-from .renderer_player import PLAYING_STATES, RendererPlayer
+from .renderer_player import PLAYING_STATES, OutdatedStreams, RendererPlayer
 from .stream_state import (
     AudioGraphNodeState,
     StateMonitor,
@@ -191,7 +191,7 @@ class PlayQueueImpl(PlayQueueController):
         self._decoding = self._renderer_decoding()
         renderer_registry.add_observer(self._renderer_may_have_changed)
         if transcoded is not None:
-            transcoded.on_available_changed(self._renderer_may_have_changed)
+            transcoded.on_changed(self._renderer_may_have_changed)
 
         # Single in-flight source resolution; see "Off-lane source resolution" below.
         self._resolution = ResolutionSlot()
@@ -569,13 +569,17 @@ class PlayQueueImpl(PlayQueueController):
 
     def _renderer_decoding(self):
         """The renderer a track would be sent to, what it says it decodes, and
-        whether what it does not can be transcoded."""
+        its transcoding mode, None without a transcoder."""
         renderer_id = self._track_player.renderer_id or self._registry.active_id()
         record = self._registry.get(renderer_id) if renderer_id else None
         capabilities = record.capabilities if record is not None else None
         formats = capabilities.formats if capabilities is not None else None
-        transcoded = self._transcoded is not None and self._transcoded.available
-        return renderer_id, formats, transcoded
+        transcoding = (
+            self._transcoded.settings_for(renderer_id).mode
+            if renderer_id and self._transcoded and self._transcoded.available
+            else None
+        )
+        return renderer_id, formats, transcoding
 
     def _renderer_may_have_changed(self) -> None:
         decoding = self._renderer_decoding()
@@ -665,6 +669,7 @@ class PlayQueueImpl(PlayQueueController):
         )
         player.on_interrupted(self._resume_interrupted)
         player.on_session_lost(lambda reason: self._session_lost(player, reason))
+        player.on_outdated(self._send_anew)
         return player
 
     def _session_lost(
@@ -1088,6 +1093,7 @@ class PlayQueueImpl(PlayQueueController):
             audio_info=to_audio_info(stream_state.stream_info),
             mime_type=self.current_format,
             audio_codec=self.current_audio_codec,
+            transcoded=self._track_player.transcoded_format(self.current_stream_id),
             stream_url=self._track_player.stream_uri(self.current_stream_id),
             play_id=to_play_id(stream_state.state, self.current_stream_id),
             timestamp_ns=time.monotonic_ns(),
@@ -1306,6 +1312,13 @@ class PlayQueueImpl(PlayQueueController):
                     index,
                 )
                 return None, "This source plays only through its own plugin"
+            if source.sample_rate is None and track.sample_rate:
+                source = source.model_copy(
+                    update={
+                        "sample_rate": track.sample_rate,
+                        "audio_codec": source.audio_codec or track.audio_codec,
+                    }
+                )
             refusal = self._track_player.unplayable_reason(source)
             if refusal is not None:
                 logger.warning(
@@ -1480,6 +1493,39 @@ class PlayQueueImpl(PlayQueueController):
         except asyncio.CancelledError:
             logger.debug("Prefetch timer cancelled")
             raise
+
+    @serialised
+    async def _send_anew(self, outdated: OutdatedStreams) -> None:
+        """The conversion settings changed: play the current track again from
+        where it is, and fetch the next one again. A track still being resolved
+        to play in their place gets the new settings as it is, but may turn out
+        not to play."""
+        if self._resolution.active and not self._resolution.is_current(
+            self._prefetch_generation
+        ):
+            detach(self._reconvert_once_resolved())
+            return
+        if outdated.playing is not None:
+            if self._prepared_index_of(outdated.playing) is not None:
+                self._adopt_source(outdated.playing)
+            if self.current_stream_id == outdated.playing:
+                await self._retry_current_track_async(outdated.position_ms)
+            return
+        dropped = [
+            index
+            for index, (_, stream_id) in self.prepared_tracks.items()
+            if stream_id in outdated.queued
+        ]
+        for index in dropped:
+            _, stream_id = self.prepared_tracks.pop(index)
+            self._track_player.remove(stream_id)
+        if dropped:
+            self._cancel_prefetch_timer()
+            self._prefetch_task = asyncio.create_task(self._play_next_track_async())
+
+    async def _reconvert_once_resolved(self) -> None:
+        await self._resolution.ended()
+        self._track_player.reconvert()
 
     def _next_index(self) -> int:
         """The index that should play after the current track, honoring the

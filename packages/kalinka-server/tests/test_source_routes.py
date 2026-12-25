@@ -3,12 +3,15 @@
 from types import SimpleNamespace
 
 import pytest
+from kalinka_plugin_sdk.direct_playback import OutputCapabilities
 from kalinka_plugin_sdk.inputmodule import DirectUrl, ModuleAsset, SmbUrl, TrackSource
-from kalinka_server.config_model import TranscoderConfig
+from kalinka_plugin_sdk.transcoder import TranscodeRefused
 from kalinka_server.media_formats import MediaFormat, PlayableFormats
+from kalinka_server.renderer_capabilities import RendererCapabilities
 from kalinka_server.renderer_registry import RendererUnavailable
 from kalinka_server.source_routes import Delivery, SourceRoutes
 from kalinka_server.transcoded_sources import TranscodedSources
+from kalinka_server.transcoding_settings import TranscodeMode, TranscodingSettings
 
 from .fake_transcoder import FakeTranscoder
 
@@ -21,9 +24,9 @@ def registry(server_addr=("10.0.0.1", 8000)):
     record = SimpleNamespace(
         friendly_name="Kitchen",
         server_addr=server_addr,
-        capabilities=SimpleNamespace(
+        capabilities=RendererCapabilities(
+            OutputCapabilities(),
             formats=PlayableFormats((MediaFormat("audio/flac"),)),
-            output=SimpleNamespace(live_pcm=0),
         ),
     )
     return {"r": record}
@@ -37,7 +40,7 @@ async def test_what_the_renderer_plays_goes_out_as_it_is():
 
 async def test_a_transcoded_stream_starts_at_the_offset_itself():
     transcoder = FakeTranscoder()
-    sources = TranscodedSources(transcoder, TranscoderConfig, {}.get)
+    sources = TranscodedSources(transcoder, lambda _: TranscodingSettings(), {}.get)
     routes = SourceRoutes(registry(), transcoded=sources)
 
     assert routes.unplayable_reason(MP3, "r") is None
@@ -47,6 +50,37 @@ async def test_a_transcoded_stream_starts_at_the_offset_itself():
     assert delivery.start_offset_ms == 0
     ((source, _),) = transcoder.opened
     assert source.start_offset_ms == 1500
+
+
+@pytest.mark.parametrize("mode", TranscodeMode)
+async def test_each_renderers_own_settings_decide(mode):
+    transcoder = FakeTranscoder()
+    settings = {"r": TranscodingSettings(mode=mode)}
+    sources = TranscodedSources(transcoder, settings.__getitem__, {}.get)
+    routes = SourceRoutes(registry(), transcoded=sources)
+
+    played = await routes.deliver(MP3, "r")
+    assert bool(played.transcoded) is (mode is not TranscodeMode.disabled)
+    playable = TrackSource(source=DirectUrl(url="http://h/a.flac"), format="flac")
+    assert bool((await routes.deliver(playable, "r")).transcoded) is (
+        mode is TranscodeMode.enabled
+    )
+    assert bool(routes.unplayable_reason(MP3, "r")) is (mode is TranscodeMode.disabled)
+
+
+@pytest.mark.parametrize("fault", ["refusal", "unreadable"])
+async def test_what_the_renderer_plays_does_not_depend_on_the_transcoder(fault):
+    transcoder = FakeTranscoder()
+    setattr(transcoder, fault, TranscodeRefused("unsupported", "mono and stereo only"))
+    always = TranscodingSettings(mode=TranscodeMode.enabled)
+    sources = TranscodedSources(transcoder, lambda _: always, {}.get)
+    routes = SourceRoutes(registry(), transcoded=sources)
+    playable = TrackSource(source=DirectUrl(url="http://h/a.flac"), format="flac")
+
+    delivery = await routes.deliver(playable, "r", 1500)
+    assert (delivery.uri, delivery.start_offset_ms) == ("http://h/a.flac", 1500)
+    assert delivery.transcoded is None
+    assert (await routes.deliver(MP3, "r")).transcoded is not None
 
 
 async def test_without_a_transcoder_it_says_what_is_missing():

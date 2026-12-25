@@ -6,9 +6,12 @@
 #include <array>
 #include <cerrno>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
+#include <utility>
 
 snd_pcm_format_t alsaFormat(AudioSampleFormat f) {
   switch (f) {
@@ -48,6 +51,42 @@ bool isDsdMode(const std::string &mode) {
          mode == "dop" || mode == "pcm";
 }
 
+namespace {
+
+constexpr std::array kProbedRates{
+    8000u,   11025u,  12000u,  16000u,   22050u,   24000u,   32000u,  44100u,
+    48000u,  64000u,  88200u,  96000u,   176400u,  192000u,  352800u, 384000u,
+    705600u, 768000u, 1411200u, 1536000u, 2822400u, 3072000u};
+
+/// Empty when the device does not open.
+std::vector<unsigned> resampledRates(const std::string &device) {
+  // SND_PCM_NO_AUTO_RESAMPLE cannot be undone on an open handle.
+  const auto opened = openPlayback(device, SND_PCM_NONBLOCK);
+  if (!opened)
+    return {};
+  const std::unique_ptr<snd_pcm_t, decltype(&snd_pcm_close)> pcm(
+      opened->handle, snd_pcm_close);
+  snd_pcm_hw_params_t *params;
+  snd_pcm_hw_params_alloca(&params);
+  std::vector<unsigned> rates;
+  for (const unsigned rate : kProbedRates)
+    if (snd_pcm_hw_params_any(pcm.get(), params) >= 0 &&
+        snd_pcm_hw_params_set_rate_resample(pcm.get(), params, 1) >= 0 &&
+        snd_pcm_hw_params_set_rate(pcm.get(), params, rate, 0) >= 0)
+      rates.push_back(rate);
+  return rates;
+}
+
+} // namespace
+
+std::vector<unsigned> pcmRates(std::span<const StreamAudioFormat> formats) {
+  std::set<unsigned> rates;
+  for (const auto &format : formats)
+    if (!isDsd(format.sampleFormat))
+      rates.insert(format.sampleRate);
+  return {rates.begin(), rates.end()};
+}
+
 OutputCapabilities probeOutput(const std::string &device,
                                unsigned pcmChannels) {
   static std::mutex mutex;
@@ -66,10 +105,6 @@ OutputCapabilities probeOutput(const std::string &device,
   snd_pcm_t *pcm = opened->handle;
   OutputCapabilities result;
   result.access = opened->access;
-  constexpr std::array rates{8000u,   11025u,   16000u,   22050u,   32000u,
-                             44100u,  48000u,   64000u,   88200u,   96000u,
-                             176400u, 192000u,  352800u,  384000u,  705600u,
-                             768000u, 1411200u, 1536000u, 2822400u, 3072000u};
   snd_pcm_hw_params_t *params;
   snd_pcm_hw_params_alloca(&params);
   for (auto format : {PCM16_LE, PCM24_LE, PCM24_3LE, PCM32_LE, PCM_FLOAT32_LE,
@@ -80,7 +115,7 @@ OutputCapabilities probeOutput(const std::string &device,
       continue;
     for (unsigned channels = pcmChannels == 2 ? 1 : pcmChannels;
          channels <= pcmChannels; ++channels) {
-      for (unsigned rate : rates) {
+      for (unsigned rate : kProbedRates) {
         if (snd_pcm_hw_params_any(pcm, params) < 0 ||
             snd_pcm_hw_params_set_rate_resample(pcm, params, 0) < 0 ||
             snd_pcm_hw_params_set_access(pcm, params,
@@ -99,6 +134,11 @@ OutputCapabilities probeOutput(const std::string &device,
     }
   }
   snd_pcm_close(pcm);
+  result.acceptedRates = pcmRates(result.formats);
+  // Only a card opened directly never resamples.
+  if (result.access != DeviceAccess::Exclusive)
+    if (auto rates = resampledRates(device); !rates.empty())
+      result.acceptedRates = std::move(rates);
   cache[key] = result;
   return result;
 }
@@ -132,7 +172,31 @@ std::optional<StreamAudioFormat> dopFormat(const OutputCapabilities &caps,
   return std::nullopt;
 }
 
+std::optional<StreamAudioFormat> nativeFormat(const OutputCapabilities &caps,
+                                              unsigned rate,
+                                              unsigned channels) {
+  for (const auto &f : caps.formats)
+    if (f.channels == channels && isDsd(f.sampleFormat) &&
+        f.dsdSampleRate == rate)
+      return f;
+  return std::nullopt;
+}
+
 } // namespace
+
+std::vector<unsigned> dsdRates(const OutputCapabilities &caps,
+                               const std::string &mode) {
+  std::vector<unsigned> rates;
+  if (caps.access != DeviceAccess::Exclusive || mode == "disabled" ||
+      mode == "pcm")
+    return rates;
+  const auto format = mode == "dop" ? dopFormat : nativeFormat;
+  for (unsigned multiple = 64; multiple <= 1024; multiple *= 2)
+    for (const unsigned base : {44100u, 48000u})
+      if (format(caps, base * multiple, 2))
+        rates.push_back(base * multiple);
+  return rates;
+}
 
 StreamAudioFormat chooseDsdOutput(const OutputCapabilities &caps,
                                   const std::string &mode, unsigned rate,
@@ -161,11 +225,8 @@ StreamAudioFormat chooseDsdOutput(const OutputCapabilities &caps,
       return *dop;
     throw std::runtime_error(refused + "DoP");
   }
-  for (const auto &f : caps.formats) {
-    if (f.channels == channels && isDsd(f.sampleFormat) &&
-        f.dsdSampleRate == rate)
-      return f;
-  }
+  if (const auto native = nativeFormat(caps, rate, channels))
+    return *native;
   throw std::runtime_error(refused + "native DSD" + (dop ? DSD_TRY_DOP : ""));
 }
 

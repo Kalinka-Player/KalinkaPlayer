@@ -123,7 +123,11 @@ async def test_an_open_track_comes_back_as_a_stream(client, transcoder):
 
     stream = await client.open(
         source,
-        TranscodeOutput(sample_rate_hz=48000, dsd=DsdToPcm("2x", "50k", "6")),
+        TranscodeOutput(
+            sample_rate_hz=48000,
+            dsd=DsdToPcm("2x", "50k", "6"),
+            max_sample_rate_hz=96000,
+        ),
     )
 
     assert stream.url == f"http://127.0.0.1:8010/stream/{stream.stream_id}"
@@ -141,6 +145,7 @@ async def test_an_open_track_comes_back_as_a_stream(client, transcoder):
     assert request.source.frame_range.end_frame == 20
     assert request.source.smb.password == "secret"
     assert request.output.sample_rate_hz == 48000
+    assert request.output.max_sample_rate_hz == 96000
     assert request.output.bits_per_sample == 0
     dsd = request.output.dsd
     assert (dsd.pcm_rate, dsd.filter, dsd.gain) == ("2x", "50k", "6")

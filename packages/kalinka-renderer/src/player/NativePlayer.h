@@ -96,6 +96,9 @@ public:
   bool beginSessionVolume(const SessionVolumePolicy &policy,
                           std::string &error) override;
   void endSessionVolume() override;
+  /// @p callback runs once a session has set the volume mode, and once its end
+  /// has put it back: what plays as DSD goes by it.
+  void onSessionVolume(std::function<void()> callback);
   void seek(uint64_t positionMs) override;
   void meterLevels(bool on, bool spectrum) override;
   void fillConfig(kalinka::renderer::v1::ConfigSection &out) const override;
@@ -195,6 +198,11 @@ private:
   std::string volumeModeFor(const std::string &configured) const;
   /// Whether nothing in the renderer may alter the samples.
   bool direct() const;
+  void fillOutputLimits(kalinka::renderer::v1::ConfigSection &out) const;
+  /// The PCM rates played without resampling, ascending. Empty when unknown.
+  std::vector<unsigned> outputRates() const;
+  bool applySessionVolume(const SessionVolumePolicy &policy,
+                          std::string &error);
   /// Takes out of @p out what direct output forbids: software volume,
   /// conversion to PCM, and the DSD settings that only shape a conversion.
   static void restrictToDirect(kalinka::renderer::v1::ConfigSection &out);
@@ -210,12 +218,14 @@ private:
   std::string fixupsDevice_;
   /// Whether that device opened to say what it plays through.
   bool outputOpened_ = false;
+  bool playsToSoundServer_ = false;
   /// Settings an output decides that were written by hand.
   std::set<std::string> handSet_;
   std::map<std::string, std::string> settings_ = defaults();
   // Never merged into settings_: that is the configured value, which the
   // config plane reports and persistOverrides() writes.
   bool sessionForcedFixed_ = false;
+  std::function<void()> onSessionVolume_ = [] {};
   std::optional<std::string> sessionRestoreMode_;
   std::optional<int> sessionRestoreVolume_;
 

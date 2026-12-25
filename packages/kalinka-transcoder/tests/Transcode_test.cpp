@@ -6,6 +6,7 @@
 #include "Signals.h"
 #include "TestAudio.h"
 
+#include <algorithm>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -304,14 +305,28 @@ TEST(Transcode, DescribesWhatItReadsAndPutsOut) {
   const auto whole = decodeFlac(testFile("tone440.flac")).info;
   EXPECT_EQ(untouched.description().source, whole.format);
   EXPECT_EQ(untouched.description().durationMs, *whole.durationMs() - 500);
-  EXPECT_TRUE(untouched.description().path.steps.empty());
+  const auto &sent = untouched.description().path.steps;
+  ASSERT_EQ(sent.size(), 2u);
+  EXPECT_EQ(sent[0].kind, "encode");
+  EXPECT_EQ(sent[0].name, "Encoding");
+  EXPECT_EQ(sent[0].summary, "FLAC, lossless");
+  EXPECT_TRUE(sent[0].bitPerfect);
+  EXPECT_EQ(sent[1].kind, "sent");
+  EXPECT_TRUE(sent[1].summary.starts_with("FLAC, 44.1 kHz"));
+  EXPECT_TRUE(sent[1].bitPerfect);
 
   request.output.sampleRate = 48000;
   request.output.bits = 24;
   const Transcode converted(request, {});
   EXPECT_EQ(converted.description().output.sampleRate, 48000u);
   EXPECT_EQ(converted.description().output.bits, 24u);
-  EXPECT_FALSE(converted.description().path.steps.empty());
+  EXPECT_EQ(converted.description().path.steps.back().summary,
+            "FLAC, 48 kHz, 24-bit");
+  request.output.codec = OutputCodec::Wav;
+  const auto asPcm = Transcode(request, {}).description().path.steps;
+  EXPECT_EQ(asPcm.back().summary, "PCM, 48 kHz, 24-bit");
+  EXPECT_TRUE(std::ranges::none_of(
+      asPcm, [](const auto &step) { return step.kind == "encode"; }));
 }
 
 TEST(Transcode, DescribesDsdByItsConversion) {
@@ -325,7 +340,79 @@ TEST(Transcode, DescribesDsdByItsConversion) {
       {});
   const auto &steps = run.description().path.steps;
   EXPECT_EQ(run.description().source.dsdSampleRate, 2822400u);
-  ASSERT_GE(steps.size(), 2u);
+  ASSERT_GE(steps.size(), 3u);
   EXPECT_EQ(steps[0].kind, "dsd_to_pcm");
-  EXPECT_EQ(steps.back().kind, "integer");
+  EXPECT_EQ(steps[steps.size() - 3].kind, "integer");
+  EXPECT_EQ(steps[steps.size() - 2].kind, "encode");
+  EXPECT_EQ(steps.back().kind, "sent");
+}
+
+TEST(Transcode, ALimitLowersOnlyWhatIsAboveIt) {
+  auto request = fileRequest(testFile("tone440.flac"), FormatFlac);
+  const auto rateUnder = [&](unsigned limit) {
+    request.output.maxSampleRate = limit;
+    return Transcode(request, {}).description().output.sampleRate;
+  };
+  const auto own = decodeFlac(testFile("tone440.flac")).info.format.sampleRate;
+  EXPECT_EQ(rateUnder(192000), own);
+  EXPECT_EQ(rateUnder(own), own);
+  EXPECT_EQ(rateUnder(22050), 22050u);
+  request.output.sampleRate = 48000;
+  EXPECT_EQ(rateUnder(22050), 48000u);
+}
+
+TEST(Transcode, ARateTheOutputDoesNotTakeBecomesTheClosestItDoes) {
+  auto request = fileRequest(testFile("tone440.flac"), FormatFlac);
+  const auto rateAmong = [&](std::optional<unsigned> asked,
+                             std::vector<unsigned> taken) {
+    request.output.sampleRate = asked;
+    request.output.sampleRates = std::move(taken);
+    return Transcode(request, {}).description().output.sampleRate;
+  };
+  const auto own = decodeFlac(testFile("tone440.flac")).info.format.sampleRate;
+  EXPECT_EQ(rateAmong({}, {own, 96000}), own);
+  EXPECT_EQ(rateAmong(88200, {44100, 48000, 96000}), 44100u);
+  EXPECT_EQ(rateAmong(192000, {44100, 48000, 96000}), 96000u);
+  EXPECT_EQ(rateAmong(44100, {11025, 48000}), 48000u);
+  EXPECT_EQ(rateAmong(176400, {32000, 48000}), 48000u);
+  EXPECT_EQ(rateAmong(48000, {}), 48000u);
+  request.output.maxSampleRate = 48000;
+  EXPECT_EQ(rateAmong({}, {48000, 96000}), 48000u);
+}
+
+TEST(Transcode, DsdIsConvertedStraightToALimitItCanReach) {
+  ScratchDir dir;
+  const std::vector<double> silence(2822400 / 4);
+  const auto bits = harness::SigmaDelta(7, 64).modulate(silence);
+  auto request = fileRequest(
+      dir.write("a.dsf", harness::dsfFile(std::vector{bits, bits}, 2822400)),
+      FormatDsd);
+  struct Case {
+    unsigned limit, rate;
+    const char *conversion;
+  };
+  for (const auto &[limit, rate, conversion] :
+       {Case{48000, 48000, "176.4 kHz"}, Case{88200, 88200, "88.2 kHz"},
+        Case{192000, 176400, "176.4 kHz"}, Case{352800, 176400, "176.4 kHz"}}) {
+    SCOPED_TRACE(limit);
+    request.output.maxSampleRate = limit;
+    const auto described = Transcode(request, {}).description();
+    EXPECT_EQ(described.output.sampleRate, rate);
+    EXPECT_TRUE(described.path.steps[0].summary.contains(conversion));
+  }
+}
+
+TEST(Transcode, EncodesToVorbisAndSaysSo) {
+  auto request = fileRequest(testFile("tone440.flac"), FormatFlac);
+  request.output.codec = OutputCodec::Vorbis;
+  const auto source = decodeFlac(testFile("tone440.flac"));
+  const auto out = decodeVorbis(transcodeAll(request));
+  EXPECT_EQ(out.info.format.sampleRate, source.info.format.sampleRate);
+  EXPECT_EQ(out.pcm.size() / 2 / out.info.format.channels,
+            source.info.streamSize);
+  const auto steps = Transcode(request, {}).description().path.steps;
+  ASSERT_GE(steps.size(), 2u);
+  EXPECT_EQ(steps[steps.size() - 2].summary, "Ogg Vorbis, about 256 kbit/s");
+  EXPECT_FALSE(steps[steps.size() - 2].bitPerfect);
+  EXPECT_EQ(steps.back().summary, "Ogg Vorbis, 44.1 kHz");
 }

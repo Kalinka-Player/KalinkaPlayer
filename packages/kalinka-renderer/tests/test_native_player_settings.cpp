@@ -396,6 +396,25 @@ TEST_F(CustomHdmiSettingsTest, SavedSelectionWithoutAes3StaysPlayableAfterStartu
   EXPECT_EQ(field(output(), "output.bit_depth")->value(), "Up to 32 bit");
 }
 
+TEST_F(NativePlayerSettingsTest, OnlyASoundServersAcceptedRatesAreStated) {
+  const auto playThrough = [&](const std::string &server) {
+    player_.reset();
+    player_ = std::make_shared<NativePlayer>(ioc_, [=](const std::string &) {
+      return AlsaOutput{std::nullopt, "stream", server};
+    });
+    renderer_pb::Capabilities capabilities;
+    player_->fillCapabilities(capabilities);
+    return capabilities;
+  };
+  const auto server = playThrough("pipewire");
+  EXPECT_TRUE(server.output_rates_hz().empty());
+  EXPECT_FALSE(server.accepted_rates_hz().empty());
+  EXPECT_EQ(field(output(), "output.sample_rate")->value(), "Set by the system");
+  EXPECT_EQ(field(output(), "output.bit_depth"), nullptr);
+
+  EXPECT_FALSE(playThrough("").output_rates_hz().empty());
+}
+
 TEST_F(NativePlayerSettingsTest, CardMixerIsRefusedForACardWithoutOne) {
   EXPECT_FALSE(player_->applyConfig("output.volume_mode", "hardware", error_));
   EXPECT_THAT(error_, ::testing::HasSubstr("no volume control"));
@@ -647,6 +666,24 @@ TEST_F(NativePlayerDsdTest, AutomaticDsdFeedsTheSubwooferAsPcm) {
   EXPECT_TRUE(opened);
 }
 
+TEST_F(NativePlayerSettingsTest, ACardThatComesBackStatesWhatItPlays) {
+  player_.reset();
+  saveSettingsOverrides({{"output.device", "late"}});
+  player_ = std::make_shared<NativePlayer>(ioc_);
+  const auto stated = [this] {
+    renderer_pb::Capabilities capabilities;
+    player_->fillCapabilities(capabilities);
+    return std::pair{capabilities.output_rates_hz_size(),
+                     capabilities.accepted_rates_hz_size()};
+  };
+  EXPECT_EQ(stated(), std::pair(0, 0));
+
+  const ScopedAlsaConfig alsa{"pcm.late { type null }\n"};
+  const auto [played, accepted] = stated();
+  EXPECT_GT(played, 0);
+  EXPECT_GT(accepted, 0);
+}
+
 TEST_F(NativePlayerSettingsTest, EveryContainerWithADecoderIsListed) {
   renderer_pb::Capabilities capabilities;
   player_->fillCapabilities(capabilities);
@@ -665,6 +702,23 @@ TEST_F(NativePlayerSettingsTest, EveryContainerWithADecoderIsListed) {
                           "audio/ogg vorbis", "audio/mp4 aac flac alac",
                           "audio/aac", "audio/x-musepack",
                           "application/dash+xml aac flac", "audio/dsd"));
+}
+
+TEST_F(NativePlayerSettingsTest, AnOutputWithoutDsdSaysSoRatherThanNothing) {
+  renderer_pb::Capabilities capabilities;
+  player_->fillCapabilities(capabilities);
+  EXPECT_TRUE(capabilities.has_dsd_output());
+  EXPECT_TRUE(capabilities.dsd_output().rates_hz().empty());
+}
+
+TEST_F(NativePlayerSettingsTest, ASessionsVolumeIsToldOfAsItBeginsAndEnds) {
+  int told = 0;
+  player_->onSessionVolume([&told] { ++told; });
+  ASSERT_TRUE(player_->beginSessionVolume({.forceFixedOutput = true}, error_))
+      << error_;
+  EXPECT_EQ(told, 1);
+  player_->endSessionVolume();
+  EXPECT_EQ(told, 2);
 }
 
 TEST_F(NativePlayerSettingsTest, DsdIsListedOnlyWhileItIsTaken) {
