@@ -320,6 +320,8 @@ SMB shares join the same screen and the same model. A mounted share is a volume 
 - **Mounting.** The root helper mounts with cifs. The server keeps the password in the record behind the `password` widget, so it is never sent to a client and is logged as `<secret>`. It reaches the helper in a request the helper turns into a credentials file only root can read, under `/run/kalinka-mounts`. No result or error repeats it.
 - **My Library's Network share** stays. It reads a share into the index without mounting it, which is right for a library. Drives & shares is for playing straight from a share.
 
+[smb-mounts-design.md](smb-mounts-design.md) proposes how to build this, and, against the third bullet, to hand My Library's Network shares over to mounts as well.
+
 ## 10. Deliberate exclusions
 
 - Nothing in Drives changes or moves to the screen. **Add to library** stays only in Drives.
