@@ -9,10 +9,10 @@ import threading
 import requests
 from typing import Dict, Optional, List, Tuple
 
-from kalinka_plugin_sdk.media.formats import is_dsd
+from kalinka_plugin_sdk.media.formats import is_dsd, media_type_of
 from ..config_model import LocalFilesConfig
 from ..resolution.resolver import GUESSED
-from ..storage import build_resolver
+from ..storage import FileStorage, build_resolver
 from ..utils.name_utils import clean_display_name
 from ..utils.tracklist_names import name_carries_title
 from .acoustid_keys import AcoustIdRefusal, clean_key
@@ -21,6 +21,12 @@ from .enricher_plugin import (
     TransientEnrichmentError,
     verified_claims,
     raise_if_service_unavailable,
+)
+from .fpcalc import (
+    FpcalcUnavailable,
+    fingerprint_file,
+    fingerprint_stream,
+    streamable,
 )
 from .id_generator import generate_artist_id
 from .match_utils import duration_bonus
@@ -132,7 +138,7 @@ class AcoustIdPlugin(EnricherPlugin):
         )  # 3 request per second to respect AcoustID limits
         self._rate_limit_lock = threading.Lock()
 
-        # fpcalc decodes the whole file; a handful in parallel would saturate
+        # fpcalc decodes minutes of audio; a handful in parallel would saturate
         # a Pi's CPU and disk and starve everything else in the pass.
         self._fingerprint_slots = asyncio.Semaphore(2)
 
@@ -175,15 +181,17 @@ class AcoustIdPlugin(EnricherPlugin):
             self.last_request_time = time.time()
 
     def _generate_fingerprint(
-        self, file_path: str
-    ) -> Tuple[Optional[str], Optional[int]]:
+        self, file_path: str, known_duration: Optional[float] = None
+    ) -> Tuple[Optional[str], Optional[float]]:
         """
         Generate audio fingerprint using chromaprint (fpcalc)
 
-        ``fpcalc`` opens a file by name and reports the duration it decoded,
-        neither of which survives being handed a pipe, so a track on storage
-        this process cannot hand to another one is copied out for the length
-        of the call.
+        A track only this process can reach is streamed into ``fpcalc``, and
+        copied out for the length of the call only when that will not do.
+
+        Args:
+            known_duration: The library's. Without it the track is copied,
+                as only the file itself is sure to tell
 
         Returns:
             Tuple of (fingerprint, duration)
@@ -196,10 +204,13 @@ class AcoustIdPlugin(EnricherPlugin):
                 logger.error(f"File not found: {file_path}")
                 return None, None
 
+            if known_duration and storage.local_path(file_path) is None:
+                streamed = self._fingerprint_streamed(storage, file_path)
+                if streamed:
+                    return streamed, known_duration
+
             with storage.materialize(file_path) as readable_path:
-                result = self._run_fpcalc(readable_path)
-            if result is None:
-                return None, None
+                result = fingerprint_file(self.fpcalc or "fpcalc", readable_path)
 
             # Parse JSON output
             data = json.loads(result.stdout)
@@ -211,6 +222,9 @@ class AcoustIdPlugin(EnricherPlugin):
                 )
                 return None, None
 
+        except FpcalcUnavailable as e:
+            logger.error(str(e))
+            return None, None
         except OSError as e:
             # A track that left between the check above and the read of it —
             # a share drops one mid-pass — which says nothing about fpcalc.
@@ -231,33 +245,25 @@ class AcoustIdPlugin(EnricherPlugin):
             )
             return None, None
 
-    def _run_fpcalc(self, readable_path: str) -> Optional[subprocess.CompletedProcess]:
-        """What fpcalc printed for a file on this filesystem, or None when the
-        binary has gone since it was probed at startup.
-
-        Its own method so that the ``FileNotFoundError`` a missing binary
-        raises is never mistaken for the one a missing track raises: they
-        arrive at the same handler and mean opposite things.
-        """
-        cmd = [self.fpcalc or "fpcalc", "-json", readable_path]
-        logger.debug(f"Running command: {' '.join(cmd)}")
-        try:
-            # A damaged file makes fpcalc exit non-zero after it has already
-            # printed the fingerprint it built, and that is worth keeping.
-            return subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=30,  # Timeout after 30 seconds
+    def _fingerprint_streamed(
+        self, storage: FileStorage, file_path: str
+    ) -> Optional[str]:
+        """The fingerprint of a track read through ``storage``, or None when
+        ``fpcalc`` needs the file itself."""
+        with storage.open(file_path) as source:
+            if not streamable(source, media_type_of(file_path)):
+                return None
+            result = fingerprint_stream(self.fpcalc or "fpcalc", source)
+        # An error may only mean that it had to jump to another place.
+        if result.returncode != 0:
+            logger.debug(
+                f"fpcalc could not stream {file_path} "
+                f"(exit {result.returncode}): {result.stderr.strip()}"
             )
-        except FileNotFoundError:
-            logger.error("fpcalc (chromaprint) not found. Please install chromaprint.")
             return None
-        except OSError as e:
-            # Present but unrunnable — the wrong architecture, or not
-            # executable. Named here so the caller's handler is left meaning
-            # one thing: the track could not be read.
-            logger.error(f"Could not run fpcalc: {e}")
+        try:
+            return json.loads(result.stdout).get("fingerprint")
+        except json.JSONDecodeError:
             return None
 
     def _lookup_fingerprint(
@@ -910,7 +916,7 @@ class AcoustIdPlugin(EnricherPlugin):
             # Skip if track is already enriched or no file path
             if track.get("enriched") or not track.get("file_path"):
                 return None
-            # fpcalc reads a whole file. A disc fingerprint cannot identify a cue track.
+            # fpcalc starts where the file does, which on a disc image is another track.
             if track.get("cue_segment") or is_dsd(track["file_path"], track.get("format") or ""):
                 return None
 
@@ -946,7 +952,9 @@ class AcoustIdPlugin(EnricherPlugin):
             # stalling the enricher's other coroutines.
             async with self._fingerprint_slots:
                 fingerprint, duration = await asyncio.to_thread(
-                    self._generate_fingerprint, track["file_path"]
+                    self._generate_fingerprint,
+                    track["file_path"],
+                    track.get("duration"),
                 )
             if not fingerprint or not duration:
                 logger.debug(

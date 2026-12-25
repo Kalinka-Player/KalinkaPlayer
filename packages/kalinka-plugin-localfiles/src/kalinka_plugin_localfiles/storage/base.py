@@ -287,14 +287,14 @@ class FileStorage(ABC):
         self._inflight: dict[
             str, tuple[asyncio.AbstractEventLoop, "asyncio.Task[RootStatus]"]
         ] = {}
-        self._swept = False
         # A reopen stands in for the probe the range skipped, so gets as long.
         self.cue_readers = CueReaders(self, PROBE_TIMEOUT_S)
         self._readers = ReaderPool(
             lambda path: self.open(path, read_ahead_bytes=0),
             reopen_timeout_s=PROBE_TIMEOUT_S,
         )
-
+        if spill_dir is not None:
+            self._sweep_spill(spill_dir)
 
     @property
     @abstractmethod
@@ -470,8 +470,8 @@ class FileStorage(ABC):
     def materialize(self, path: str) -> Iterator[str]:
         """A real filesystem path for ``path``, for the length of the block.
 
-        For tools that will not take a file object — ``fpcalc`` decodes a
-        file it opens by name. The default copies the bytes out and removes
+        For tools that will not take a file object — ``fpcalc`` cannot jump
+        around in one it is piped. The default copies the bytes out and removes
         the copy afterwards; storage that is already local yields the file
         itself and copies nothing.
         """
@@ -521,14 +521,11 @@ class FileStorage(ABC):
 
         Every copy is removed by the block that made it, so anything older
         than :data:`_SPILL_STALE_S` was orphaned by a kill or a power cut.
-        Once per process is enough: nothing else leaves one behind.
+        Done when the storage is made too, as most tracks are never copied.
 
         @note Only :data:`_SPILL_PREFIX` names are touched, which is the
             whole of what keeps a shared temporary directory safe here.
         """
-        if self._swept:
-            return
-        self._swept = True
         cutoff = time.time() - _SPILL_STALE_S
         try:
             with os.scandir(spill_dir) as entries:
