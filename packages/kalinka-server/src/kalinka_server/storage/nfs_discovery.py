@@ -401,6 +401,18 @@ class NfsDiscovery:
         self._worker: Optional[threading.Thread] = None
         self._stopping = threading.Event()
 
+    def smb_hosts(self) -> dict[str, str]:
+        """SMB announcements on the same mDNS watch as the NFS exports."""
+        self._keep_looking()
+        hosts: dict[str, str] = {}
+        with self._lock:
+            for key, info in self._announced.items():
+                if key.endswith(MDNS_SMB):
+                    host = info.server or next((a for a in info.addresses if _is_ipv4(a)), "")
+                    if host:
+                        hosts[host.lower()] = info.instance
+        return hosts
+
     def exports(self) -> list[Export]:
         """What the hosts said last, keeping the search going a while longer."""
         self._keep_looking()

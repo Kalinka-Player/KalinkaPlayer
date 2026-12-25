@@ -807,3 +807,9 @@ async def test_a_settings_change_that_moves_a_volume_tells_the_listeners_once(tm
     await box.manager.config_changed()
 
     assert told == [True]
+
+
+def test_exports_from_one_nfs_filesystem_have_distinct_mounts(tmp_path):
+    table = MOUNTINFO + "\n55 1 0:60 /export/jazz /media/kalinka/nfs-123456789abc ro - nfs4 nas.local:/export/jazz ro"
+    exports = [v for v in _Box(tmp_path, mountinfo=table).manager.snapshot() if v.fs_type == "nfs4"]
+    assert {v.id for v in exports} == {"rec_nas", "nfs-123456789abc"}

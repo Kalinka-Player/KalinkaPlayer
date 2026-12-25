@@ -33,7 +33,7 @@ from kalinka_plugin_sdk.inputmodule import (
     TrackSource,
 )
 from kalinka_plugin_sdk.media.formats import is_supported_audio_file, media_type_of
-from kalinka_plugin_sdk.mounts import covers
+from kalinka_plugin_sdk.mounts import covers, is_network_fs
 from kalinka_plugin_sdk.media.tags import TagSummary, title_from_filename
 from kalinka_plugin_sdk.storage import StorageLocation, VolumeDescriptor, VolumeKind, VolumeState
 
@@ -54,7 +54,7 @@ from .listing import (
 )
 from .rows import FolderRow, folder_rows, listed
 
-DISPLAY_NAME = "Drives"
+DISPLAY_NAME = "Drives & shares"
 ICON = "hard_drive_outlined"
 
 #: How long a page waits on tags before showing file names for the rest.
@@ -95,13 +95,15 @@ class DrivesModule(InputModule):
         cache_dir: str,
         enabled: Callable[[], bool] = lambda: True,
         io: Optional[DriveIO] = None,
+        network_browsing: Callable[[], bool] = lambda: False,
     ):
         self._storage = storage
         self._enabled = enabled
+        self._network_browsing = network_browsing
         self._io = io or DriveIO()
         self._tags = TagCache(pool_for=self._io.pool_for)
         self._listings = ListingCache()
-        self._artwork = DriveArtwork(os.path.join(cache_dir, "drives-art"), self._allowed)
+        self._artwork = DriveArtwork(os.path.join(cache_dir, "drives-art"), self._allowed, network=self._network)
 
     def module_name(self) -> str:
         return ids.SOURCE
@@ -113,7 +115,7 @@ class DrivesModule(InputModule):
         # A file's format is its own, and a track on a mounted volume is
         # looked up whether or not Drives is shown.
         fixed = {ModuleCapability.FIXED_TRACK_FORMAT}
-        if self._enabled() and self._drives():
+        if self._enabled() and (self._network_browsing() or self._drives()):
             return frozenset(fixed | {ModuleCapability.CATALOGS})
         return frozenset(fixed)
 
@@ -147,6 +149,11 @@ class DrivesModule(InputModule):
 
     def _mounted(self) -> list[VolumeDescriptor]:
         return [v for v in self._storage.volumes() if v.state == VolumeState.MOUNTED]
+
+    def _network(self, path: str) -> bool:
+        where = self._storage.location_of(path)
+        volume = self._storage.volume(where.volume_id) if where else None
+        return bool(volume and is_network_fs(volume.fs_type or ""))
 
     def _allowed(self, real: str) -> bool:
         """Whether ``real``, a resolved path, lies on a mounted volume."""
@@ -195,15 +202,18 @@ class DrivesModule(InputModule):
         if not self._enabled():
             return EmptyList(offset, limit)
         drives = self._drives()
-        if len(drives) == 1:
+        if len(drives) == 1 and not self._network_browsing():
             return await self._browse_folder(drives[0].mount_point, offset, limit)
-        return self._page([self._volume_item(v) for v in drives], offset, limit)
+        items = [self.volume_item(v) for v in drives]
+        items.sort(key=lambda item: item.icon == "network_share")
+        return self._page(items, offset, limit)
 
     @staticmethod
     def _page(items: list[BrowseItem], offset: int, limit: int) -> BrowseItemList:
         return BrowseItemList(offset=offset, limit=limit, total=len(items), items=items[offset : offset + limit])
 
-    def _volume_item(self, volume: VolumeDescriptor) -> BrowseItem:
+    @staticmethod
+    def volume_item(volume: VolumeDescriptor) -> BrowseItem:
         item_id = ids.volume_id(volume.id)
         return BrowseItem(
             id=item_id,
@@ -225,11 +235,12 @@ class DrivesModule(InputModule):
         track_offset = max(0, offset - len(folders))
         page_tracks = contents.tracks[track_offset : track_offset + limit - len(page_folders)]
 
+        network = self._network(path)
         rows, tags = await asyncio.gather(
-            folder_rows(self._io, self._storage, page_folders),
-            self._tags.read_within(page_tracks, PAGE_TAG_BUDGET_S),
+            folder_rows(self._io, self._storage, page_folders, count=not network),
+            self._tags.read_within([] if network else page_tracks, PAGE_TAG_BUDGET_S),
         )
-        folder_items = [self._folder_item(row) for row in rows]
+        folder_items = [self._folder_item(row, network) for row in rows]
         track_items = [
             self._track_item(entry, tags.get(entry.path), contents.has_images) for entry in page_tracks
         ]
@@ -241,10 +252,10 @@ class DrivesModule(InputModule):
         )
 
     @staticmethod
-    def _folder_item(row: FolderRow) -> BrowseItem:
+    def _folder_item(row: FolderRow, network: bool = False) -> BrowseItem:
         item_id = ids.folder_id(row.path)
         counts = row.counts
-        image = cover_urls(FOLDER, row.path) if counts is not None and (counts.has_images or counts.tracks) else None
+        image = cover_urls(FOLDER, row.path) if network or (counts and (counts.has_images or counts.tracks)) else None
         return BrowseItem(
             id=item_id,
             name=row.name,
@@ -361,13 +372,16 @@ class DrivesModule(InputModule):
             endpoint = entity_id.id
             if endpoint.startswith(ids.VOLUME_PREFIX):
                 volume = self._storage.volume(endpoint[len(ids.VOLUME_PREFIX):])
-                return self._volume_item(volume) if volume is not None else None
+                return self.volume_item(volume) if volume is not None else None
             if endpoint.startswith(ids.FOLDER_PREFIX):
                 path = ids.decode_path(endpoint[len(ids.FOLDER_PREFIX):])
                 if path is None or not self._allowed(await self._io.run(os.path.realpath, path, at=path)):
                     return None
-                (row,) = await folder_rows(self._io, self._storage, [(os.path.basename(path) or path, path)])
-                return self._folder_item(row)
+                network = self._network(path)
+                (row,) = await folder_rows(
+                    self._io, self._storage, [(os.path.basename(path) or path, path)], count=not network
+                )
+                return self._folder_item(row, network)
         return None
 
     async def tracks_to_add(self, entity_id: EntityId, limit: int) -> Optional[List[EntityId]]:
@@ -391,7 +405,7 @@ class DrivesModule(InputModule):
         if entity_id.type != EntityType.CATALOG:
             return None
         endpoint = entity_id.id
-        if endpoint == ids.ROOT:
+        if endpoint == ids.ROOT and not self._network_browsing():
             drives = self._drives()
             return drives[0].mount_point if len(drives) == 1 else None
         if endpoint.startswith(ids.VOLUME_PREFIX):

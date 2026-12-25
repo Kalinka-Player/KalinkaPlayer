@@ -439,6 +439,12 @@ def get_version() -> str:
 # Also 0.32: a playback state carries `transcoded` while the server transcodes the
 # track: {mime_type, audio_codec, sample_rate, channels, bits_per_sample} as the
 # renderer is sent it, null otherwise. The other fields stay the original's.
+# Also 0.32: storage.smb enables temporary mounts in Drives & shares.
+# GET /server/storage/smb lists hosts. POST /smb/list and /smb/connect under
+# /server/storage list shares and open one with guest or account access.
+# POST /server/storage/shares/open opens an NFS export without saving it.
+# A storage location may report smb or mount_at_start. POST /adopt accepts
+# mount_at_start for NFS, and saves SMB folders as native sources.
 REST_API_VERSION = "0.32"
 
 

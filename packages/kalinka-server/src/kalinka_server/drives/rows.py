@@ -42,13 +42,14 @@ async def listed(io: DriveIO, listings: ListingCache, path: str) -> FolderConten
 
 
 async def folder_rows(
-    io: DriveIO, storage: StorageManager, folders: Sequence[tuple[str, str]]
+    io: DriveIO, storage: StorageManager, folders: Sequence[tuple[str, str]], *, count: bool = True
 ) -> list[FolderRow]:
     """``folders``, each a name and a path, counted and with the library
     holding them, all asked at once."""
     paths = [path for _, path in folders]
-    counts, held = await asyncio.gather(
-        io.each_within(count_folder, paths, fsio.COUNT_BUDGET_S),
-        asyncio.gather(*(storage.library_holding(path) for path in paths)),
-    )
+    holding = asyncio.gather(*(storage.library_holding(path) for path in paths))
+    if count:
+        counts, held = await asyncio.gather(io.each_within(count_folder, paths, fsio.COUNT_BUDGET_S), holding)
+    else:
+        counts, held = [None] * len(paths), await holding
     return [FolderRow(shown(name), path, c, h) for (name, path), c, h in zip(folders, counts, held)]

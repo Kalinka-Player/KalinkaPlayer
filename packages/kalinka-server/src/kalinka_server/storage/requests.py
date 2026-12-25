@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import socket
+import struct
 import threading
 import time
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
-from typing import Optional
+from typing import AsyncIterator, Optional
 
 from kalinka_plugin_sdk import paths
+
+from .smb import ShareRequest
 
 
 def requests_dir() -> str:
@@ -75,6 +81,37 @@ class MountRequests:
             {"action": "mount", "fstype": fstype, "source": source, "options": options},
         )
 
+    @asynccontextmanager
+    async def mount_smb(self, volume_id: str, login: ShareRequest) -> AsyncIterator[None]:
+        """Give the root helper one chance to collect this mount's login."""
+        path = os.path.join(self._requests_dir, f".{volume_id}.sock")
+        sent = False
+
+        def deliver(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            nonlocal sent
+            try:
+                peer = writer.get_extra_info("socket").getsockopt(
+                    socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
+                )
+                if sent or struct.unpack("3i", peer)[1] != 0:
+                    return
+                sent = True
+                user = login.username or "guest"
+                writer.write(f"username={user}\npassword={login.password.get_secret_value()}\n".encode())
+            finally:
+                writer.close()
+
+        server = await asyncio.start_unix_server(deliver, path=path)
+        try:
+            async with server:
+                self._write(volume_id, {
+                    "action": "mount", "fstype": "cifs", "source": login.source, "port": login.port,
+                })
+                yield
+        finally:
+            with suppress(FileNotFoundError):
+                os.unlink(path)
+
     def unmount(self, volume_id: str, eject: bool = False) -> None:
         self._write(volume_id, {"action": "unmount", "eject": eject})
 
@@ -92,6 +129,12 @@ class MountRequests:
             except OSError:
                 self._unsent[volume_id] = RequestOutcome(False, UNSENT, time.time(), seq)
                 raise
+
+    def forget(self, volume_id: str) -> None:
+        """Stop tracking a one-use request once no caller needs its result."""
+        with self._lock:
+            self._sent.pop(volume_id, None)
+            self._unsent.pop(volume_id, None)
 
     def pending(self, volume_id: str) -> bool:
         """Whether a request is out and neither answered nor timed out."""
