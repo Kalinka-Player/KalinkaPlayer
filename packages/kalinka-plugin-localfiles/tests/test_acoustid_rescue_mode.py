@@ -37,6 +37,7 @@ class _FakeDb:
         self.origins = origins or {}
         # A numbered rip, so the naming rule is out of the provenance tests' way.
         self.album_paths = album_paths or _NUMBERED
+        self.fingerprints = {}
 
     async def get_album_track_paths(self, album_id):
         return self.album_paths
@@ -50,8 +51,11 @@ class _FakeDb:
     async def record_resolved_origin(self, entity_type, entity_id, field, source, tier):
         self.origins[(entity_type, entity_id, field)] = {"source": source, "tier": tier}
 
-    async def save_fingerprint(self, *a, **k):
-        return None
+    async def save_fingerprint(self, track_id, fingerprint, duration, read_at):
+        self.fingerprints[track_id] = (fingerprint, duration)
+
+    async def get_fingerprint(self, track_id):
+        return self.fingerprints.get(track_id)
 
     async def get_album_by_id(self, *a, **k):
         return None
@@ -148,7 +152,7 @@ async def test_a_track_that_is_not_both_identified_and_named_is_read(
 ):
     plugin = _plugin(origins)
     with patch.object(
-        plugin, "_generate_fingerprint", return_value=(None, None)
+        plugin, "_generate_fingerprint", return_value=(None, None, False)
     ) as gen:
         await plugin.enrich_track(track)
     gen.assert_called_once()
@@ -185,7 +189,7 @@ def _claimed_title(result):
 
 async def _run_with_match(plugin, track):
     with patch.object(
-        plugin, "_generate_fingerprint", return_value=("fp", 200)
+        plugin, "_generate_fingerprint", return_value=("fp", 200, True)
     ), patch.object(
         plugin, "_lookup_fingerprint", return_value=[{"x": 1}]
     ), patch.object(
@@ -213,10 +217,64 @@ async def test_the_fingerprint_is_made_knowing_the_length_in_the_library():
     """Read from a share, many formats do not say how long they are."""
     plugin = _plugin()
     with patch.object(
-        plugin, "_generate_fingerprint", return_value=(None, None)
+        plugin, "_generate_fingerprint", return_value=(None, None, False)
     ) as fingerprint:
         await plugin.enrich_track(_identified(title="", duration=241))
     assert fingerprint.call_args.args[1] == 241
+
+
+@pytest.mark.asyncio
+async def test_a_retry_looks_up_the_fingerprint_on_record():
+    """Reading the audio again would tell AcoustID nothing new. The length is
+    the one it was made with, which the library's own may only be a guess at."""
+    plugin = _plugin()
+    track = _identified(title="", duration=241)
+    with patch.object(
+        plugin, "_generate_fingerprint", return_value=("FP", 187.5, True)
+    ) as fingerprint, patch.object(
+        plugin, "_lookup_fingerprint", return_value=None
+    ) as lookup:
+        await plugin.enrich_track(track)
+        await plugin.enrich_track(track)
+    assert fingerprint.call_count == 1
+    assert [call.args for call in lookup.call_args_list] == [("FP", 187.5)] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_fingerprint_cut_short_by_an_error_is_not_kept():
+    """The next attempt may read the whole of it."""
+    plugin = _plugin()
+    with patch.object(
+        plugin, "_generate_fingerprint", return_value=("HALF", 187.5, False)
+    ) as fingerprint, patch.object(
+        plugin, "_lookup_fingerprint", return_value=None
+    ) as lookup:
+        await plugin.enrich_track(_identified(title=""))
+        await plugin.enrich_track(_identified(title=""))
+    assert fingerprint.call_count == 2
+    lookup.assert_called_with("HALF", 187.5)
+
+
+@pytest.mark.asyncio
+async def test_only_a_track_its_tags_name_waits_for_musicbrainz():
+    """One named by its path is read even once MusicBrainz has matched it."""
+    tagged = _identified(mbid=None)
+    assert await _plugin().waits_for_others(tagged)
+    assert not await _plugin().waits_for_others({**tagged, "title": ""})
+    guessed = _plugin(_guess("track", "t1", "title"))
+    assert not await guessed.waits_for_others(tagged)
+
+
+@pytest.mark.asyncio
+async def test_a_fingerprint_that_cannot_be_kept_is_still_looked_up():
+    plugin = _plugin()
+    with patch.object(
+        plugin, "_generate_fingerprint", return_value=("FP", 187.5, True)
+    ), patch.object(
+        plugin.db_manager, "save_fingerprint", side_effect=OSError("disk full")
+    ), patch.object(plugin, "_lookup_fingerprint", return_value=None) as lookup:
+        await plugin.enrich_track(_identified(title=""))
+    lookup.assert_called_once_with("FP", 187.5)
 
 
 @pytest.mark.asyncio

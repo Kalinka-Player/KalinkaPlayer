@@ -137,6 +137,10 @@ ENTITY_CONCURRENCY = 6
 #: Without a ceiling a lookup that always fails holds its row back for good.
 MAX_DEFERRALS = 5
 
+#: How long a source may be unreachable before the ones that wait for it are
+#: asked regardless. By then a row has been held through every cooldown.
+OUTAGE_WORTH_WAITING_S = 1800.0
+
 
 class _RetryLedger:
     """What the next :meth:`MetadataEnricher.save_retries` writes down."""
@@ -473,7 +477,9 @@ class MetadataEnricher:
         still gets its turn, because a dead MusicBrainz says nothing about
         whether Deezer can answer. Its service is then stood down for a
         while (see :class:`ServiceBackoff`) so the rest of the pass doesn't
-        re-discover the outage row by row.
+        re-discover the outage row by row. Only a plugin that
+        ``waits_for_others`` is held back as well, until the outage has
+        lasted ``OUTAGE_WORTH_WAITING_S``.
 
         Returns ``(had_updates, deferred)``. ``deferred`` means some service
         never answered for this entity, so the caller must not record a
@@ -487,15 +493,20 @@ class MetadataEnricher:
         """
         had_updates = False
         deferred = False
+        awaited = False
         for plugin in self.plugins:
             if plugin.runs_after_resolution != after_resolution:
                 continue
             if not can_enrich(plugin):
                 continue
 
+            if awaited and await plugin.waits_for_others(updated):
+                continue
+
             service = plugin.__class__.__name__
             if self._backoff.is_cooling(service):
                 deferred = True
+                awaited |= self._backoff.failing_for(service) < OUTAGE_WORTH_WAITING_S
                 self._retries.outage.add(updated.get("id"))
                 continue
 
@@ -510,6 +521,7 @@ class MetadataEnricher:
                     service, e, delay,
                 )
                 deferred = True
+                awaited |= self._backoff.failing_for(service) < OUTAGE_WORTH_WAITING_S
                 self._retries.outage.add(updated.get("id"))
                 continue
             except EntityEnrichmentError as e:

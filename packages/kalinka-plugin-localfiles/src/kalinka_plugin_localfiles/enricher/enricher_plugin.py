@@ -182,6 +182,12 @@ class EnricherPlugin(abc.ABC):
         """Whether this plugin can enrich track metadata"""
         pass
 
+    async def waits_for_others(self, entity: Dict) -> bool:
+        """Whether this source is only needed for ``entity`` if the ones
+        before it cannot identify it. It is then not asked while one of them
+        is unreachable, for a source that is costly to ask."""
+        return False
+
     @abc.abstractmethod
     async def enrich_artist(self, artist: Dict) -> Optional[Dict]:
         """Enrich artist metadata"""

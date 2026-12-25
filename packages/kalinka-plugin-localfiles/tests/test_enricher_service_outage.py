@@ -15,6 +15,7 @@ import asyncio
 import pytest
 
 from kalinka_plugin_localfiles.enricher.enricher import (
+    OUTAGE_WORTH_WAITING_S,
     EnrichmentStatus,
     MetadataEnricher,
 )
@@ -99,6 +100,9 @@ class WorkingService:
         self.seen.append(artist["id"])
         return {"updates": {"image_url": f"img-{artist['id']}"}}
 
+    async def waits_for_others(self, artist):
+        return False
+
 
 def _enricher(db, plugins, concurrency=1):
     enr = MetadataEnricher.__new__(MetadataEnricher)
@@ -182,6 +186,79 @@ async def test_pass_terminates_instead_of_reserving_deferred_rows_forever():
     assert enr.deferred_rows == 3
 
 
+class CostlyService(WorkingService):
+    """Not needed for what the sources before it identify."""
+
+    def __init__(self, needed_for=()):
+        super().__init__()
+        self.needed_for = needed_for
+
+    async def waits_for_others(self, artist):
+        return artist["id"] not in self.needed_for
+
+
+@pytest.mark.asyncio
+async def test_a_costly_source_waits_for_the_ones_before_it():
+    """What MusicBrainz identifies once it is back need not be read from the
+    audio, so its outage must not have the whole library read."""
+    db = FakeDb(_artists(2))
+    costly = CostlyService()
+    enr = _enricher(db, [DownService(), costly])
+
+    await enr.run_enrichment()
+
+    assert costly.seen == []
+    assert enr.deferred_rows == 2
+
+
+@pytest.mark.asyncio
+async def test_a_costly_source_does_not_wait_where_it_is_needed_anyway():
+    costly = CostlyService(needed_for=["ar2"])
+    enr = _enricher(FakeDb(_artists(3)), [DownService(), costly])
+
+    await enr.run_enrichment()
+
+    assert costly.seen == ["ar2"]
+
+
+@pytest.mark.asyncio
+async def test_a_costly_source_waits_for_none_after_it():
+    costly = CostlyService()
+    enr = _enricher(FakeDb(_artists(2)), [WorkingService(), costly, DownService()])
+
+    await enr.run_enrichment()
+
+    assert costly.seen == ["ar1", "ar2"]
+
+
+@pytest.mark.asyncio
+async def test_a_costly_source_waits_for_the_outage_not_for_a_number_of_passes():
+    """Every batch of new files starts a pass, so a few in a row must not end
+    the wait. An outage that lasts must, or the row is never identified."""
+    clock = [0.0]
+    costly = CostlyService()
+    enr = _enricher(FakeDb(_artists(1)), [DownService(), costly])
+    enr.__dict__["_service_backoff"] = ServiceBackoff(clock=lambda: clock[0])
+
+    async def run_chain():
+        await enr._run_plugin_chain(
+            "ar1", {"id": "ar1"}, [],
+            lambda p: p.can_enrich_artist(),
+            lambda p, e: p.enrich_artist(e),
+            lambda e: False,
+        )
+
+    for _ in range(20):
+        await run_chain()
+    clock[0] = OUTAGE_WORTH_WAITING_S - 1
+    await run_chain()
+    assert costly.seen == []
+
+    clock[0] = OUTAGE_WORTH_WAITING_S
+    await run_chain()
+    assert costly.seen == ["ar1"]
+
+
 @pytest.mark.asyncio
 async def test_retry_delay_is_offered_while_rows_wait():
     """The worker loop wakes on this instead of the indexer's next scan."""
@@ -245,6 +322,19 @@ class TestServiceBackoff:
         assert b.record_failure("mb") == 20.0
         assert b.record_failure("mb") == 40.0
         assert b.record_failure("mb") == 40.0, "capped"
+
+    def test_an_outage_is_timed_from_its_first_failure(self):
+        clock = [100.0]
+        b = ServiceBackoff(clock=lambda: clock[0])
+        assert b.failing_for("mb") == 0
+
+        b.record_failure("mb")
+        clock[0] = 400.0
+        b.record_failure("mb")
+        assert b.failing_for("mb") == 300
+
+        b.record_success("mb")
+        assert b.failing_for("mb") == 0
 
     def test_cooling_expires_and_success_resets_escalation(self):
         clock = [0.0]

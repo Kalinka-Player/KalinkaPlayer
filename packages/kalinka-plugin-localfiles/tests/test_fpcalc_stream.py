@@ -225,14 +225,14 @@ class TestATrackOnAShare:
         """A stream tells no length, or for a fragmented MP4 that of the part
         fpcalc listened to. AcoustID matches nothing by a wrong one."""
         plugin.fpcalc = stand_in(f"take(9); say(fingerprint=name, duration={told})")
-        assert plugin._generate_fingerprint(str(track), 200) == ("-", 200)
+        assert plugin._generate_fingerprint(str(track), 200) == ("-", 200, True)
         assert share.copied == 0
 
     def test_is_copied_when_the_library_does_not_know_its_length(
         self, plugin, share, track, stand_in
     ):
         plugin.fpcalc = stand_in("say(fingerprint=name[-5:], duration=210)")
-        assert plugin._generate_fingerprint(str(track), 0) == (".flac", 210)
+        assert plugin._generate_fingerprint(str(track), 0) == (".flac", 210, True)
         assert share.copied == 1
 
     @pytest.mark.parametrize(
@@ -252,7 +252,7 @@ class TestATrackOnAShare:
             f"if name == '-': {streamed}\n"
             "else: say(fingerprint='WHOLE', duration=210)"
         )
-        assert plugin._generate_fingerprint(str(track), 200) == ("WHOLE", 210)
+        assert plugin._generate_fingerprint(str(track), 200) == ("WHOLE", 210, True)
         assert share.copied == 1
 
     @pytest.mark.parametrize(
@@ -266,13 +266,13 @@ class TestATrackOnAShare:
         plugin.fpcalc = stand_in(
             "say(fingerprint='STREAMED' if name == '-' else 'WHOLE', duration=210)"
         )
-        assert plugin._generate_fingerprint(str(track), 200) == ("WHOLE", 210)
+        assert plugin._generate_fingerprint(str(track), 200) == ("WHOLE", 210, True)
 
     def test_is_not_copied_for_an_fpcalc_that_is_missing(
         self, plugin, share, track, tmp_path, caplog
     ):
         plugin.fpcalc = str(tmp_path / "none")
-        assert plugin._generate_fingerprint(str(track), 200) == (None, None)
+        assert plugin._generate_fingerprint(str(track), 200) == (None, None, False)
         assert share.copied == 0
         assert "chromaprint" in caplog.text
 
@@ -286,7 +286,7 @@ class TestATrackOnAShare:
                 b"fLaC....",
                 gone,
             ]
-            assert plugin._generate_fingerprint(str(track), 200) == (None, None)
+            assert plugin._generate_fingerprint(str(track), 200) == (None, None, False)
         assert share.copied == 0
         assert "the share went away" in caplog.text
 

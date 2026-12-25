@@ -179,7 +179,7 @@ async def test_acoustid_does_not_read_stage_fingerprint_or_lookup_dsd(path, medi
     plugin._lookup_fingerprint = Mock(side_effect=AssertionError("must not lookup DSD"))
     assert await plugin.enrich_track({"file_path": path, "format": media}) is None
     if path.lower().endswith((".dsf", ".dff")):
-        assert plugin._generate_fingerprint(path) == (None, None)
+        assert plugin._generate_fingerprint(path) == (None, None, False)
     assert plugin.storage.mock_calls == []
     plugin._lookup_fingerprint.assert_not_called()
 

@@ -182,7 +182,7 @@ class AcoustIdPlugin(EnricherPlugin):
 
     def _generate_fingerprint(
         self, file_path: str, known_duration: Optional[float] = None
-    ) -> Tuple[Optional[str], Optional[float]]:
+    ) -> Tuple[Optional[str], Optional[float], bool]:
         """
         Generate audio fingerprint using chromaprint (fpcalc)
 
@@ -194,20 +194,21 @@ class AcoustIdPlugin(EnricherPlugin):
                 as only the file itself is sure to tell
 
         Returns:
-            Tuple of (fingerprint, duration)
+            Tuple of (fingerprint, duration, whether fpcalc read the audio
+            without an error, as it may have stopped at one)
         """
         if is_dsd(file_path):
-            return None, None
+            return None, None, False
         storage = self.storage.for_path(file_path)
         try:
             if not storage.is_file(file_path):
                 logger.error(f"File not found: {file_path}")
-                return None, None
+                return None, None, False
 
             if known_duration and storage.local_path(file_path) is None:
                 streamed = self._fingerprint_streamed(storage, file_path)
                 if streamed:
-                    return streamed, known_duration
+                    return streamed, known_duration, True
 
             with storage.materialize(file_path) as readable_path:
                 result = fingerprint_file(self.fpcalc or "fpcalc", readable_path)
@@ -215,35 +216,35 @@ class AcoustIdPlugin(EnricherPlugin):
             # Parse JSON output
             data = json.loads(result.stdout)
             if "fingerprint" in data and "duration" in data:
-                return data["fingerprint"], data["duration"]
+                return data["fingerprint"], data["duration"], result.returncode == 0
             else:
                 logger.error(
                     f"Missing fingerprint or duration in fpcalc output for {file_path}"
                 )
-                return None, None
+                return None, None, False
 
         except FpcalcUnavailable as e:
             logger.error(str(e))
-            return None, None
+            return None, None, False
         except OSError as e:
             # A track that left between the check above and the read of it —
             # a share drops one mid-pass — which says nothing about fpcalc.
             logger.error(f"Could not read {file_path} to fingerprint it: {e}")
-            return None, None
+            return None, None, False
         except subprocess.SubprocessError as e:
             logger.error(f"Error running fpcalc on {file_path}: {str(e)}")
-            return None, None
+            return None, None, False
         except json.JSONDecodeError:
             logger.error(
                 f"fpcalc produced no usable output for {file_path} "
                 f"(exit {result.returncode}): {result.stderr.strip()}"
             )
-            return None, None
+            return None, None, False
         except Exception as e:
             logger.error(
                 f"Unexpected error generating fingerprint for {file_path}: {str(e)}"
             )
-            return None, None
+            return None, None, False
 
     def _fingerprint_streamed(
         self, storage: FileStorage, file_path: str
@@ -899,6 +900,33 @@ class AcoustIdPlugin(EnricherPlugin):
             or await self._title_is_unresolved(track)
         )
 
+    async def _fingerprint_of(
+        self, track: Dict
+    ) -> Tuple[Optional[str], Optional[float]]:
+        """The track's fingerprint and length, from its audio only when none
+        is on record for the file as it is now."""
+        stored = await self.db_manager.get_fingerprint(track["id"])
+        if stored:
+            return stored
+        async with self._fingerprint_slots:
+            read_at = time.time()
+            fingerprint, duration, whole = await asyncio.to_thread(
+                self._generate_fingerprint, track["file_path"], track.get("duration")
+            )
+        if fingerprint and duration and whole:
+            # The lookup at hand must not fail over keeping it for the next.
+            try:
+                await self.db_manager.save_fingerprint(
+                    track["id"], fingerprint, duration, read_at
+                )
+            except Exception as e:
+                logger.debug("Could not persist fingerprint: %s", e)
+        return fingerprint, duration
+
+    async def waits_for_others(self, entity: Dict) -> bool:
+        # A track named by more than its path is only read for want of an mbid.
+        return not await self.needs_rescue({**entity, "mbid": entity.get("mbid") or "awaited"})
+
     async def enrich_track(self, track: Dict) -> Optional[Dict]:
         """
         Enrich track using audio fingerprinting (rescue mode, §6.3).
@@ -946,28 +974,12 @@ class AcoustIdPlugin(EnricherPlugin):
                 f"Fingerprinting track: {track.get('title', 'Unknown')} - {track.get('file_path')}"
             )
 
-            # Generate fingerprint. ``_generate_fingerprint`` (fpcalc
-            # subprocess) and ``_lookup_fingerprint`` (HTTP + rate-limit
-            # sleep) are blocking, so run them off the event loop to avoid
-            # stalling the enricher's other coroutines.
-            async with self._fingerprint_slots:
-                fingerprint, duration = await asyncio.to_thread(
-                    self._generate_fingerprint,
-                    track["file_path"],
-                    track.get("duration"),
-                )
+            fingerprint, duration = await self._fingerprint_of(track)
             if not fingerprint or not duration:
                 logger.debug(
                     f"Could not generate fingerprint for {track.get('file_path')}"
                 )
                 return None
-
-            # Persist the (expensive) chromaprint for reuse. Best-effort: a
-            # write failure must not abort the lookup.
-            try:
-                await self.db_manager.save_fingerprint(track["id"], fingerprint)
-            except Exception as e:
-                logger.debug("Could not persist fingerprint: %s", e)
 
             # Look up fingerprint
             try:

@@ -31,6 +31,7 @@ class ServiceBackoff:
         self._clock = clock
         self._until: Dict[str, float] = {}
         self._failures: Dict[str, int] = {}
+        self._failing_since: Dict[str, float] = {}
 
     def is_cooling(self, service: str) -> bool:
         """Whether ``service`` is still standing down."""
@@ -46,6 +47,7 @@ class ServiceBackoff:
         """Stand ``service`` down; returns the cooldown length in seconds."""
         count = self._failures.get(service, 0) + 1
         self._failures[service] = count
+        self._failing_since.setdefault(service, self._clock())
         delay = min(self._base_delay * (2 ** (count - 1)), self._max_delay)
         self._until[service] = self._clock() + delay
         return delay
@@ -53,7 +55,13 @@ class ServiceBackoff:
     def record_success(self, service: str) -> None:
         """Clear a service's cooldown and escalation after it answers."""
         self._failures.pop(service, None)
+        self._failing_since.pop(service, None)
         self._until.pop(service, None)
+
+    def failing_for(self, service: str) -> float:
+        """Seconds since ``service`` first failed without answering since."""
+        since = self._failing_since.get(service)
+        return 0.0 if since is None else self._clock() - since
 
     def next_retry_in(self) -> Optional[float]:
         """Seconds until the earliest cooling service may be tried again, or

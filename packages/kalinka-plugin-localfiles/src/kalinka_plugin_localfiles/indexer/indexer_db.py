@@ -403,6 +403,9 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
                     art_type     = excluded.art_type,
                     cue_sheet    = excluded.cue_sheet,
                     cue_tracks   = excluded.cue_tracks,
+                    fingerprint    = NULL,
+                    fp_duration    = NULL,
+                    fp_computed_at = NULL,
                     import_batch = COALESCE(excluded.import_batch,
                                             track_evidence.import_batch),
                     updated_at   = excluded.updated_at

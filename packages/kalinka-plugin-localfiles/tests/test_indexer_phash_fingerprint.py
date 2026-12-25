@@ -10,6 +10,8 @@ pass decodes each picture once, however many tracks carry it.
 
 import io
 import os
+import time
+from unittest.mock import patch
 
 import aiosqlite
 import numpy as np
@@ -252,13 +254,57 @@ async def test_save_fingerprint_upserts_without_disturbing_evidence(indexer):
     assert before["fingerprint"] is None
 
     enr_db = AsyncEnricherDb(config)
-    await enr_db.save_fingerprint(track_id, "AQADtMkYhYkYnGiOQ")
+    await enr_db.save_fingerprint(track_id, "AQADtMkYhYkYnGiOQ", 187.5, time.time())
 
     after = await _evidence(config, track_id)
     assert after["fingerprint"] == "AQADtMkYhYkYnGiOQ"
+    assert after["fp_duration"] == 187.5
     assert after["fp_computed_at"] is not None
     assert after["raw_tags"] == before["raw_tags"]  # untouched
     assert after["art_phash"] == before["art_phash"]
+
+
+@pytest.mark.asyncio
+async def test_a_fingerprint_is_only_reused_for_the_file_it_was_read_from(indexer):
+    fi, music_dir, config = indexer
+    path = music_dir / "04 - track.flac"
+    _write_flac(path, {"title": "T", "artist": "A", "album": "X"})
+    track_id = (await fi.process_file(str(path)))["tracks"]
+    enr_db = AsyncEnricherDb(config)
+    indexed_at = (await _evidence(config, track_id))["updated_at"]
+    assert await enr_db.get_fingerprint(track_id) is None
+
+    await enr_db.save_fingerprint(track_id, "FP", 187.5, indexed_at + 1)
+    assert await enr_db.get_fingerprint(track_id) == ("FP", 187.5)
+
+    # Replaced and indexed again, even by a clock that has gone back since.
+    _write_flac(path, {"title": "Another", "artist": "A", "album": "X"})
+    with patch("time.time", return_value=indexed_at - 3600):
+        await fi.process_file(str(path))
+    assert await enr_db.get_fingerprint(track_id) is None
+
+    # The file was replaced while it was being read, and indexed before the
+    # fingerprint of what it used to be was saved.
+    indexed_at = (await _evidence(config, track_id))["updated_at"]
+    await enr_db.save_fingerprint(track_id, "OLD", 187.5, indexed_at - 1)
+    assert await enr_db.get_fingerprint(track_id) is None
+
+
+@pytest.mark.asyncio
+async def test_a_fingerprint_kept_without_its_length_is_not_reused(indexer):
+    """Libraries from before the length was kept."""
+    fi, music_dir, config = indexer
+    path = music_dir / "05 - track.flac"
+    _write_flac(path, {"title": "T", "artist": "A", "album": "X"})
+    track_id = (await fi.process_file(str(path)))["tracks"]
+    async with aiosqlite.connect(config.db_path) as conn:
+        await conn.execute(
+            "UPDATE track_evidence SET fingerprint = 'FP', "
+            "fp_computed_at = updated_at + 1 WHERE track_id = ?",
+            (track_id,),
+        )
+        await conn.commit()
+    assert await AsyncEnricherDb(config).get_fingerprint(track_id) is None
 
 
 @pytest.mark.asyncio
@@ -269,7 +315,7 @@ async def test_save_fingerprint_creates_row_if_absent(tmp_path):
     )
     await init_db(config.db_path)
     enr_db = AsyncEnricherDb(config)
-    await enr_db.save_fingerprint("track_orphan", "FPX")
+    await enr_db.save_fingerprint("track_orphan", "FPX", 200, time.time())
     async with aiosqlite.connect(config.db_path) as conn:
         conn.row_factory = aiosqlite.Row
         cur = await conn.execute(

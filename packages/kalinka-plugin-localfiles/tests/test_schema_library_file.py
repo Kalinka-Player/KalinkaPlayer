@@ -43,6 +43,7 @@ TRACK_EVIDENCE_COLS = {
     "cue_tracks",
     "fingerprint",
     "fp_computed_at",
+    "fp_duration",
     "import_batch",
     "updated_at",
 }

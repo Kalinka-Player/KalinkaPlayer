@@ -108,6 +108,9 @@ class _Db:
     async def save_fingerprint(self, *args):
         return None
 
+    async def get_fingerprint(self, track_id):
+        return None
+
     async def get_album_track_paths(self, album_id):
         return []
 
@@ -136,7 +139,7 @@ def _plugin(tmp_path, db=None, **keys) -> AcoustIdPlugin:
     with patch.object(acoustid_plugin.shutil, "which", return_value=FPCALC):
         plugin = AcoustIdPlugin(_config(tmp_path, **keys), db or _Db())
     plugin.request_interval = 0
-    plugin._generate_fingerprint = Mock(return_value=("AQAA", 200))
+    plugin._generate_fingerprint = Mock(return_value=("AQAA", 200, True))
     return plugin
 
 
@@ -726,7 +729,7 @@ def _enricher(config):
         enricher = MetadataEnricher(config, db)
     acoustid = next(p for p in enricher.plugins if isinstance(p, AcoustIdPlugin))
     acoustid.request_interval = 0
-    acoustid._generate_fingerprint = Mock(return_value=("AQAA", 200))
+    acoustid._generate_fingerprint = Mock(return_value=("AQAA", 200, True))
     enricher.plugins = [acoustid]
     return enricher, acoustid, db
 
@@ -904,8 +907,8 @@ class TestLookupsResumeWithoutARescan:
         service(USER_KEY_REQUIRED)
         config = await _library(tmp_path, tracks=2)
         db = AsyncEnricherDb(config)
-        await db.save_fingerprint("track_1", "AQAA")
-        await db.save_fingerprint("track_2", "AQBB")
+        await db.save_fingerprint("track_1", "AQAA", 200, 1)
+        await db.save_fingerprint("track_2", "AQBB", 200, 1)
 
         asked = {await db.get_stored_fingerprint() for _ in range(60)}
 

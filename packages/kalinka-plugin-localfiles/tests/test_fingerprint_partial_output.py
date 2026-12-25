@@ -57,16 +57,17 @@ class TestAPartialRead:
         assert _run(plugin, _completed(3, out, DECODE_ERROR)) == (
             "AQAAqEmTZWqk",
             428.71,
+            False,
         )
 
     def test_a_clean_run_is_unaffected(self, plugin):
         out = json.dumps({"duration": 210, "fingerprint": "AQADtEmYhY"})
-        assert _run(plugin, _completed(0, out)) == ("AQADtEmYhY", 210)
+        assert _run(plugin, _completed(0, out)) == ("AQADtEmYhY", 210, True)
 
 
 class TestAFailureThatYieldsNothing:
     def test_no_output_at_all_is_still_a_failure(self, plugin):
-        assert _run(plugin, _completed(2, "", "Unable to open file")) == (None, None)
+        assert _run(plugin, _completed(2, "", "Unable to open file")) == (None, None, False)
 
     def test_the_reason_is_reported_not_a_json_error(self, plugin, caplog):
         """A genuine failure now arrives as a decode error, so the message has
@@ -81,11 +82,12 @@ class TestAFailureThatYieldsNothing:
         assert _run(plugin, _completed(0, json.dumps({"duration": 100}))) == (
             None,
             None,
+            False,
         )
 
     def test_output_without_a_duration_is_a_failure(self, plugin):
         out = json.dumps({"fingerprint": "AQADtEmYhY"})
-        assert _run(plugin, _completed(0, out)) == (None, None)
+        assert _run(plugin, _completed(0, out)) == (None, None, False)
 
 
 class TestWhenFpcalcCannotRun:
@@ -93,7 +95,7 @@ class TestWhenFpcalcCannotRun:
         with patch.object(LocalStorage, "is_file", return_value=True), patch(
             "subprocess.run", side_effect=FileNotFoundError()
         ):
-            assert plugin._generate_fingerprint(TRUNCATED_MP3) == (None, None)
+            assert plugin._generate_fingerprint(TRUNCATED_MP3) == (None, None, False)
         assert "chromaprint" in caplog.text
 
     def test_a_binary_that_will_not_run_is_not_blamed_on_the_track(
@@ -104,7 +106,7 @@ class TestWhenFpcalcCannotRun:
         with patch.object(LocalStorage, "is_file", return_value=True), patch(
             "subprocess.run", side_effect=PermissionError("Permission denied")
         ):
-            assert plugin._generate_fingerprint(TRUNCATED_MP3) == (None, None)
+            assert plugin._generate_fingerprint(TRUNCATED_MP3) == (None, None, False)
         assert "Could not run fpcalc" in caplog.text
         assert TRUNCATED_MP3 not in caplog.text
 
@@ -114,13 +116,13 @@ class TestWhenFpcalcCannotRun:
             "subprocess.run",
             side_effect=subprocess.TimeoutExpired(cmd="fpcalc", timeout=30),
         ):
-            assert plugin._generate_fingerprint(TRUNCATED_MP3) == (None, None)
+            assert plugin._generate_fingerprint(TRUNCATED_MP3) == (None, None, False)
 
     def test_a_missing_file_is_not_run_at_all(self, plugin):
         with patch.object(LocalStorage, "is_file", return_value=False), patch(
             "subprocess.run"
         ) as run:
-            assert plugin._generate_fingerprint(TRUNCATED_MP3) == (None, None)
+            assert plugin._generate_fingerprint(TRUNCATED_MP3) == (None, None, False)
         run.assert_not_called()
 
 
@@ -140,7 +142,7 @@ class TestWhenTheTrackGoesAwayInstead:
 
     def test_the_track_is_not_fingerprinted(self, plugin):
         result, run = self._vanishing(plugin)
-        assert result == (None, None)
+        assert result == (None, None, False)
         run.assert_not_called()
 
     def test_chromaprint_is_not_blamed_for_it(self, plugin, caplog):

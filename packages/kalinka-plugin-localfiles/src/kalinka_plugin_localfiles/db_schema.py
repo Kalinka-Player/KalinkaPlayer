@@ -276,6 +276,7 @@ async def init_db(db_path: str) -> None:
                 cue_tracks     TEXT,
                 fingerprint    TEXT,
                 fp_computed_at INTEGER,
+                fp_duration    REAL,
                 import_batch   TEXT,
                 updated_at     INTEGER
             )
@@ -852,6 +853,10 @@ async def init_db(db_path: str) -> None:
         if "art_digest" not in ev_cols:
             await cursor.execute("ALTER TABLE track_evidence ADD COLUMN art_digest TEXT")
             logger.info("Added track_evidence.art_digest column")
+        # NULL on fingerprints kept before the length they go with was.
+        if "fp_duration" not in ev_cols:
+            await cursor.execute("ALTER TABLE track_evidence ADD COLUMN fp_duration REAL")
+            logger.info("Added track_evidence.fp_duration column")
         await cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_track_evidence_art_digest "
             "ON track_evidence (art_digest)"
