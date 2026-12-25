@@ -31,6 +31,8 @@ do not assign album membership.
 
 AcoustID lookups carry two keys, both entered under AcoustID in the module's settings. The application key turns fingerprinting on. The user key is the listener's own, copied from their [AcoustID account](https://acoustid.org/api-key), and AcoustID requires it from 1 January 2027. When AcoustID refuses a lookup for want of it, or does not accept a key, the enricher stops asking, the other sources carry on, and the AcoustID status says which key to put right. The tracks that missed their lookup are remembered and looked up once AcoustID takes the keys; no rescan is needed.
 
+Fingerprinting reads two minutes of a track's audio, so while MusicBrainz is unreachable, a track whose tags name it waits for up to half an hour: once MusicBrainz identifies it, its audio need not be read. The fingerprint is kept and looked up again on later attempts until the file is indexed again.
+
 Recently Added contains Albums, Tracks and Artists sections, with name, genre
 and entity-type filters. Tracks includes every track, including album members.
 Albums and artists are dated by their newest track's first arrival. Adding a

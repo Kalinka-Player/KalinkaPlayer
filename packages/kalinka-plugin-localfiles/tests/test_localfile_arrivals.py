@@ -624,7 +624,7 @@ async def test_artist_rescue_uses_file_evidence_after_text_match(library, local_
         "artist_mbid": "barry",
     }
     with (
-        patch.object(plugin, "_generate_fingerprint", return_value=("fp", 293)),
+        patch.object(plugin, "_generate_fingerprint", return_value=("fp", 293, True)),
         patch.object(plugin, "_lookup_fingerprint", return_value=[{}]),
         patch.object(plugin, "_get_best_match_info", return_value=match),
     ):
@@ -728,7 +728,7 @@ async def test_complete_fields_do_not_skip_fingerprint_artist_rescue(
         "artist_mbid": "barry",
     }
     with (
-        patch.object(plugin, "_generate_fingerprint", return_value=("fp", 293)),
+        patch.object(plugin, "_generate_fingerprint", return_value=("fp", 293, True)),
         patch.object(plugin, "_lookup_fingerprint", return_value=[{}]),
         patch.object(plugin, "_get_best_match_info", return_value=match),
     ):

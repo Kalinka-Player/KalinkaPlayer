@@ -73,6 +73,9 @@ class SlowService:
         self._clock[0] += self._cost
         return {"updates": {"image_url": f"img-{artist['id']}"}}
 
+    async def waits_for_others(self, artist):
+        return False
+
 
 class TimingOutService(SlowService):
     """Burns time and then reports the service unreachable."""

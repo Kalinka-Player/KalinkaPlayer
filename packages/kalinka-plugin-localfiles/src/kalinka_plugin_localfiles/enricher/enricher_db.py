@@ -90,23 +90,43 @@ class AsyncEnricherDb(ProvenanceDb, AlbumStatsDb):
         os.makedirs(os.path.join(self.artwork_path, "album"), exist_ok=True)
         os.makedirs(os.path.join(self.artwork_path, "artist"), exist_ok=True)
 
-    async def save_fingerprint(self, track_id: str, fingerprint: str) -> None:
-        """Persist a computed chromaprint (upsert; only the fingerprint
-        columns, and works whether or not the evidence row exists yet).
-        fpcalc is expensive and was recomputed every attempt; storing it lets
-        a retry reuse it and feeds duplicate/move detection."""
+    async def save_fingerprint(
+        self, track_id: str, fingerprint: str, duration: float, read_at: float
+    ) -> None:
+        """Keep a track's chromaprint for :meth:`get_fingerprint`, whether or
+        not the track has evidence on record yet.
+
+        @param duration The length in seconds it is looked up with.
+        @param read_at When reading the file began, as a Unix time.
+        """
         async with self._open() as conn:
             await conn.execute(
                 """
-                INSERT INTO track_evidence (track_id, fingerprint, fp_computed_at)
-                VALUES (?, ?, ?)
+                INSERT INTO track_evidence
+                    (track_id, fingerprint, fp_duration, fp_computed_at)
+                VALUES (?, ?, ?, ?)
                 ON CONFLICT(track_id) DO UPDATE SET
                     fingerprint    = excluded.fingerprint,
+                    fp_duration    = excluded.fp_duration,
                     fp_computed_at = excluded.fp_computed_at
                 """,
-                (track_id, fingerprint, int(time.time())),
+                (track_id, fingerprint, duration, int(read_at)),
             )
             await conn.commit()
+
+    async def get_fingerprint(self, track_id: str) -> Optional[Tuple[str, float]]:
+        """The track's stored fingerprint and the length it goes with, or
+        None when it has none or its file was indexed again after it was
+        read."""
+        async with self._open() as conn:
+            cursor = await conn.execute(
+                "SELECT fingerprint, fp_duration FROM track_evidence "
+                "WHERE track_id = ? AND fingerprint != '' AND fp_duration > 0 "
+                "AND fp_computed_at > updated_at",
+                (track_id,),
+            )
+            row = await cursor.fetchone()
+        return (row[0], row[1]) if row else None
 
     async def set_acoustid_refusal(self, refusal: Optional[AcoustIdRefusal]) -> None:
         """Record why AcoustID refuses the keys, or that it serves them again.
