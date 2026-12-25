@@ -369,7 +369,7 @@ const Choice kDsdPcmRates[] = {
 };
 
 const Choice kDsdChoices[] = {
-    {"disabled", "Disabled", "DSD tracks do not play."},
+    {"disabled", "Disabled", "This output takes no DSD."},
     {"auto", "Automatic",
      "Send native DSD when the DAC supports the track’s rate and the volume is "
      "Fixed output. Otherwise convert to PCM. Never DoP."},
@@ -379,8 +379,8 @@ const Choice kDsdChoices[] = {
      "Send DSD wrapped in PCM. Choose only if the DAC supports DoP, as other DACs "
      "play it as noise."},
     {"pcm", "Convert to PCM",
-     "Convert DSD to PCM in the renderer. Plays on any output that supports a "
-     "rate it converts to, with any volume control."},
+     "Never send DSD to the DAC. Plays on any output that supports a rate DSD "
+     "converts to, with any volume control."},
 };
 
 const Choice kDsdFilters[] = {
@@ -410,7 +410,8 @@ const Knob kDsdKnobs[] = {
      {},
      "Plays DSF and DSDIFF files, either as DSD, which the DAC must support in "
      "the selected mode and at the track’s DSD rate, or converted to PCM. "
-     "Automatic chooses for each track. Unsupported tracks fail to play.",
+     "Automatic chooses for each track. A track the DAC does not support in "
+     "the selected mode may fail to play.",
      kDsdChoices,
      renderer_pb::CONFIG_IMPORTANCE_SIMPLE},
     {"output.dsd_pcm_rate",
@@ -1755,7 +1756,18 @@ void NativePlayer::restrictToDirect(renderer_pb::ConfigSection &out) {
   }
 }
 
+void NativePlayer::onSessionVolume(std::function<void()> callback) {
+  onSessionVolume_ = std::move(callback);
+}
+
 bool NativePlayer::beginSessionVolume(const SessionVolumePolicy &policy,
+                                      std::string &error) {
+  const bool begun = applySessionVolume(policy, error);
+  onSessionVolume_();
+  return begun;
+}
+
+bool NativePlayer::applySessionVolume(const SessionVolumePolicy &policy,
                                       std::string &error) {
   error.clear();
   if (!ensurePlayer()) {
@@ -1853,6 +1865,7 @@ void NativePlayer::endSessionVolume() {
   }
   sessionRestoreMode_.reset();
   sessionRestoreVolume_.reset();
+  onSessionVolume_();
 }
 
 void NativePlayer::fillSnapshot(renderer_pb::StateSnapshot &out) const {
@@ -1968,6 +1981,8 @@ void NativePlayer::fillOutputLimits(renderer_pb::ConfigSection &out) const {
 }
 
 void NativePlayer::fillCapabilities(renderer_pb::Capabilities &out) const {
+  if (player_)
+    player_->probeUnknownOutput();
   out.set_dsd(settings_.at("output.dsd_mode") != "disabled");
   out.set_live_pcm(1);
   for (const unsigned rate : outputRates())
@@ -1975,6 +1990,10 @@ void NativePlayer::fillCapabilities(renderer_pb::Capabilities &out) const {
   if (player_)
     for (const unsigned rate : player_->acceptedRates())
       out.add_accepted_rates_hz(rate);
+  renderer_pb::DsdOutput *asDsd = out.mutable_dsd_output();
+  if (player_)
+    for (const unsigned rate : player_->dsdRates())
+      asDsd->add_rates_hz(rate);
   renderer_pb::DspCapabilities *dsp = out.mutable_dsp();
   dsp->set_dsd_to_pcm(!direct());
   for (const char *kind : signal_step::kAll) {

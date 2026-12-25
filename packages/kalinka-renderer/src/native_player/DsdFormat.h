@@ -19,6 +19,11 @@ struct OutputCapabilities {
 /// The PCM sample rates among @p formats, ascending.
 std::vector<unsigned> pcmRates(std::span<const StreamAudioFormat> formats);
 
+/// The rates at which stereo DSD leaves as DSD under `output.dsd_mode` @p mode
+/// on an output that takes @p caps, ascending. Its volume is not considered.
+std::vector<unsigned> dsdRates(const OutputCapabilities &caps,
+                               const std::string &mode);
+
 snd_pcm_format_t alsaFormat(AudioSampleFormat format);
 /// Whether @p mode is one of the `output.dsd_mode` setting's values.
 bool isDsdMode(const std::string &mode);

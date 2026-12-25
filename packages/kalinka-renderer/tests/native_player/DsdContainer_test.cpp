@@ -212,6 +212,22 @@ TEST(DsdCapabilities, AutomaticPlaysNativelyWhereItCanAndConvertsElsewhere) {
   caps.formats.push_back({88200, 2, 1, DSD_U32_LE, 2822400});
   EXPECT_EQ(automatic(true, 2822400).sampleFormat, DSD_RAW);
 }
+TEST(DsdCapabilities, RatesPlayedAsDsdGoByTheModeAndTheCard) {
+  using Rates = std::vector<unsigned>;
+  OutputCapabilities caps{DeviceAccess::Exclusive,
+                          "",
+                          {{176400, 2, 24, PCM24_LE},
+                           {352800, 2, 32, PCM32_LE},
+                           {88200, 2, 1, DSD_U32_LE, 2822400},
+                           {176400, 1, 1, DSD_U32_LE, 5644800}}};
+  EXPECT_EQ(dsdRates(caps, "auto"), Rates{2822400}) << "mono does not count";
+  EXPECT_EQ(dsdRates(caps, "native"), Rates{2822400});
+  EXPECT_EQ(dsdRates(caps, "dop"), (Rates{2822400, 5644800}));
+  EXPECT_EQ(dsdRates(caps, "pcm"), Rates{});
+  EXPECT_EQ(dsdRates(caps, "disabled"), Rates{});
+  caps.access = DeviceAccess::Shared;
+  EXPECT_EQ(dsdRates(caps, "dop"), Rates{});
+}
 TEST(DsdCapabilities, AutomaticRefusesWhatItCanNeitherPlayNorConvert) {
   const OutputCapabilities caps{
       DeviceAccess::Exclusive, "", {{48000, 2, 24, PCM24_LE}}};

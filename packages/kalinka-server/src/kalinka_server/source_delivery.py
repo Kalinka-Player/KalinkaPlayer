@@ -128,12 +128,20 @@ def _pcm_rate(source: TrackSource) -> Optional[int]:
 
 
 def _suits_output(source: TrackSource, renderer: RendererRecord) -> bool:
-    """Whether the output takes the source's rate and plays all of it.
+    """Whether the output takes the source's rate and plays all of it, DSD as
+    DSD.
 
     Lossy audio is not held to the second: it would only grow.
     """
     rate, capabilities = _pcm_rate(source), renderer.capabilities
-    if rate is None or capabilities is None:
+    if capabilities is None:
+        return True
+    if canonical_media_type(source.format) == DSD:
+        played = capabilities.dsd_rates
+        if played is None:
+            return True
+        return source.sample_rate in played if source.sample_rate else bool(played)
+    if rate is None:
         return True
     if capabilities.accepted_rates and rate not in capabilities.accepted_rates:
         return False
@@ -155,13 +163,16 @@ def transcode_output(
         or not _transcoder_decodes(source)
     ):
         return None
+    readable = (
+        unplayable_reason(source, renderer) is None
+        or repackaged_format(source, renderer) is not None
+    )
+    if renderer.capabilities is not None and renderer.capabilities.direct:
+        return None if readable else _unaltered(source, renderer)
     if (
         settings.mode is TranscodeMode.automatic
+        and readable
         and _suits_output(source, renderer)
-        and (
-            unplayable_reason(source, renderer) is None
-            or repackaged_format(source, renderer) is not None
-        )
     ):
         return None
     chosen = settings.in_effect
@@ -183,6 +194,18 @@ def transcode_output(
             gain=chosen.dsd_gain_db.value,
         ),
     )
+
+
+def _unaltered(
+    source: TrackSource, renderer: RendererRecord
+) -> Optional[TranscodeOutput]:
+    """The source in a container the renderer reads, every sample as it was;
+    None for DSD, which has no such container."""
+    if canonical_media_type(source.format) == DSD:
+        return None
+    preferred = WAV if _reads_open_ended_wav(renderer) else FLAC
+    media_type = _format_it_plays(renderer, preferred)
+    return TranscodeOutput(media_type=media_type) if media_type else None
 
 
 def converts_alike(

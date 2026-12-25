@@ -172,7 +172,31 @@ std::optional<StreamAudioFormat> dopFormat(const OutputCapabilities &caps,
   return std::nullopt;
 }
 
+std::optional<StreamAudioFormat> nativeFormat(const OutputCapabilities &caps,
+                                              unsigned rate,
+                                              unsigned channels) {
+  for (const auto &f : caps.formats)
+    if (f.channels == channels && isDsd(f.sampleFormat) &&
+        f.dsdSampleRate == rate)
+      return f;
+  return std::nullopt;
+}
+
 } // namespace
+
+std::vector<unsigned> dsdRates(const OutputCapabilities &caps,
+                               const std::string &mode) {
+  std::vector<unsigned> rates;
+  if (caps.access != DeviceAccess::Exclusive || mode == "disabled" ||
+      mode == "pcm")
+    return rates;
+  const auto format = mode == "dop" ? dopFormat : nativeFormat;
+  for (unsigned multiple = 64; multiple <= 1024; multiple *= 2)
+    for (const unsigned base : {44100u, 48000u})
+      if (format(caps, base * multiple, 2))
+        rates.push_back(base * multiple);
+  return rates;
+}
 
 StreamAudioFormat chooseDsdOutput(const OutputCapabilities &caps,
                                   const std::string &mode, unsigned rate,
@@ -201,11 +225,8 @@ StreamAudioFormat chooseDsdOutput(const OutputCapabilities &caps,
       return *dop;
     throw std::runtime_error(refused + "DoP");
   }
-  for (const auto &f : caps.formats) {
-    if (f.channels == channels && isDsd(f.sampleFormat) &&
-        f.dsdSampleRate == rate)
-      return f;
-  }
+  if (const auto native = nativeFormat(caps, rate, channels))
+    return *native;
   throw std::runtime_error(refused + "native DSD" + (dop ? DSD_TRY_DOP : ""));
 }
 

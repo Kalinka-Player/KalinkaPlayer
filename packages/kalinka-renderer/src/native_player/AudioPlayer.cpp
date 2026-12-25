@@ -429,6 +429,20 @@ bool AudioPlayer::setStreamConfig(const std::string &key,
   return true;
 }
 
+void AudioPlayer::probeUnknownOutput() {
+  if (device.access == DeviceAccess::Unknown)
+    device = probeOutput(
+        value_or(config, "output.alsa.device", std::string("default")),
+        speakerMap ? speakerMap->channels : kPcmDeviceChannels);
+}
+
+std::vector<unsigned> AudioPlayer::dsdRates() const {
+  if (!audioEmitter->dsdIsAllowed())
+    return {};
+  return ::dsdRates(
+      device, value_or(config, "output.dsd_mode", std::string("disabled")));
+}
+
 Config AudioPlayer::currentStreamConfig() {
   std::lock_guard<std::mutex> lock(streamConfigMutex_);
   auto result = streamConfig;

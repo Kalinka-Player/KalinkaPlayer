@@ -1,10 +1,13 @@
 """The Transcoder section of a renderer's settings page."""
 
+from dataclasses import replace
+
 import pytest
 from kalinka_server.renderer_core_settings import CoreRendererSettings
 from kalinka_server.renderer_prefs import RendererPreferences
 from kalinka_server.transcoder_section import MODE_PATH, SECTION_PATH, TranscoderSection
 from kalinka_server.transcoding_settings import (
+    DsdFilter,
     TranscodeFormat,
     TranscodeMode,
     TranscodeRate,
@@ -52,11 +55,12 @@ def test_every_setting_and_choice_is_named_and_explained(section):
         assert field["title"] and field["description"] and field["help_details"]
 
 
-def test_it_is_automatic_and_the_rest_waits_for_enabled(section):
+def test_automatic_leaves_only_dsd_to_choose(section):
     fields = _fields(section)
     assert fields.pop(MODE_PATH)["value"] == "automatic"
-    for field in fields.values():
-        assert field["active_when"] == {"path": MODE_PATH, "values": ["enabled"]}
+    for path, field in fields.items():
+        modes = ["enabled", "automatic"] if "dsd" in path else ["enabled"]
+        assert field["active_when"] == {"path": MODE_PATH, "values": modes}
 
 
 def test_it_says_when_no_transcoder_is_running(prefs):
@@ -108,9 +112,39 @@ def test_a_saved_value_no_longer_offered_falls_back():
     )
 
 
-def test_choices_have_no_effect_until_enabled():
-    chosen = TranscodingSettings(format=TranscodeFormat.wav)
-    assert chosen.in_effect.format is TranscodeFormat.wav
+def test_format_and_rate_have_no_effect_until_enabled():
+    chosen = TranscodingSettings(
+        format=TranscodeFormat.flac,
+        sample_rate=TranscodeRate.r44100,
+        dsd_filter=DsdFilter.wide,
+    )
+    assert chosen.in_effect == TranscodingSettings(dsd_filter=DsdFilter.wide)
+    enabled = replace(chosen, mode=TranscodeMode.enabled)
+    assert enabled.in_effect == enabled
+
+
+def test_a_renderer_shows_its_dsd_conversion_settings_only_while_they_count(prefs):
+    leaves_dsd = {"new": True, "old": False}
+    running = True
+    section = TranscoderSection(
+        prefs, lambda: running, print, leaves_dsd.__getitem__
+    )
+    settings = CoreRendererSettings(prefs, lambda: [], sections=[section])
+
+    def shown(renderer_id):
+        names = ("dsd_mode", "dsd_pcm_rate", "dsd_filter", "dsd_gain_db")
+        fields = [{"path": f"output.{name}", "value": ""} for name in names]
+        page = settings.merge_into({"sections": [{"fields": fields}]}, renderer_id)
+        return [f["path"] for f in page["sections"][0]["fields"]]
+
+    assert shown("new") == ["output.dsd_mode"]
+    assert len(shown("old")) == 4
+    prefs.set_transcoding("new", TranscodingSettings(mode=TranscodeMode.disabled))
+    assert len(shown("new")) == 4
+    prefs.set_transcoding("new", TranscodingSettings(mode=TranscodeMode.enabled))
+    assert shown("new") == ["output.dsd_mode"]
+    running = False
+    assert len(shown("new")) == 4
 
 
 async def test_it_rides_the_renderers_page_after_the_cores_own(section, prefs):

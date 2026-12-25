@@ -6,9 +6,11 @@ from dataclasses import replace
 from enum import Enum
 from typing import Any, Callable, Mapping, NamedTuple
 
+from .dsd_settings_carry_over import renderer_path
 from .renderer_core_fields import enum_field, outcome
 from .renderer_prefs import RendererPreferences
 from .transcoding_settings import (
+    DSD_SETTINGS,
     DsdFilter,
     DsdGain,
     DsdPcmRate,
@@ -20,6 +22,8 @@ from .transcoding_settings import (
 
 SECTION_PATH = "core.transcoder"
 MODE_PATH = f"{SECTION_PATH}.mode"
+
+_RENDERER_DSD = frozenset(renderer_path(name) for name in DSD_SETTINGS)
 
 _AT_ONCE = "A change restarts the playing track where it is."
 _NOT_RUNNING = (
@@ -46,18 +50,21 @@ _SETTINGS = {
         "has its own choice.\n\n"
         "**Automatic**\n"
         "- Tracks the output can play reach it unchanged.\n"
-        "- Tracks it cannot play, such as DSD in a browser, are converted to "
-        "PCM.\n"
+        "- Tracks it cannot play are converted to PCM. That includes DSD, "
+        "unless it reaches the DAC as native DSD or DoP.\n"
         "- Lossless tracks above the rate the output plays at are lowered to "
         "it, because the output would do that anyway.\n"
-        "- The settings below are chosen for you.\n\n"
+        "- The format and rate are chosen for you. The DSD settings below "
+        "apply.\n\n"
         "**Enabled**\n"
         "- Every track is converted with the settings below, even one the "
         "output could play itself.\n"
         "- Use it to save network traffic, or to give a DAC one fixed rate.\n"
         "- Bluetooth and AirPlay are never converted.\n\n"
         "**Disabled**\n"
-        "- Nothing is converted.\n"
+        "- Nothing is converted here.\n"
+        "- An output that can turn DSD into PCM itself does so, with the DSD "
+        "settings on its own page.\n"
         "- Tracks the output cannot play are skipped, with the reason.",
         {
             TranscodeMode.automatic: (
@@ -141,9 +148,7 @@ _SETTINGS = {
         "- Converts straight to the rate in **Resample to** when DSD can "
         "convert to it.\n"
         "- Otherwise converts to 176.4 or 192 kHz, and resamples from there if "
-        "needed.\n\n"
-        "This applies only when the server converts DSD. An output that "
-        "converts it has a setting of its own. " + _AT_ONCE,
+        "needed.\n\n" + _AT_ONCE,
         {
             DsdPcmRate.auto: ("Automatic", "Goes by Resample to."),
             DsdPcmRate.x1: ("44.1 or 48 kHz", ""),
@@ -211,6 +216,8 @@ class TranscoderSection:
 
     @param available Whether a transcoder is running.
     @param on_changed Takes the renderer id once a changed setting is saved.
+    @param leaves_dsd Whether that renderer says what DSD it plays as DSD, and
+        so leaves the rest to be converted here.
     """
 
     def __init__(
@@ -218,14 +225,28 @@ class TranscoderSection:
         prefs: RendererPreferences,
         available: Callable[[], bool],
         on_changed: Callable[[str], None],
+        leaves_dsd: Callable[[str], bool] = lambda _: False,
     ):
         self._prefs = prefs
         self._available = available
         self._on_changed = on_changed
+        self._leaves_dsd = leaves_dsd
 
     def owns(self, path: str) -> bool:
         prefix, _, name = path.rpartition(".")
         return prefix == SECTION_PATH and name in _SETTINGS
+
+    def replaces(self, renderer_id: str) -> frozenset[str]:
+        # With nothing converted here, the renderer converts DSD by its own.
+        converts = (
+            self._available()
+            and self._prefs.transcoding(renderer_id).mode is not TranscodeMode.disabled
+        )
+        return (
+            _RENDERER_DSD
+            if converts and self._leaves_dsd(renderer_id)
+            else frozenset()
+        )
 
     def section(self, renderer_id: str) -> dict:
         current = self._prefs.transcoding(renderer_id)
@@ -246,9 +267,12 @@ class TranscoderSection:
             if setting.heading:
                 field["heading"] = setting.heading
             if name != "mode":
+                modes = [TranscodeMode.enabled]
+                if name in DSD_SETTINGS:
+                    modes.append(TranscodeMode.automatic)
                 field["active_when"] = {
                     "path": MODE_PATH,
-                    "values": [TranscodeMode.enabled.value],
+                    "values": [mode.value for mode in modes],
                 }
             elif not self._available():
                 field["description"] += " " + _NOT_RUNNING

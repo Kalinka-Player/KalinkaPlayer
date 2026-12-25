@@ -123,6 +123,10 @@ public:
   void setRoomEq(peq::Settings settings,
                  std::shared_ptr<const FirFilterBank> fir = {});
 
+  /// Probes the device again if it did not open to be probed before, as when
+  /// its card was off or in use. The running graph keeps what it was built for.
+  void probeUnknownOutput();
+
   const std::vector<StreamAudioFormat> &outputFormats() const {
     return device.formats;
   }
@@ -131,6 +135,9 @@ public:
   const std::vector<unsigned> &acceptedRates() const {
     return device.acceptedRates;
   }
+
+  /// The DSD rates that play as DSD at the volume configured now.
+  std::vector<unsigned> dsdRates() const;
 
   const std::optional<std::vector<unsigned>> &outputChannelCounts() const {
     return channelCounts;
@@ -159,8 +166,8 @@ private:
   const std::optional<SpeakerMap> speakerMap;
   std::shared_ptr<AlsaAudioEmitter> audioEmitter;
   std::shared_ptr<AudioStreamSwitcher> streamSwitcher;
-  /// What the device was probed to take when the player started.
-  const OutputCapabilities device;
+  /// What the device was probed to take when it first opened.
+  OutputCapabilities device;
   const std::shared_ptr<LiveFir> liveFir;
   std::shared_ptr<DspStage> dspStage;
   /// Where software volume is applied, between the stage and the emitter.

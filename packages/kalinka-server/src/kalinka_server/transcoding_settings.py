@@ -10,7 +10,7 @@ from .media_formats import FLAC, OGG, WAV
 
 
 class TranscodeMode(str, Enum):
-    #: Only what the renderer cannot play, with the default settings.
+    #: Only what the renderer cannot play, in the default format and rate.
     automatic = "automatic"
     #: Every track.
     enabled = "enabled"
@@ -60,6 +60,10 @@ class DsdGain(str, Enum):
     full = "6"
 
 
+#: The settings for converting DSD, by the names a renderer has its own under.
+DSD_SETTINGS = ("dsd_pcm_rate", "dsd_filter", "dsd_gain_db")
+
+
 @dataclass(frozen=True)
 class TranscodingSettings:
     """DSD values match the renderer's ``output.dsd_*``."""
@@ -97,7 +101,11 @@ class TranscodingSettings:
 
     @property
     def in_effect(self) -> TranscodingSettings:
-        """The defaults, unless enabled."""
+        """Format and rate are the defaults, unless enabled."""
         if self.mode is TranscodeMode.enabled:
             return self
-        return TranscodingSettings(mode=self.mode)
+        return TranscodingSettings(mode=self.mode, **self.dsd)
+
+    @property
+    def dsd(self) -> dict[str, Any]:
+        return {name: getattr(self, name) for name in DSD_SETTINGS}

@@ -3,9 +3,11 @@
 from types import SimpleNamespace
 
 import pytest
+from kalinka_plugin_sdk.direct_playback import OutputCapabilities
 from kalinka_plugin_sdk.inputmodule import DirectUrl, ModuleAsset, SmbUrl, TrackSource
 from kalinka_plugin_sdk.transcoder import TranscodeRefused
 from kalinka_server.media_formats import MediaFormat, PlayableFormats
+from kalinka_server.renderer_capabilities import RendererCapabilities
 from kalinka_server.renderer_registry import RendererUnavailable
 from kalinka_server.source_routes import Delivery, SourceRoutes
 from kalinka_server.transcoded_sources import TranscodedSources
@@ -22,11 +24,9 @@ def registry(server_addr=("10.0.0.1", 8000)):
     record = SimpleNamespace(
         friendly_name="Kitchen",
         server_addr=server_addr,
-        capabilities=SimpleNamespace(
+        capabilities=RendererCapabilities(
+            OutputCapabilities(),
             formats=PlayableFormats((MediaFormat("audio/flac"),)),
-            output_rates=(),
-            accepted_rates=(),
-            output=SimpleNamespace(live_pcm=0),
         ),
     )
     return {"r": record}

@@ -7,8 +7,16 @@ from kalinka_plugin_sdk.direct_playback import OutputCapabilities
 from kalinka_plugin_sdk.inputmodule import DirectUrl, SmbUrl, TrackSource
 from kalinka_plugin_sdk.live_audio import LiveAudioRef, LivePolicy
 from kalinka_plugin_sdk.transcoder import DsdToPcm, TranscodeOutput
-from kalinka_server.media_formats import FLAC, MP4, OGG, WAV, MediaFormat, PlayableFormats
-from kalinka_server.renderer_capabilities import RendererCapabilities
+from kalinka_server.media_formats import (
+    DSD,
+    FLAC,
+    MP4,
+    OGG,
+    WAV,
+    MediaFormat,
+    PlayableFormats,
+)
+from kalinka_server.renderer_capabilities import DspCapabilities, RendererCapabilities
 from kalinka_server.renderer_registry import RendererRecord
 from kalinka_server.source_delivery import (
     converts_alike,
@@ -343,7 +351,7 @@ def test_vorbis_goes_no_higher_than_48_khz():
     assert rates(TranscodeRate.r44100) == (44100, None, ())
 
 
-def test_dsd_is_converted_as_set_while_enabled():
+def test_dsd_is_converted_as_set_in_automatic_too():
     chosen = dict(
         dsd_pcm_rate=DsdPcmRate.x2, dsd_filter=DsdFilter.wide, dsd_gain_db=DsdGain.full
     )
@@ -351,7 +359,58 @@ def test_dsd_is_converted_as_set_while_enabled():
     output = transcode_output(dsd, _renderer(), _enabled(**chosen))
     assert output.dsd == DsdToPcm("2x", "wide", "6")
     output = transcode_output(dsd, _renderer(), TranscodingSettings(**chosen))
-    assert output.dsd == DsdToPcm()
+    assert output.dsd == DsdToPcm("2x", "wide", "6")
+
+
+DSD_READER = PlayableFormats((MediaFormat(FLAC), MediaFormat(WAV), MediaFormat(DSD)))
+DSD64, DSD128 = 2822400, 5644800
+
+
+def _plays_dsd(*rates, **stated):
+    return _renderer(DSD_READER, dsd_rates=rates, accepted_rates=ANY, **stated)
+
+
+def test_dsd_the_dac_takes_is_sent_as_it_is():
+    dac = _plays_dsd(DSD64)
+    assert _format(_source("audio/x-dsf", rate=DSD64), dac) is None
+    assert _format(_source("audio/x-dsf"), dac) is None, "its rate is unknown"
+
+
+def test_dsd_that_would_not_leave_the_renderer_as_dsd_is_converted_here():
+    assert _format(_source("audio/x-dsf", rate=DSD128), _plays_dsd(DSD64)) == WAV
+    assert _format(_source("audio/x-dsf"), _plays_dsd()) == WAV
+
+
+def test_a_renderer_too_old_to_say_what_dsd_it_plays_converts_it_itself():
+    older = _renderer(DSD_READER, accepted_rates=ANY)
+    assert _format(_source("audio/x-dsf", rate=DSD64), older) is None
+
+
+DIRECT = DspCapabilities(dsd_to_pcm=False)
+
+
+def test_direct_output_converts_nothing_the_renderer_reads():
+    dac = _plays_dsd(dsp=DIRECT, output_rates=DAC)
+    for source in (_source("flac", rate=192000), _source("audio/x-dsf", rate=DSD64)):
+        for settings in (AUTOMATIC, _enabled(sample_rate=TranscodeRate.r44100)):
+            assert _format(source, dac, settings) is None
+
+
+def test_direct_output_gets_what_it_cannot_read_with_every_sample_as_it_was():
+    dac = _renderer(LOSSLESS, dsp=DIRECT, accepted_rates=ANY, output_rates=DAC)
+    chosen = _enabled(
+        format=TranscodeFormat.vorbis, sample_rate=TranscodeRate.r44100
+    )
+    for source in (SHARED, _source("audio/mp4", "alac", rate=192000)):
+        assert transcode_output(source, dac, chosen) == TranscodeOutput(WAV)
+    older = _renderer(LOSSLESS, dsp=DIRECT)
+    assert transcode_output(SHARED, older, AUTOMATIC) == TranscodeOutput(FLAC)
+    assert _format(SHARED, dac, DISABLED) is None
+
+
+def test_direct_output_is_never_sent_dsd_as_pcm():
+    dac = _renderer(LOSSLESS, dsp=DIRECT, accepted_rates=ANY)
+    assert _format(_source("audio/x-dsf"), dac, _enabled()) is None
 
 
 @pytest.mark.parametrize(

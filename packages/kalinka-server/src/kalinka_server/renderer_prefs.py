@@ -124,6 +124,14 @@ class RendererPreferences:
         if self.transcoding(renderer_id) != settings:
             self._put(renderer_id, "transcoding", settings.to_saved() or None)
 
+    def dsd_carried_over(self, renderer_id: str) -> bool:
+        return self._renderers.get(renderer_id, {}).get("dsd_carried_over") is True
+
+    def carry_over_dsd(self, renderer_id: str, settings: TranscodingSettings) -> None:
+        """Set ``settings``, and never carry any over for this renderer again."""
+        self.set_transcoding(renderer_id, settings)
+        self._put(renderer_id, "dsd_carried_over", True)
+
     def _put(self, renderer_id: str, key: str, value: Any) -> None:
         """None removes the key."""
         entry = self._renderers.setdefault(renderer_id, {})

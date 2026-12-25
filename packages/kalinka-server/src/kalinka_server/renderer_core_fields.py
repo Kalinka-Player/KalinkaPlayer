@@ -52,6 +52,10 @@ class CoreSection(Protocol):
 
     def section(self, renderer_id: str) -> dict: ...
 
+    def replaces(self, renderer_id: str) -> frozenset[str]:
+        """The renderer's own settings that this section stands in for."""
+        ...
+
     def apply(
         self, renderer_id: str, changes: Mapping[str, Any]
     ) -> Awaitable[list[dict]]: ...

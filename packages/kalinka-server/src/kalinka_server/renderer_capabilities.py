@@ -46,3 +46,12 @@ class RendererCapabilities:
     output_rates: tuple[int, ...] = ()
     #: PCM rates taken, resampled on the way out or not; empty when unknown.
     accepted_rates: tuple[int, ...] = ()
+    #: DSD rates that reach the sound card as DSD; None from a renderer too old
+    #: to say, which converts the others itself.
+    dsd_rates: Optional[tuple[int, ...]] = None
+
+    @property
+    def direct(self) -> bool:
+        """Whether Direct output is on, which alone keeps the DSP of a renderer
+        from converting DSD."""
+        return self.dsp is not None and not self.dsp.dsd_to_pcm

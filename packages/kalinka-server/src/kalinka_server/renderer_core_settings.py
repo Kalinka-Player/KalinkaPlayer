@@ -128,9 +128,19 @@ class CoreRendererSettings:
         }
 
     def merge_into(self, snapshot: dict, renderer_id: str) -> dict:
-        """The renderer's payload with the Core's sections on the end."""
+        """The renderer's payload with the Core's sections on the end, and
+        without the settings they replace."""
         section = self.section(renderer_id)
         section["fields"].append(self._replaygain_field(renderer_id, snapshot))
+        replaced = frozenset().union(
+            *(other.replaces(renderer_id) for other in self._sections)
+        )
+        for own in snapshot.get("sections", []):
+            own["fields"] = [
+                field
+                for field in own.get("fields", [])
+                if field.get("path") not in replaced
+            ]
         snapshot.setdefault("sections", []).extend(
             [section, *(other.section(renderer_id) for other in self._sections)]
         )

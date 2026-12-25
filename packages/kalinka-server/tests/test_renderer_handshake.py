@@ -272,6 +272,15 @@ async def test_what_hello_says_the_dsp_can_do_is_kept():
     )
 
 
+async def test_the_dsd_a_renderer_plays_as_dsd_is_kept_and_so_is_none_of_it():
+    for rates in ((2822400, 5644800), ()):
+        hello = _hello(PROTOCOL_VERSION, PROTOCOL_VERSION)
+        hello.hello.capabilities.dsd_output.SetInParent()
+        hello.hello.capabilities.dsd_output.rates_hz.extend(rates)
+        _, registry = await _run([hello])
+        assert registry.get("old-rid").capabilities.dsd_rates == rates
+
+
 async def test_the_containers_hello_says_the_renderer_decodes_are_kept():
     hello = _hello(PROTOCOL_VERSION, PROTOCOL_VERSION)
     hello.hello.capabilities.formats.add(media_type="audio/flac")

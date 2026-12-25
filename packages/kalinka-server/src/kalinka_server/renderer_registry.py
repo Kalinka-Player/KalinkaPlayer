@@ -84,6 +84,11 @@ class RendererRecord:
             else RendererStatus.OFFLINE
         )
 
+    @property
+    def leaves_dsd(self) -> bool:
+        """Whether it leaves to the Core the DSD its DAC does not take."""
+        return self.capabilities is not None and self.capabilities.dsd_rates is not None
+
     def descriptor(self) -> RendererDescriptor:
         return RendererDescriptor(
             renderer_id=self.renderer_id,

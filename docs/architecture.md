@@ -30,11 +30,13 @@ Either way the source goes out in the container the plugin named, unless the ren
 
 Anything else goes through the transcoder, if it is running. Each renderer has its own **Audio conversion** settings, kept by the server:
 
-- **Automatic** transcodes to PCM what the renderer cannot decode, a sample rate its output does not accept (`Capabilities.accepted_rates_hz`), and lossless audio above the rates its output plays without resampling (`Capabilities.output_rates_hz`). A browser states only the second, and a renderer behind PipeWire or PulseAudio only the first.
+- **Automatic** transcodes to PCM what the renderer cannot decode, a sample rate its output does not accept (`Capabilities.accepted_rates_hz`), and lossless audio above the rates its output plays without resampling (`Capabilities.output_rates_hz`). A browser states only the second, and a renderer behind PipeWire or PulseAudio only the first. DSD is converted too, with the DSD settings chosen there, unless the renderer says it sends that rate to the DAC as native DSD or DoP (`Capabilities.dsd_output`).
 - **Enabled** transcodes every track except live audio, with the format, rate and DSD settings chosen there.
 - **Disabled** never transcodes.
 
-If a conversion fails to start and the renderer can play the source, it gets the source unchanged.
+While **Direct output** is on, only a source the renderer cannot read is transcoded: losslessly, at its own rate, and never DSD to PCM.
+
+If a conversion fails to start and the renderer can play the source, it gets the source unchanged. A renderer then converts DSD itself.
 
 Seeking in a transcoded track starts a new stream at that position. The choice is made in [`source_delivery.py`](../packages/kalinka-server/src/kalinka_server/source_delivery.py) and the streams are managed in [`transcoded_sources.py`](../packages/kalinka-server/src/kalinka_server/transcoded_sources.py).
 

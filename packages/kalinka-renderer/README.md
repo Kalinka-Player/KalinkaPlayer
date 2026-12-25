@@ -91,8 +91,10 @@ converts to PCM otherwise; it never picks DoP. Native DSD and DoP need a direct
 ALSA hardware output and **Fixed** volume, so set the listening level on your
 amplifier: the renderer does not silently bypass an active volume control.
 Converted DSD plays on any output that supports a rate it converts to, with any
-volume control. DSDIFF metadata chunks before the audio are skipped, as long as
-the audio starts within the first 64 MB of the file.
+volume control. A server with a transcoder converts DSD before sending it,
+unless the DAC takes it as DSD, and has the settings for that. DSDIFF metadata
+chunks before the audio are skipped, as long as the audio starts within the
+first 64 MB of the file.
 
 **Bit depth** and **Sample rate** show the selected output's maximum PCM
 capabilities, for example **Up to 24 bit** and **Up to 192 kHz**. These are
@@ -271,7 +273,7 @@ the default is written to `config_overrides` in the state directory.
 | `output.bit_depth` | Read-only maximum significant PCM bit depth for the selected output, such as `Up to 24 bit`. Left out behind a sound server. |
 | `output.sample_rate` | Read-only maximum PCM sample rate for the selected output, such as `Up to 192 kHz`, or `Set by the system` behind a sound server. |
 | `output.dsd_mode` | `auto` (default: native DSD where the DAC and Fixed volume allow, otherwise PCM), `native`, `dop`, `pcm` or `disabled`. Native DSD and DoP require fixed volume and direct hardware. Changing it stops playback, and every connected Core is told whether DSD is now taken. |
-| `output.dsd_pcm_rate` | The PCM rate converted DSD plays at: `auto` (default), or `1x`, `2x`, `4x` or `8x` of 44.1 or 48 kHz. |
+| `output.dsd_pcm_rate` | Used when the renderer converts DSD itself, as are the next two; a server that converts it does not show them. The PCM rate converted DSD plays at: `auto` (default), or `1x`, `2x`, `4x` or `8x` of 44.1 or 48 kHz. |
 | `output.dsd_filter` | The low-pass filter DSD is converted with: `auto` (default: 30 kHz for DSD64, 50 kHz above), `30k`, `50k` or `wide`. |
 | `output.dsd_gain_db` | The level converted DSD plays at: `safe` (default, +2.8 dB), `0` or `6`. Applies at once. |
 | `output.volume_mode` | `auto`, `hardware` (card mixer), `software`, or `fixed` (ignore volume, play at full level — for an amp that sets the level itself). |

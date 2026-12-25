@@ -130,6 +130,7 @@ from .renderer_link import RendererLink
 from .renderer_ws_handler import handle_renderer_connection
 from .transcoder_client import TranscoderClient
 from .transcoder_section import TranscoderSection
+from .dsd_settings_carry_over import DsdSettingsCarryOver
 from .dsp_profiles import DspProfiles, RewImport
 from .renderer_config import RendererConfigService
 from .output_capabilities import OutputCapabilityTracker
@@ -1676,7 +1677,7 @@ async def create_app(
             renderer_sessions,
             renderer_configs,
             renderer_upgrades,
-            on_ready=local_renderer.ready,
+            on_ready=_renderer_ready,
         )
 
     def _volume_control_modules() -> List[str]:
@@ -1700,6 +1701,10 @@ async def create_app(
         if automation is not None and renderer_registry.serving_id() == renderer_id:
             await automation.release_delegate(name)
 
+    def _leaves_dsd(renderer_id: str) -> bool:
+        record = renderer_registry.get(renderer_id)
+        return record is not None and record.leaves_dsd
+
     core_renderer_settings = CoreRendererSettings(
         renderer_prefs,
         lambda: [
@@ -1714,6 +1719,7 @@ async def create_app(
                 renderer_prefs,
                 lambda: app.state.transcoder.available,
                 app.state.player_context.transcoded.settings_changed,
+                _leaves_dsd,
             )
         ],
     )
@@ -1900,6 +1906,21 @@ async def create_app(
         _apply_renderer_settings,
     )
     app.state.local_renderer = local_renderer
+
+    def _dsd_settings_carried_over(renderer_id: str) -> None:
+        app.state.player_context.transcoded.settings_changed(renderer_id)
+        local_renderer.changed(renderer_id)
+
+    dsd_settings = DsdSettingsCarryOver(
+        renderer_registry,
+        renderer_prefs,
+        renderer_configs.get,
+        _dsd_settings_carried_over,
+    )
+
+    def _renderer_ready(renderer_id: str) -> None:
+        # A restore may first give it the settings to carry over.
+        dsd_settings.ready(renderer_id, after=local_renderer.ready(renderer_id))
 
     async def stop_renderer(renderer_id: str) -> None:
         session = renderer_sessions.get(renderer_id)

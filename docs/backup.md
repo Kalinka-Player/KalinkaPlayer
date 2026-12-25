@@ -8,7 +8,7 @@ This feature needs updated versions of both Supervisor and Kalinka Server. It wo
 
 | Option | What it saves and replaces |
 | --- | --- |
-| **Full recovery** (default) | Server settings and saved passwords, playlists and collections, local favourites, queue, Local Files database, renderer preferences, the streamer's own audio output settings, DSP profiles, and saved artwork |
+| **Full recovery** (default) | Server settings and saved passwords, playlists and collections, local favourites, queue, Local Files database, renderer preferences such as audio conversion for each output, the streamer's own audio output settings, DSP profiles, and saved artwork |
 | **Settings only** | Server settings and saved passwords. All other data on the destination stays in place, including the library, playlists and artwork. |
 
 Choose **Full recovery** before replacing or erasing a drive. Kalinka can read most covers from music files. Retrieving missing covers and artist photos again through services such as MusicBrainz requires internet access and can take a long time. Full recovery saves both embedded and online artwork already in the cache, including Local Files images, catalog covers and drive thumbnails. A settings-only backup on a new drive requires rebuilding the library and artwork.
@@ -39,7 +39,7 @@ Supervisor shows an estimate before compression and warns when artwork alone tak
 3. Start the streamer, join the network and restore the archive through Supervisor as above. If a key is missing or incorrect, power off and put the correct key on the drive. Never upload the key to a web page.
 4. Reconnect music storage, install any missing plugins and sign in to external services as needed. Check network shares and hardware-specific settings when moving between machines.
 
-The renderer on the new streamer gets its audio output settings back when it first connects after a full restore. These include the output device if available, buffering, room correction, ReplayGain and its name, which shows after the next restart. Renderers on other devices keep their own settings. Restoring on a streamer that was not reinstalled leaves its renderer's settings as they are.
+The renderer on the new streamer gets its audio output settings back when it first connects after a full restore. These include the output device if available, buffering, room correction, ReplayGain and its name, which shows after the next restart. Renderers on other devices keep their own settings. Audio conversion settings are kept by the server, so they come back for every output. In a backup from a version whose renderers converted DSD themselves, the DSD to PCM rate, filter and level become audio conversion settings. Restoring on a streamer that was not reinstalled leaves its renderer's settings as they are.
 
 **Connect the original DAC before restoring.** Kalinka checks the sound card model before selecting the saved hardware output. If the card is different, disconnected or identified only by a number, or the backup predates this check, the current output stays selected.
 
