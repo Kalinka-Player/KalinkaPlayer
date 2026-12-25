@@ -9,7 +9,6 @@
 #include <optional>
 #include <string>
 #include <thread>
-#include <vector>
 
 /**
  * @brief The bytes of a file on an SMB share, read ahead by a thread of its
@@ -26,8 +25,8 @@ public:
   static constexpr size_t kReadAhead = 1024 * 1024;
 
   /// @param uri As parseSmbUri() takes it.
-  /// @param readAhead Bytes held for the reader. What is held when it seeks or
-  /// stops was read for nothing.
+  /// @param readAhead Bytes held for the reader, a piece at least. What is held
+  /// when it seeks or stops was read for nothing.
   /// @throws std::runtime_error when @p uri names no file on a share.
   SmbInputNode(std::optional<StreamId> id, const std::string &uri,
                SmbCredentials credentials, size_t readAhead = kReadAhead);
@@ -54,16 +53,17 @@ private:
   // The reading thread's own.
   std::optional<uint64_t> size;
   uint64_t position = 0;
-  /// Whether a seek has made the read under way useless.
-  bool moved = false;
-  std::vector<uint8_t> chunk;
+  /// Where reading on began, at the start or after a seek or a reconnection.
+  uint64_t begunAt = 0;
+  std::unique_ptr<SmbFile> file;
 
   std::jthread worker; ///< Last, so it ends before what it uses goes.
 
   void run(std::stop_token token);
-  std::unique_ptr<SmbFile> open(std::stop_token token);
-  /// Reads on from `position`, making @p file when there is none.
-  void readNext(std::unique_ptr<SmbFile> &file, std::stop_token token);
+  void open(std::stop_token token);
+  /// Reads on from `position`, opening the file again when it is closed.
+  void readNext(std::stop_token token);
+  void askAhead();
   void onWake(std::stop_token token);
   void answerSeek();
   void finishIfDrained();
