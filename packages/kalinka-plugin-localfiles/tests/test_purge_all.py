@@ -198,6 +198,28 @@ async def test_purge_keeps_one_mark_where_two_come_to_name_one_file(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_purge_keeps_favourites_apart_where_a_renamed_files_name_was_reused(
+    tmp_path,
+):
+    db = _db(tmp_path)
+    await _seed(str(db.db_path))
+    renamed, reuser = generate_track_id("/m/a.flac"), generate_track_id("/m/a.flac", 1)
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute("UPDATE tracks SET id = ? WHERE file_path = '/m/b.flac'", (renamed,))
+        conn.execute("UPDATE tracks SET id = ? WHERE file_path = '/m/a.flac'", (reuser,))
+    assert db.add_favorite("track", reuser, marked_at_ms=5)
+    assert db.add_favorite("track", renamed, marked_at_ms=6)
+
+    db.purge_all()
+    await _rescan(str(db.db_path))
+
+    assert dict((id_, at) for _, id_, at in _favourites(db)) == {
+        generate_track_id("/m/a.flac"): 5,
+        generate_track_id("/m/b.flac"): 6,
+    }
+
+
+@pytest.mark.asyncio
 async def test_purge_keeps_a_favourite_album_the_rescan_gives_another_id(tmp_path):
     db = _db(tmp_path)
     await _seed(str(db.db_path))
