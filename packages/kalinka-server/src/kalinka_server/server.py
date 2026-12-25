@@ -88,6 +88,7 @@ from .level_meter import LevelRelay
 from .playback_events import PlaybackEventRelay
 from .queue_add import NO_TRACKS, tracks_for
 from .queue_limit import QUEUE
+from .release_notes import ReleaseNotes
 from .search_route import register_search_routes
 from .source_errors import register_source_errors
 from .upgrade_route import register_upgrade_routes
@@ -823,6 +824,9 @@ async def create_app(
         )
         return progress.done
 
+    app.state.release_notes = ReleaseNotes(
+        Path(paths.cache_dir()) / "release_notes.json"
+    )
     app.state.update_check_task = asyncio.create_task(
         update_check.checker.run(
             enabled=lambda: app.state.config.server.update_check,
@@ -830,6 +834,7 @@ async def create_app(
             and not app.state.config.server.demo_mode,
             playback_stopped=_playback_stopped,
             renderers_ready=_renderers_ready,
+            feed_read=app.state.release_notes.follow,
         )
     )
     app.state.wake_update_check = update_check.checker.wake
@@ -1384,6 +1389,7 @@ async def create_app(
     register_upgrade_routes(
         app,
         renderer_upgrades,
+        app.state.release_notes,
         demo_mode=lambda: app.state.config.server.demo_mode,
         update_check_enabled=lambda: app.state.config.server.update_check,
     )
