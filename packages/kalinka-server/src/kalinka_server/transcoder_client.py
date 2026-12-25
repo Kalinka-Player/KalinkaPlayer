@@ -364,6 +364,7 @@ def _open_message(
     request.source.uri = source.uri
     request.source.mime_type = source.mime_type
     request.source.start_offset_ms = source.start_offset_ms
+    request.source.approximate_start = source.approximate_start
     if source.length_ms is not None:
         request.source.length_ms = source.length_ms
     if source.frame_range is not None:

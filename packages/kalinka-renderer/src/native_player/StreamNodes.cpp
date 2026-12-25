@@ -147,7 +147,11 @@ public:
     case AudioFormat::FormatFlac:
       return decoding<FlacStreamDecoder>("flac", FLAC_BUFFER_SIZE);
     case AudioFormat::FormatMpeg:
-      return decoding<Mp3StreamDecoder>("mpeg", MPEG_BUFFER_SIZE);
+      return decoding<Mp3StreamDecoder>(
+          "mpeg", MPEG_BUFFER_SIZE,
+          value_or(config, "decoder.mpeg.exact_seek", true)
+              ? Mp3Seek::Exact
+              : Mp3Seek::Estimated);
     case AudioFormat::FormatWav:
       return containing<WavContainer>("wav", WAV_BUFFER_SIZE);
     case AudioFormat::FormatVorbis:
@@ -172,11 +176,12 @@ private:
     return value_or(config, "decoder." + codec + ".buffer_size", fallback);
   }
 
-  template <typename Decoder>
-  DecoderFactory decoding(const char *codec, size_t fallback) const {
+  template <typename Decoder, typename... Args>
+  DecoderFactory decoding(const char *codec, size_t fallback,
+                          Args... args) const {
     return [id = id, size = bufferSize(codec, fallback),
-            startOffsetMs = startOffsetMs] {
-      return std::make_shared<Decoder>(id, size, startOffsetMs);
+            startOffsetMs = startOffsetMs, args...] {
+      return std::make_shared<Decoder>(id, size, startOffsetMs, args...);
     };
   }
 

@@ -23,10 +23,14 @@
  */
 class SmbInputNode final : public AudioGraphOutputNode {
 public:
+  static constexpr size_t kReadAhead = 1024 * 1024;
+
   /// @param uri As parseSmbUri() takes it.
+  /// @param readAhead Bytes held for the reader. What is held when it seeks or
+  /// stops was read for nothing.
   /// @throws std::runtime_error when @p uri names no file on a share.
   SmbInputNode(std::optional<StreamId> id, const std::string &uri,
-               SmbCredentials credentials);
+               SmbCredentials credentials, size_t readAhead = kReadAhead);
   ~SmbInputNode() override;
 
   size_t read(void *data, size_t size) override;

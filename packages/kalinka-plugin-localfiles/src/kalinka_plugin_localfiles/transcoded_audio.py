@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 
 import requests
 from kalinka_plugin_sdk.transcoder import (
+    FLAC,
     WAV,
     TranscodedAudio,
     TranscodeOutput,
@@ -28,6 +29,7 @@ from kalinka_plugin_sdk.transcoder import (
     TranscodeSource,
 )
 
+from .cue_audio import CueSegment
 from .ipc import RequestChannel, reply
 from .storage import StorageResolver, media_type_of
 
@@ -52,21 +54,29 @@ class FragmentsUnsupported(Exception):
     """The transcoder can never decode this track."""
 
 
-def _source(
-    resolver: StorageResolver, path: str, start_ms: int, length_ms: int
-) -> TranscodeSource:
+def takes_disc_image(path: str) -> bool:
+    """Whether the transcoder can take one track out of this disc image. A raw
+    one has no header to tell it what the bytes are."""
+    return media_type_of(path) in (FLAC, WAV)
+
+
+def _source(resolver: StorageResolver, request: dict) -> TranscodeSource:
+    path = request["path"]
     storage = resolver.for_path(path)
-    mime_type = media_type_of(path) or "application/octet-stream"
     local = storage.local_path(path)
-    if local is not None:
-        return TranscodeSource(f"file://{local}", mime_type, start_ms, length_ms)
-    shared = storage.smb_url(path)
-    if shared is None:
+    shared = None if local is not None else storage.smb_url(path)
+    if local is None and shared is None:
         raise TranscodeRefused(
             "unsupported", "the transcoder cannot reach this storage"
         )
     return TranscodeSource(
-        shared.url, mime_type, start_ms, length_ms, account=shared.account
+        shared.url if shared else f"file://{local}",
+        media_type_of(path) or "application/octet-stream",
+        request["start_ms"],
+        request["length_ms"],
+        frame_range=request["frame_range"],
+        account=shared.account if shared else None,
+        approximate_start=True,
     )
 
 
@@ -148,12 +158,7 @@ class FragmentServer:
             return {"available": False}
 
     async def _fragment(self, request: dict) -> bytes:
-        source = _source(
-            self._resolver(),
-            request["path"],
-            request["start_ms"],
-            request["length_ms"],
-        )
+        source = _source(self._resolver(), request)
         output = TranscodeOutput(
             WAV,
             sample_rate_hz=request["sample_rate"],
@@ -185,11 +190,18 @@ class FragmentClient:
         return bool((self._channel.ask({}) or {}).get("available"))
 
     def read(
-        self, path: str, start_s: float, length_s: float, sample_rate: int
+        self,
+        path: str,
+        segment: Optional[CueSegment],
+        start_s: float,
+        length_s: float,
+        sample_rate: int,
     ) -> "np.ndarray":
         """One mono stretch of a track as float32 samples, fewer than asked for
         when the track ends first.
 
+        @param segment The track's part of the file, when that is a disc image;
+            ``start_s`` counts from its first frame.
         @raise FragmentsUnavailable when there is no transcoder to ask, or it
             is busy.
         @raise FragmentsUnsupported when it can never decode the track.
@@ -201,6 +213,8 @@ class FragmentClient:
                 "start_ms": round(start_s * 1000),
                 "length_ms": round(length_s * 1000),
                 "sample_rate": sample_rate,
+                "frame_range": segment
+                and (segment.start, segment.end, segment.rate),
             }
         )
         wav = (answer or {}).get("wav")

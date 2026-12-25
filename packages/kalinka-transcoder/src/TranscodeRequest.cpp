@@ -67,6 +67,7 @@ parseTranscode(const kalinka::transcoder::v1::Open &open) {
   TranscodeRequest request;
   request.uri = source.uri();
   request.startOffsetMs = source.start_offset_ms();
+  request.approximateStart = source.approximate_start();
   if (source.has_length_ms()) {
     if (!source.length_ms())
       return std::unexpected("A length must not be zero");

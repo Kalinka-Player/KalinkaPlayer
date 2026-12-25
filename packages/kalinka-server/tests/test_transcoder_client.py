@@ -117,6 +117,7 @@ async def test_an_open_track_comes_back_as_a_stream(client, transcoder):
         "audio/flac",
         start_offset_ms=1500,
         length_ms=10_000,
+        approximate_start=True,
         frame_range=(10, 20, 44100),
         account=SmbAccount("me", "secret", "HOME"),
     )
@@ -142,6 +143,7 @@ async def test_an_open_track_comes_back_as_a_stream(client, transcoder):
     assert request.source.uri == source.uri
     assert request.source.start_offset_ms == 1500
     assert request.source.length_ms == 10_000
+    assert request.source.approximate_start
     assert request.source.frame_range.end_frame == 20
     assert request.source.smb.password == "secret"
     assert request.output.sample_rate_hz == 48000

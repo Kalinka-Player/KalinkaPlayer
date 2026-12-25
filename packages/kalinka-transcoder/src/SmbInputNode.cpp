@@ -6,8 +6,7 @@
 #include <stdexcept>
 
 namespace {
-constexpr size_t kChunkBytes = 256 * 1024;
-constexpr size_t kBufferBytes = 4 * kChunkBytes;
+constexpr size_t kChunksHeld = 4;
 constexpr unsigned kMaxFailures = 3;
 constexpr auto kRetryDelay = std::chrono::milliseconds(500);
 
@@ -20,10 +19,10 @@ SmbLocation locate(const std::string &uri) {
 } // namespace
 
 SmbInputNode::SmbInputNode(std::optional<StreamId> id, const std::string &uri,
-                           SmbCredentials credentials)
+                           SmbCredentials credentials, size_t readAhead)
     : AudioGraphNode(id), location(locate(uri)),
-      credentials(std::move(credentials)), ring(kBufferBytes),
-      chunk(kChunkBytes) {
+      credentials(std::move(credentials)), ring(readAhead),
+      chunk(readAhead / kChunksHeld) {
   setState(StreamState(AudioGraphNodeState::PREPARING));
   worker = std::jthread([this](std::stop_token token) { run(token); });
 }
@@ -74,7 +73,7 @@ void SmbInputNode::run(std::stop_token token) {
         continue;
       }
       auto interrupted = combineStopTokens(token, seekSignal.getStopToken());
-      ring.waitForSpace(interrupted.get_token(), kChunkBytes);
+      ring.waitForSpace(interrupted.get_token(), chunk.size());
       if (interrupted.get_token().stop_requested())
         continue;
       try {

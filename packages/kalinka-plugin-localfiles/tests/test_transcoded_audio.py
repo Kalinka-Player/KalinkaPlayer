@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import pytest_asyncio
 from kalinka_plugin_localfiles.audio_formats import ANALYSIS_REFUSALS, analysis_refusal
+from kalinka_plugin_localfiles.cue_audio import CueSegment
 from kalinka_plugin_localfiles.embedder.clap_onnx import sampled_fragments
 from kalinka_plugin_localfiles.storage import SmbCredentials, StorageResolver
 from kalinka_plugin_localfiles.storage.local import LocalStorage
@@ -128,8 +129,19 @@ async def joins(queues) -> bool:
     return not joining.is_alive()
 
 
-async def read(client, path="/m/a.dsf", start=12.5):
-    return await asyncio.to_thread(client.read, path, start, 10.0, 48000)
+async def read(client, path="/m/a.dsf", start=12.5, segment=None):
+    return await asyncio.to_thread(client.read, path, segment, start, 10.0, 48000)
+
+
+def asking(path):
+    """What the client puts to the server for a fragment."""
+    return {
+        "path": path,
+        "start_ms": 0,
+        "length_ms": 10_000,
+        "sample_rate": 48000,
+        "frame_range": None,
+    }
 
 
 @pytest.mark.asyncio
@@ -141,9 +153,19 @@ async def test_a_fragment_comes_back_as_samples(client, transcoder):
     ((source, output),) = transcoder.asked
     assert source.uri == "file:///m/a.dsf"
     assert (source.start_offset_ms, source.length_ms) == (12_500, 10_000)
+    assert (source.frame_range, source.approximate_start) == (None, True)
     assert (output.media_type, output.sample_rate_hz) == ("audio/wav", 48000)
     assert (output.channels, output.bits_per_sample) == (1, 32)
     assert transcoder.streams[0].closed
+
+
+@pytest.mark.asyncio
+async def test_a_fragment_of_a_cue_track_counts_from_its_own_start(client, transcoder):
+    track = CueSegment(441_000, 4_410_000, 44_100, 2, "int16")
+    await read(client, "/m/disc.flac", segment=track)
+    source = transcoder.asked[0][0]
+    assert source.frame_range == (441_000, 4_410_000, 44_100)
+    assert source.start_offset_ms == 12_500
 
 
 @pytest.mark.asyncio
@@ -166,13 +188,8 @@ def test_a_share_that_must_be_encrypted_is_nobody_elses_to_read():
 async def test_a_share_the_transcoder_may_not_read_is_never_decoded_by_it(transcoder):
     resolver = StorageResolver([SmbStorage(SmbCredentials("me", "pw", True))])
     server = FragmentServer(transcoder, lambda: resolver, None, None)
-    request = {
-        "path": "smb://nas/m/a.dsf",
-        "start_ms": 0,
-        "length_ms": 1,
-        "sample_rate": 48000,
-    }
-    assert (await server._answer(request))["refused"] == "unsupported"
+    answer = await server._answer(asking("smb://nas/m/a.dsf"))
+    assert answer["refused"] == "unsupported"
     assert not transcoder.asked
 
 
@@ -182,9 +199,7 @@ async def test_a_fragment_nobody_took_does_not_hold_up_the_shutdown(transcoder, 
     queues = multiprocessing.Queue(), multiprocessing.Queue()
     server = FragmentServer(transcoder, lambda: StorageResolver([LocalStorage()]), *queues)
     server.start()
-    queues[0].put(
-        {"path": "/m/a.dsf", "start_ms": 0, "length_ms": 10_000, "sample_rate": 48000}
-    )
+    queues[0].put(asking("/m/a.dsf"))
     async with asyncio.timeout(5):
         while not transcoder.streams or not transcoder.streams[0].closed:
             await asyncio.sleep(0.01)
@@ -287,21 +302,24 @@ class Fragments:
         self.error = error
         self.available = available
         self.read_from = []
+        self.places = []
 
-    def read(self, path, *_place):
+    def read(self, path, segment, start_s, *_length):
         self.read_from.append(path.rsplit("/", 1)[-1])
+        self.places.append((segment, start_s))
         if self.error is not None:
             raise self.error
         return np.zeros(4, np.float32)
 
 
-async def embed(tmp_path, fragments, suffix):
+async def embed(tmp_path, fragments, suffix, segment=None):
     """One track through one pass; its job, and whether it was read here."""
     config, db = await seeded_library(tmp_path, ["t"])
     async with db._open() as conn:
         await conn.execute(
-            "UPDATE tracks SET duration = 5, file_path = replace(file_path, 'flac', ?)",
-            (suffix,),
+            "UPDATE tracks SET duration = 5, cue_segment = ?, "
+            "file_path = replace(file_path, 'flac', ?)",
+            (segment and segment.encode(), suffix),
         )
         await conn.commit()
     (tmp_path / "music" / "t.flac").rename(tmp_path / "music" / f"t.{suffix}")
@@ -327,6 +345,24 @@ async def test_the_transcoder_decodes_whatever_the_format(tmp_path, suffix):
     _, _, state, here = await embed(tmp_path, fragments, suffix)
     assert (state, here) == ("done", False)
     assert fragments.read_from == [f"t.{suffix}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["flac", "wav"])
+async def test_the_transcoder_decodes_a_track_out_of_a_disc_image(tmp_path, suffix):
+    track = CueSegment(44_100, 44_100 * 101, 44_100, 2, "int16")
+    fragments = Fragments()
+    _, _, state, here = await embed(tmp_path, fragments, suffix, track)
+    assert (state, here) == ("done", False)
+    assert fragments.places == [(track, 25.0), (track, 50.0), (track, 75.0)]
+
+
+@pytest.mark.asyncio
+async def test_a_track_of_a_raw_disc_image_is_read_here(tmp_path):
+    fragments = Fragments()
+    track = CueSegment(0, 2, 44_100, 2, "int16")
+    _, _, state, here = await embed(tmp_path, fragments, "bin", track)
+    assert (state, here, fragments.places) == ("done", True, [])
 
 
 @pytest.mark.asyncio

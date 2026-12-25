@@ -20,17 +20,33 @@ constexpr unsigned kComputedBits = 24;
 constexpr unsigned kMaxFlacBits = 24;
 constexpr unsigned kUsualDsdMultiple = 4;
 constexpr unsigned kFullBandRate = 44100;
+/// Read ahead of a stretch, whose surplus is thrown away at its end.
+constexpr size_t kStretchReadAhead = 256 * 1024;
 constexpr const char *kEncode = "encode";
 constexpr const char *kSent = "sent";
 
 InputFactory inputFor(const TranscodeRequest &request) {
-  return [credentials = request.smb, other = fileOrHttpInput({})](
+  return [credentials = request.smb, other = fileOrHttpInput({}),
+          readAhead =
+              request.lengthMs ? kStretchReadAhead : SmbInputNode::kReadAhead](
              StreamId id, const std::string &url,
              AudioFormat format) -> std::shared_ptr<AudioGraphOutputNode> {
     if (url.starts_with("smb://"))
-      return std::make_shared<SmbInputNode>(id, url, credentials);
+      return std::make_shared<SmbInputNode>(id, url, credentials, readAhead);
     return other(id, url, format);
   };
+}
+
+Config decodingFor(const TranscodeRequest &request) {
+  Config config;
+  if (request.lengthMs)
+    for (const std::string codec :
+         {"aac", "dsd", "flac", "mpeg", "musepack", "vorbis", "wav"})
+      config["decoder." + codec + ".buffer_size"] =
+          std::to_string(kStretchReadAhead);
+  if (request.approximateStart)
+    config["decoder.mpeg.exact_seek"] = "false";
+  return config;
 }
 
 StreamAudioFormat dsdToConvert(unsigned rate, unsigned channels) {
@@ -116,8 +132,9 @@ SignalStep sentAs(OutputCodec codec, const PcmFormat &format) {
 } // namespace
 
 Transcode::Transcode(const TranscodeRequest &request, std::stop_token stop)
-    : source(kStream, request.uri, {}, dsdToConvert, request.format,
-             request.startOffsetMs, request.range, inputFor(request)),
+    : source(kStream, request.uri, decodingFor(request), dsdToConvert,
+             request.format, request.startOffsetMs, request.range,
+             inputFor(request)),
       decoded(source.output()) {
   await(1, stop);
   double gain = 1.0;

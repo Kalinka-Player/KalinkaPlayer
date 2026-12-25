@@ -65,6 +65,9 @@ message Source {
   // How much of the track to put out from start_offset_ms on; unset, the rest.
   // Less comes when the track ends first.
   optional uint32 length_ms = 6;
+  // The stream may start near start_offset_ms instead of on it, where that
+  // spares reading all of the source to find the exact place: in an MP3.
+  bool approximate_start = 7;
 }
 
 // Never logged, by either side.
