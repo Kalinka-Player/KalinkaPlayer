@@ -154,6 +154,51 @@ async def test_a_file_known_at_two_paths_is_not_moved_onto_itself(indexer):
 
 
 @pytest.mark.asyncio
+async def test_a_renamed_file_that_left_returns_under_its_identity(indexer):
+    """The id comes from the first path, so the one generated from the path
+    the file returns at is another, and that path is still recorded."""
+    fi, music, config = indexer
+    old = music / "Album" / "old name.flac"
+    _flac(old, title="T", artist="A", album="X")
+    track_id = (await fi.process_file(str(old)))["tracks"]
+    new = music / "Album" / "new name.flac"
+    os.rename(old, new)
+    await fi.process_file(str(new))
+    before = await _row(config, "SELECT * FROM library_file")
+
+    await fi.db_manager.delete_track(track_id)
+    result = await fi.process_file(str(new))
+
+    assert result["tracks"] == track_id
+    t = await _row(config, "SELECT * FROM tracks")
+    assert (t["id"], t["file_path"]) == (track_id, str(new))
+    assert await _row(config, "SELECT * FROM library_file") == before
+
+
+@pytest.mark.asyncio
+async def test_a_file_renamed_to_the_name_of_a_removed_one_keeps_identity(indexer):
+    fi, music, config = indexer
+    removed = music / "Album" / "song.flac"
+    _flac(removed, title="Old rip", artist="A", album="X")
+    id_removed = (await fi.process_file(str(removed)))["tracks"]
+    better = music / "Album" / "song (new rip).flac"
+    _flac(better, title="New rip", artist="A", album="X")
+    id_better = (await fi.process_file(str(better)))["tracks"]
+
+    os.remove(removed)
+    await fi.db_manager.delete_track(id_removed)
+    os.rename(better, removed)
+    await fi.process_file(str(removed))
+
+    t = await _row(config, "SELECT * FROM tracks")
+    assert (t["id"], t["file_path"]) == (id_better, str(removed))
+    files = await _row(
+        config, "SELECT COUNT(*) c, MAX(file_id) id, MAX(current_path) path FROM library_file"
+    )
+    assert files == {"c": 1, "id": id_better, "path": str(removed)}
+
+
+@pytest.mark.asyncio
 async def test_a_storage_without_file_identity_never_re_points_a_row(indexer):
     """Move detection needs an identity it can trust. A storage that reports
     none — a share whose server supplies no file index — must fall back to
