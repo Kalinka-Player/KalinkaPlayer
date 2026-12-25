@@ -1755,6 +1755,7 @@ class FileIndexer:
                     f"File moved: {known['current_path']} -> {file_path}"
                 )
                 await self.db_manager.move_track(known["file_id"], file_path)
+                known_path = True
                 existing_track = await self.db_manager.get_track_by_path(
                     file_path
                 )
@@ -1839,8 +1840,10 @@ class FileIndexer:
             (existing_track["cue_file_id"] or existing_track["id"])
             if existing_track else generate_track_id(file_path)
         )
-        if existing_track is None and metadata.get("segments"):
-            # A renamed image can reappear after its sheet was temporarily removed.
+        if existing_track is None and (
+            known_path or file_path in indexed.trackless_paths
+        ):
+            # A renamed file keeps the id of its first path, also once its track is removed.
             file_id = await self.db_manager.file_id_at_path(file_path) or file_id
         old_ids = {existing_track["id"]} if existing_track else set()
         prior_segments = {}

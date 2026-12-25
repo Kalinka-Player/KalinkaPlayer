@@ -38,6 +38,8 @@ class IndexedKeys(NamedTuple):
     looked up as usual, since its row may have changed since."""
 
     track_paths: FrozenSet[str]
+    #: Where files whose tracks were removed are still recorded.
+    trackless_paths: FrozenSet[str]
     identities: FrozenSet[Tuple[str, str]]
     failed_paths: FrozenSet[str]
 
@@ -77,6 +79,7 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
             return dict(row) if row else None
 
     async def file_id_at_path(self, path: str) -> Optional[str]:
+        """The id of the file recorded at ``path``, which outlives its track."""
         async with self._open() as conn:
             async with conn.execute(
                 "SELECT file_id FROM library_file WHERE current_path = ?", (path,)
@@ -120,6 +123,11 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
             async with conn.execute("SELECT file_path FROM tracks") as cursor:
                 paths = frozenset(row[0] for row in await cursor.fetchall())
             async with conn.execute(
+                "SELECT current_path FROM library_file WHERE NOT EXISTS "
+                "(SELECT 1 FROM tracks WHERE file_path = current_path)"
+            ) as cursor:
+                trackless = frozenset(row[0] for row in await cursor.fetchall())
+            async with conn.execute(
                 "SELECT device_id, inode FROM library_file "
                 "WHERE device_id IS NOT NULL AND inode IS NOT NULL"
             ) as cursor:
@@ -130,7 +138,7 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
                 "SELECT file_path FROM indexer_failures"
             ) as cursor:
                 failed = frozenset(row[0] for row in await cursor.fetchall())
-        return IndexedKeys(paths, identities, failed)
+        return IndexedKeys(paths, trackless, identities, failed)
 
     async def get_track_by_id(self, track_id: str) -> Optional[Dict]:
         """Get track information by ID"""
@@ -348,9 +356,13 @@ class AsyncIndexerDb(ProvenanceDb, AlbumStatsDb):
         Updates tracks.file_path and library_file.current_path together; the
         id, first_indexed, evidence and enrichment all stay. This is the
         "rename is an UPDATE, not delete-plus-create" half of stable file
-        identity.
+        identity. A removed file still recorded at the new path gives it up.
         """
         async with self._open() as conn:
+            await conn.execute(
+                "DELETE FROM library_file WHERE current_path = ? AND file_id != ?",
+                (new_path, track_id),
+            )
             await conn.execute(
                 "UPDATE tracks SET file_path = ? WHERE file_path = "
                 "(SELECT current_path FROM library_file WHERE file_id = ?)",
