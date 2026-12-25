@@ -1,13 +1,19 @@
 """Requests to the root helper, and reading its answers back."""
 
+import asyncio
 import json
 import os
+import struct
+import tempfile
 import time
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from kalinka_server.storage import requests as requests_mod
 from kalinka_server.storage.requests import MountRequests
+from kalinka_server.storage.smb import ShareRequest
 
 
 def _requests(tmp_path):
@@ -131,3 +137,40 @@ def test_a_later_request_written_is_not_answered_by_one_that_was_not(tmp_path):
     assert requests.pending("rec_nas")
     _answer(tmp_path, _asked(tmp_path)[0]["seq"])
     assert requests.outcome("rec_nas").ok
+
+
+async def test_smb_login_can_only_be_collected_once_by_root_and_never_appears_in_a_request(monkeypatch):
+    key = "smb-" + "a" * 32
+    login = ShareRequest(host="nas", mode="account", path="Music", username="listener", password="private-test-value")
+    with tempfile.TemporaryDirectory() as directory:
+        requests = _requests(Path(directory))
+        socket = Path(directory) / "req" / f".{key}.sock"
+
+        async def collect(uid):
+            monkeypatch.setattr(requests_mod, "struct", SimpleNamespace(calcsize=struct.calcsize, unpack=lambda *_: (5, uid, 0)))
+            reader, writer = await asyncio.open_unix_connection(socket)
+            try:
+                return await reader.read()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        async with requests.mount_smb(key, login):
+            request, = socket.parent.glob("*.json")
+            assert json.loads(request.read_text())["source"] == "//nas/Music"
+            for secret in ("listener", "private-test-value"):
+                assert secret not in request.read_text() and secret not in repr(login)
+            assert await collect(1000) == b""
+            assert await collect(0) == b"username=listener\npassword=private-test-value\n"
+            assert await collect(0) == b""
+        assert not socket.exists()
+
+
+def test_one_use_requests_can_be_retired_without_unlinking_the_helpers_queue(tmp_path):
+    requests = _requests(tmp_path)
+    key = "smb-" + "a" * 32
+    requests.unmount(key)
+    assert requests.busy()
+    requests.forget(key)
+    assert not requests.busy()
+    assert _asked(tmp_path)[0]["action"] == "unmount"

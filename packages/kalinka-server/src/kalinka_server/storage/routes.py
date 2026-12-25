@@ -14,7 +14,9 @@ from kalinka_plugin_sdk.datamodel import EntityId
 from kalinka_plugin_sdk.inputmodule import SourceUnavailableError
 from kalinka_plugin_sdk.storage import LocationStatus, SourcesChange, StorageLocation
 
+from .devices import DeviceError, StorageDevices
 from .manager import LIBRARY_TIMEOUT_S, Adopter, StorageManager
+from .smb import temporary_smb
 
 ROUTE = "/server/storage"
 
@@ -22,6 +24,7 @@ ROUTE = "/server/storage"
 class LibraryRequest(BaseModel):
     entity_id: str
     module: Optional[str] = None
+    mount_at_start: Optional[bool] = None
 
 
 def register_storage_routes(
@@ -31,6 +34,7 @@ def register_storage_routes(
     current_value: Callable[[str], Any],
     apply_changes: Callable[[Dict[str, Any]], Awaitable[Any]],
     list_folders: Callable[[Optional[str], int, int], Awaitable[BaseModel]],
+    devices: Optional[StorageDevices] = None,
 ) -> None:
     """Mount the storage routes.
 
@@ -85,6 +89,9 @@ def register_storage_routes(
         location = await location_of(parsed)
         if location is None:
             raise HTTPException(status_code=404, detail="Not a folder on a drive")
+        actual = storage.location_of(location.path)
+        if actual and temporary_smb(actual.volume_id) and actual != location:
+            raise HTTPException(409, "Reopen this share before selecting a folder")
         return location
 
     @app.get(f"{ROUTE}/location")
@@ -95,7 +102,10 @@ def register_storage_routes(
         if answer is not None:
             adopter, status = answer
             library = {"module": adopter.module, "title": adopter.title, **status.model_dump(mode="json")}
+        nfs = devices.nfs_mount(found.volume_id) if devices else None
         return {
+            **({"mount_at_start": nfs.at_start} if nfs else {}),
+            **({"smb": True} if temporary_smb(found.volume_id) else {}),
             "volume_id": found.volume_id or None,
             "subpath": found.subpath,
             "label": found.label,
@@ -110,16 +120,21 @@ def register_storage_routes(
             raise HTTPException(status_code=422, detail="No library can keep this folder")
         return found, *answer
 
-    async def _change(adopter: Adopter, ask: Callable[[], Awaitable[Optional[SourcesChange]]]) -> Optional[SourcesChange]:
+    async def _change(
+        adopter: Adopter, ask: Callable[[], Awaitable[Optional[SourcesChange]]], timeout: float = LIBRARY_TIMEOUT_S
+    ) -> Optional[SourcesChange]:
         try:
-            return await asyncio.wait_for(ask(), LIBRARY_TIMEOUT_S)
+            return await asyncio.wait_for(ask(), timeout)
         except asyncio.TimeoutError as e:
             raise HTTPException(status_code=504, detail=f"{adopter.title} did not answer") from e
 
     def _unchanged(adopter: Adopter):
         return {"module": adopter.module, "issues": [], "restart_required": False}
 
-    async def _commit(adopter: Adopter, status: LocationStatus, change: SourcesChange):
+    async def _commit(
+        adopter: Adopter, status: LocationStatus, change: SourcesChange,
+        nfs_volume: Optional[str] = None, at_start: Optional[bool] = None,
+    ):
         path = f"input_modules.{adopter.module}.{change.collection}"
         records = list(current_value(path) or [])
         if change.add is not None:
@@ -130,7 +145,13 @@ def register_storage_routes(
                 return _unchanged(adopter)
             records = kept
         # Saving a library's settings brings the volume list up to date.
-        result = await apply_changes({path: records})
+        if devices and nfs_volume is not None:
+            try:
+                result = await devices.save_library(nfs_volume, at_start, {path: records}, apply_changes)
+            except DeviceError as e:
+                raise HTTPException(e.status, e.message) from e
+        else:
+            result = await apply_changes({path: records})
         if isinstance(result, JSONResponse):
             return result
         return {
@@ -145,10 +166,18 @@ def register_storage_routes(
             found, adopter, status = await _library_of(request)
             if status.holds:
                 return _unchanged(adopter)
-            change = await _change(adopter, lambda: adopter.library.adopt_location(found))
+            smb = temporary_smb(found.volume_id)
+            nfs = devices.nfs_mount(found.volume_id) if devices else None
+            change = await _change(
+                adopter, lambda: adopter.library.adopt_location(found), 10.0 if smb else LIBRARY_TIMEOUT_S
+            )
+            if (smb or nfs) and storage.location_of(found.path) != found:
+                raise HTTPException(409, "The share disconnected. Reopen it before adding the folder.")
+            if smb and change is None:
+                raise HTTPException(422, "My Library could not open this folder directly over SMB")
             if change is None or change.add is None:
                 raise HTTPException(status_code=422, detail=f"{adopter.title} cannot keep this folder")
-            return await _commit(adopter, status, change)
+            return await _commit(adopter, status, change, nfs.id if nfs else None, request.mount_at_start)
 
     @app.post(f"{ROUTE}/release")
     async def release(request: LibraryRequest):

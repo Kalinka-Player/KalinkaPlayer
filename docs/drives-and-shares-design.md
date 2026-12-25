@@ -1,16 +1,8 @@
 # Drives & shares — design
 
-Drives & shares is a screen under Configuration → Streamer → Storage. It lists every drive and network share the streamer can read music from, mounted or not. From it you mount or unmount each one and choose whether it comes back after a restart. NFS shares found on the network are listed there too.
+**Drives & shares** on the main screen lets you browse and play music immediately. The **Network shares** section lists mounted shares, discovered SMB servers and NFS exports. **Connect to share** also accepts a server and path. Section 9 describes opening a share and adding a folder to My Library.
 
-The screen replaces one thing: the **Mounts** list in Streamer → Storage, with its "+ NFS share" and "+ Disk on this machine" buttons. Everything else stays as it is:
-
-- **Drives,** the source on the main screen, keeps browsing, playing, **Add to library** and **Eject**.
-- **The "connected" toast** still appears when a drive is plugged in.
-- **Mounting** works as described in [architecture.md](architecture.md): the root helper, the request files, and the storage manager watching mountinfo.
-
-A volume mounted from the new screen appears in Drives like any other.
-
-This document covers the first version: USB drives, disks inside the streamer, and NFS shares. §9 is SMB, which fits the same model and comes later.
+**Configuration → Streamer → Storage → Drives & shares** manages mounts. It lists devices and their current state, lets you unmount a share or eject a drive, and controls which disks and NFS exports return at startup. The storage manager watches the mount table so both screens see the same volumes.
 
 ## 1. Decisions
 
@@ -21,7 +13,7 @@ A mount has live state: mounting, mounted, failed with a reason. It also has act
 On the new screen, a row is a device as it is now, with the buttons that apply to it. Settings keeps only the two switches that really are preferences:
 
 - **Mount USB drives automatically**;
-- **Show drives as a source**.
+- **Show Drives & shares as a source**.
 
 ### 1.2 One row per device, mounted or not
 
@@ -312,17 +304,28 @@ The **disk picker** for `DiskMount.fs_uuid` (`StorageManager.filesystem_options`
 - **A new app on an older server** sees no `storage.devices`, so it shows no row. The server's schema still describes the Mounts list, and the app shows it as it does now.
 - **Saved records** need no migration. Missing `at_start` reads as on, which is how they behave today, and their `rec_…` ids stay their volume ids.
 
-## 9. Later: SMB
+## 9. Network browsing and library access
 
-SMB shares join the same screen and the same model. A mounted share is a volume like an NFS one, so Drives browses it and **Add to library** offers it.
+The app looks for `storage.smb` in `GET /server/version` (REST API 0.32). The server advertises network browsing when the mount helper is available, Drives is enabled and demo mode is off. The source then stays visible even with no mounted volumes. The existing `drives` source and its folder and track IDs continue to work.
 
-- **Discovery.** `SmbHostDiscovery` moves from localfiles into the SDK, as SDK 3.20 moved the media readers, so the server and My Library share one finder. Listing the shares on a host is new: it needs a login on most NAS boxes, so a found SMB host opens a sign-in, then its shares.
-- **Mounting.** The root helper mounts with cifs. The server keeps the password in the record behind the `password` widget, so it is never sent to a client and is logged as `<secret>`. It reaches the helper in a request the helper turns into a credentials file only root can read, under `/run/kalinka-mounts`. No result or error repeats it.
-- **My Library's Network share** stays. It reads a share into the index without mounting it, which is right for a library. Drives & shares is for playing straight from a share.
+| Action | SMB | NFS |
+| --- | --- | --- |
+| Discover | `GET /server/storage/smb` returns hosts from the shared mDNS watch and connected shares. `POST /server/storage/smb/list` lists disk shares as a guest or with an account. | `GET /server/storage/devices` includes exports and saved mounts. |
+| Open | `POST /server/storage/smb/connect` mounts read-only with a new volume ID. | `POST /server/storage/shares/open` mounts a new export read-only or uses the existing mount settings. |
+| Add to library | LocalFiles verifies directory access with its native SMB client. The selected folder becomes a network source with the same sign-in. | The server saves the mount and a local folder source together. **Mount after restart** defaults to on for a new export and to the saved setting for a known one. |
+| Unmount | Queued tracks from Drives lose their backing files. My Library keeps its own access. | The library folder becomes available again when the export is mounted at the same path. |
+
+Both open calls return a normal Drives volume. Browsing a network folder lists filenames and looks for separate artwork files. It skips track tags, embedded artwork and child counts. Queue resolution can read track metadata. Search and indexing belong to My Library.
+
+**Sign-in lifetime.** SMB listing passes the login to `smbclient` through standard input. The mount request contains the source and port. The root helper collects the login once through a local socket with a peer UID check and uses a mode-0600 credentials file under `/run/kalinka-mounts` for the duration of the mount command. Only the file path reaches the command line. The helper applies a 64 KiB readahead cap when it can identify a single new CIFS backing device.
+
+Core retains the login in memory for that mount, including through library reloads. Unmounting clears the login. Core asks the helper to unmount temporary SMB volumes on shutdown or interrupted sign-in. A mount left behind after a crash stays hidden while Core requests cleanup. Settings excludes these temporary paths from local sources. Library membership checks use only the server, port and folder. **Add to library** saves the password through the existing encrypted settings path. The native source keeps direct SMB indexing, change notifications and playback without a startup mount. Existing sources need no migration.
+
+**Adoption.** `GET /server/storage/location` reports `smb` for a temporary SMB volume and `mount_at_start` for a managed NFS export. `POST /server/storage/adopt` accepts `mount_at_start` for NFS. LocalFiles binds the mounted SMB subfolder to a native source through a private adapter. The plugin SDK and storage descriptors stay unchanged. Removing a library source leaves the mount alone.
 
 ## 10. Deliberate exclusions
 
-- Nothing in Drives changes or moves to the screen. **Add to library** stays only in Drives.
+- **Add to library** stays in the browsing view.
 - The screen is not opened from Drives.
 - Kalinka never edits `/etc/fstab`, never mounts a partition of the disk the system runs from, and keeps read-only as every mount's default.
 - No broadcast scans for NFS (§5).

@@ -10,7 +10,9 @@ import re
 import select
 import threading
 import time
+import uuid
 from dataclasses import dataclass
+from functools import partial
 from typing import Awaitable, Callable, Iterable, Optional, Sequence
 
 from kalinka_plugin_sdk import paths
@@ -35,10 +37,11 @@ from kalinka_plugin_sdk.storage import (
     VolumeState,
 )
 
-from ..config_model import DiskMount, NfsMount, StorageConfig
+from ..config_model import DiskMount, MountRecord, NfsMount, StorageConfig
 from .describe import Medium, medium_of, summary_of
 from .requests import MountRequests, RequestOutcome
 from .share_retries import Later, ShareRetries
+from .smb import ShareRequest, SmbLibrary, temporary_smb
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -158,7 +161,7 @@ def _block_size(numbers: str, sys_dev_block: str) -> Optional[int]:
         return None
 
 
-def _mount_shape(record) -> dict:
+def _mount_shape(record: MountRecord) -> dict:
     """What a record says about how it is mounted: a change to anything
     else is no reason to mount it again."""
     return record.model_dump(exclude={"label", "at_start", "usb"})
@@ -236,9 +239,12 @@ class StorageManager:
         self._fstab = fstab
         self._sys_dev_block = sys_dev_block
         self._volumes: list[VolumeDescriptor] = []
+        self._sessions: dict[str, ShareRequest] = {}
+        self._opening: set[str] = set()
+        self._discarding: set[str] = set()
         self._subscribers: list[VolumesCallback] = []
         self._after_change: list[Callable[[], Awaitable[None]]] = []
-        self._applied_mounts: dict[str, dict] = {}
+        self._applied_mounts: dict[str, MountRecord] = {}
         self._retries = ShareRetries(self._requests, config, self._ask_mount, self._schedule_refresh, later)
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._stop = threading.Event()
@@ -270,6 +276,8 @@ class StorageManager:
 
     async def stop(self) -> None:
         self._stop.set()
+        for key in list(self._sessions):
+            self._discard_smb(key)
         self._retries.close()
         if self._refreshing is not None:
             self._refreshing.cancel()
@@ -321,9 +329,14 @@ class StorageManager:
         while self._requests.pending(volume_id) and time.monotonic() < deadline:
             await asyncio.sleep(min(ANSWER_POLL_S, max(0.0, deadline - time.monotonic())))
         await self.refresh()
-        return None if self._requests.pending(volume_id) else self._requests.outcome(volume_id)
+        if self._requests.pending(volume_id):
+            return None
+        result = self._requests.outcome(volume_id)
+        if temporary_smb(volume_id):
+            self._requests.forget(volume_id)
+        return result
 
-    def attempt(self, record) -> VolumeDescriptor:
+    def attempt(self, record: MountRecord) -> VolumeDescriptor:
         """How the last mount asked for ``record`` stands, kept or not:
         mounted, under way, failed with the reason, or not asked."""
         return self.volume(record.id) or self._unmounted(record)
@@ -336,13 +349,79 @@ class StorageManager:
         self.request_mount(record)
         return True
 
+    def connected_smb(self) -> list[str]:
+        return [login.address for key, login in self._sessions.items() if key not in self._opening]
+
+    async def open_smb(self, login: ShareRequest, wait: float) -> VolumeDescriptor:
+        """Mount under a fresh identity so old queue and adoption IDs cannot change accounts."""
+        for key, current in self._sessions.items():
+            if current.address == login.address:
+                volume = self.volume(key)
+                if current == login and volume and volume.state == VolumeState.MOUNTED:
+                    return volume
+                raise FileExistsError("Disconnect this share before signing in again")
+        key = "smb-" + uuid.uuid4().hex
+        self._sessions[key] = login
+        self._opening.add(key)
+        try:
+            async with self._requests.mount_smb(key, login):
+                outcome = await self.answer(key, wait)
+            volume = self.volume(key)
+            if outcome is None:
+                raise TimeoutError()
+            if not outcome.ok or not volume or volume.state != VolumeState.MOUNTED:
+                raise PermissionError()
+            return volume
+        except BaseException:
+            self._discard_smb(key)
+            if self.volume(key) is not None:
+                await self.refresh()
+            raise
+        finally:
+            self._opening.discard(key)
+
+    def _discard_smb(self, key: str) -> None:
+        # A mount can have left the helper queue before it appears in our snapshot.
+        self._sessions.pop(key, None)
+        self._safely(lambda: self._requests.unmount(key))
+        self._requests.forget(key)
+        self._discarding.add(key)
+
+    def _visible_mounts(self, volumes: list[VolumeDescriptor]) -> list[VolumeDescriptor]:
+        """An authenticated mount left by a previous Core cannot be reused."""
+        orphans = {
+            v.id for v in volumes
+            if v.fs_type == "cifs" and self.manages(v) and temporary_smb(v.id) and v.id not in self._sessions
+        }
+        self._discarding.intersection_update(orphans)
+        for key in orphans - self._discarding:
+            self._discard_smb(key)
+        return [v for v in volumes if v.id not in orphans]
+
+    def _adopter_for(self, adopter: Adopter, location: StorageLocation) -> Optional[Adopter]:
+        if not temporary_smb(location.volume_id):
+            return adopter
+        root = os.path.join(self._media_root, location.volume_id)
+        if not covers(root, location.path) or os.path.normpath(location.path) != location.path:
+            return None
+        relative = "" if location.path == root else os.path.relpath(location.path, root)
+        if relative != location.subpath:
+            return None
+        session = self._sessions.get(location.volume_id)
+        if session is None or adopter.module != "localfiles" or not isinstance(adopter.library, SmbLibrary):
+            return None
+        return Adopter(adopter.module, adopter.title, session.for_library(adopter.library, location))
+
     async def location_status(self, location: StorageLocation) -> Optional[tuple[Adopter, LocationStatus]]:
         """The first library that answers for ``location``, and its answer."""
-        for adopter in self._adopters():
+        for candidate in self._adopters():
             try:
+                adopter = self._adopter_for(candidate, location)
+                if adopter is None:
+                    continue
                 status = await asyncio.wait_for(adopter.library.location_status(location), LIBRARY_TIMEOUT_S)
             except Exception as e:  # noqa: BLE001 — one plugin must not sink the listing
-                logger.warning("%s could not answer for %s: %r", adopter.module, location.path, e)
+                logger.warning("%s could not answer for %s (%s)", candidate.module, location.path, type(e).__name__)
                 continue
             if status is not None:
                 return adopter, status
@@ -395,7 +474,10 @@ class StorageManager:
         while True:
             self._again = False
             volumes = await asyncio.to_thread(self.snapshot)
-            volumes = [await self._with_library(v) for v in volumes]
+            mounted = {v.id for v in volumes if v.state == VolumeState.MOUNTED}
+            for key in self._sessions.keys() - mounted - self._opening:
+                del self._sessions[key]
+            volumes = self._visible_mounts([await self._with_library(v) for v in volumes])
             changed = _settled(volumes) != _settled(self._volumes)
             self._volumes = volumes
             self._retries.follow(volumes)
@@ -458,13 +540,15 @@ class StorageManager:
             if shown[mount.mount_point] is not mount:
                 continue
             volume = self._describe(mount, configured)
-            # A filesystem mounted at two points is one volume.
-            if volume is None or (mount.device and mount.device in views):
+            if volume is None:
+                continue
+            # Distinct NFS exports can share a device number.
+            if mount.device and mount.device in views and not self._managed_share(mount, configured):
                 continue
             views.add(mount.device)
             if volume.id in found:
                 # Cloned sticks share a UUID; the one mounted first keeps it.
-                volume = volume.model_copy(update={"id": f"{volume.id}-{os.path.basename(volume.device)}"})
+                volume = volume.model_copy(update={"id": f"{volume.id}-{os.path.basename(volume.device or volume.mount_point)}"})
             found[volume.id] = volume
 
         for record in config.mounts:
@@ -490,12 +574,22 @@ class StorageManager:
             free_bytes=free,
         )
 
+    def _managed_share(self, mount: Mount, configured: dict) -> bool:
+        if not _under(mount.mount_point, (self._media_root,)):
+            return False
+        key = os.path.basename(mount.mount_point)
+        if mount.fs_type == "cifs":
+            return temporary_smb(key)
+        return mount.fs_type.startswith("nfs") and (
+            key.startswith("nfs-") or isinstance(configured.get(key), NfsMount)
+        )
+
     def _describe(self, mount: Mount, configured: dict) -> Optional[VolumeDescriptor]:
         point = mount.mount_point
         network = is_network_fs(mount.fs_type)
         if not _under(point, _MEDIA_ROOTS):
             return None
-        if mount.fs_root not in ("", "/"):
+        if mount.fs_root not in ("", "/") and not self._managed_share(mount, configured):
             return None
         if not network and not mount.source.startswith(_DISK_SOURCES):
             return None
@@ -511,6 +605,12 @@ class StorageManager:
 
         if record is not None:
             kind, label = VolumeKind.MOUNT, record.label or _label(facts, self._record_name(record))
+        elif temporary_smb(volume_id) and mount.fs_type == "cifs":
+            login = self._sessions.get(volume_id)
+            source = login.source if login else mount.source
+            kind, label = VolumeKind.MOUNT, source.rstrip("/").rsplit("/", 1)[-1]
+        elif volume_id.startswith("nfs-") and mount.fs_type.startswith("nfs"):
+            kind, label = VolumeKind.MOUNT, os.path.basename(mount.source.rstrip("/")) or mount.source
         elif _under(point, (self._media_root,)) and not network:
             kind, label = VolumeKind.REMOVABLE, _label(facts, volume_id)
         else:
@@ -531,12 +631,12 @@ class StorageManager:
             model=facts.model or None,
         )
 
-    def _record_name(self, record) -> str:
+    def _record_name(self, record: MountRecord) -> str:
         if isinstance(record, NfsMount):
             return f"{record.host}:{record.export}" if record.host else "NFS share"
         return "Disk"
 
-    def _unmounted(self, record) -> VolumeDescriptor:
+    def _unmounted(self, record: MountRecord) -> VolumeDescriptor:
         outcome = self._requests.outcome(record.id)
         if self._requests.pending(record.id):
             state, error = VolumeState.MOUNTING, None
@@ -579,7 +679,7 @@ class StorageManager:
 
     def _mount_at_start(self) -> None:
         for record in self._config().mounts:
-            self._applied_mounts[record.id] = _mount_shape(record)
+            self._applied_mounts[record.id] = record.model_copy()
             if record.at_start:
                 self._ask_mount(record)
                 self._retries.watch(record)
@@ -589,24 +689,30 @@ class StorageManager:
         now mounts another way. Saving a record mounts nothing by itself."""
         wanted = {record.id: record for record in self._config().mounts}
         for volume_id in set(self._applied_mounts) - set(wanted):
-            self._safely(lambda vid=volume_id: self._requests.unmount(vid))
+            self._safely(partial(self._requests.unmount, volume_id))
             del self._applied_mounts[volume_id]
         for volume_id, record in wanted.items():
-            shape = _mount_shape(record)
             before = self._applied_mounts.get(volume_id)
-            self._applied_mounts[volume_id] = shape
-            volume = self.volume(volume_id)
-            if before not in (None, shape) and volume is not None and volume.state == VolumeState.MOUNTED:
-                self._safely(lambda vid=volume_id: self._requests.unmount(vid))
-                self.request_mount(record)
+            self._applied_mounts[volume_id] = record.model_copy()
+            if before is not None:
+                self.remount_if_changed(before, record)
 
-    def request_mount(self, record) -> None:
+    def remount_if_changed(self, before: MountRecord, record: MountRecord) -> None:
+        """Apply new mount options only if the volume is in use."""
+        if _mount_shape(before) == _mount_shape(record):
+            return
+        volume = self.volume(record.id)
+        if volume is not None and volume.state == VolumeState.MOUNTED:
+            self._safely(lambda: self._requests.unmount(record.id))
+            self.request_mount(record)
+
+    def request_mount(self, record: MountRecord) -> None:
         """Ask the helper to mount ``record`` under its id, saved or not, as
         someone asked, which ends any trying again since the start."""
         self._retries.stop(record.id)
         self._ask_mount(record)
 
-    def _ask_mount(self, record) -> None:
+    def _ask_mount(self, record: MountRecord) -> None:
         options = ["ro" if record.read_only else "rw"]
         if isinstance(record, NfsMount):
             if not record.host or not record.export:
@@ -614,12 +720,10 @@ class StorageManager:
             fstype = "nfs" if record.version.value == "3" else "nfs4"
             options += ["soft", "timeo=100", f"vers={record.version.value}"]
             source = f"{record.host}:{record.export}"
-        elif isinstance(record, DiskMount):
+        else:
             if not record.fs_uuid:
                 return
             fstype, source = "disk", f"UUID={record.fs_uuid}"
-        else:
-            return
         self._safely(lambda: self._requests.mount(record.id, fstype, source, options))
 
     @staticmethod
@@ -678,7 +782,7 @@ class StorageManager:
             while not self._stop.is_set():
                 signalled = False
                 try:
-                    if poller is not None:
+                    if poller is not None and handle is not None:
                         signalled = bool(poller.poll(FALLBACK_POLL_S))
                         handle.seek(0)
                         handle.read()

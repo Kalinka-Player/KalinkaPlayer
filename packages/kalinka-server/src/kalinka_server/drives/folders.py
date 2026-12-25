@@ -16,6 +16,7 @@ from kalinka_plugin_sdk.storage import VolumeState
 
 from ..storage.describe import icon_of
 from ..storage.manager import StorageManager
+from ..storage.smb import temporary_smb
 from .fsio import DriveIO
 from .listing import ListingCache
 from .rows import folder_rows, listed
@@ -69,7 +70,7 @@ class ServerFolders:
         return ServerFolderList(offset=offset, limit=limit, total=len(contents.folders), folders=folders)
 
     def _mounted(self):
-        return [v for v in self._storage.volumes() if v.state == VolumeState.MOUNTED]
+        return [v for v in self._storage.volumes() if v.state == VolumeState.MOUNTED and not temporary_smb(v.id)]
 
     def _places(self) -> list[ServerFolder]:
         places = [

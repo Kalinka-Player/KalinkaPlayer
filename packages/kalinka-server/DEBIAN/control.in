@@ -14,6 +14,6 @@ Depends: adduser,
     python3-setuptools,
     kalinka-plugin-sdk (>= 3.30), kalinka-plugin-sdk (<< 4)
 Recommends: kalinka-web, kalinka-transcoder
-Suggests: nfs-common
+Suggests: nfs-common, smbclient, cifs-utils
 Description: Kalinka Music Player (server)
   Kalinka Music Player service used in a pair with Kalinka App.

@@ -406,7 +406,7 @@ class NfsMount(ConfigRecord):
         description="An export on a NAS, mounted on this server",
         json_schema_extra={"icon": "lan_outlined"},
     )
-    label: str = Field(default="", title="Name", json_schema_extra={**_SIMPLE, "help": "How Drives lists it"})
+    label: str = Field(default="", title="Name", json_schema_extra={**_SIMPLE, "help": "How Drives & shares lists it"})
     host: str = Field(default="", title="Server", json_schema_extra=_SIMPLE)
     export: str = Field(
         default="", title="Export", json_schema_extra={**_SIMPLE, "help": "The exported path, such as /volume1/music"}
@@ -427,7 +427,7 @@ class DiskMount(ConfigRecord):
         description="A second disk or partition this server should mount",
         json_schema_extra={"icon": "storage_outlined"},
     )
-    label: str = Field(default="", title="Name", json_schema_extra={**_SIMPLE, "help": "How Drives lists it"})
+    label: str = Field(default="", title="Name", json_schema_extra={**_SIMPLE, "help": "How Drives & shares lists it"})
     fs_uuid: str = Field(
         default="",
         title="Filesystem",
@@ -455,8 +455,8 @@ class StorageConfig(BaseModel):
     )
     drives_enabled: bool = Field(
         default=True,
-        title="Show drives as a source",
-        json_schema_extra={**_SIMPLE, "help": "Browse and play mounted drives without adding them to My Library"},
+        title="Show Drives & shares as a source",
+        json_schema_extra={**_SIMPLE, "help": "Browse and play music from drives and network shares without indexing it"},
     )
     mounts: Records[MountRecord] = Field(
         default_factory=list, title="Mounts", json_schema_extra={"own_screen": True}

@@ -1346,6 +1346,8 @@ APT_INSTALL=(apt-get "${APT_OPTS[@]}" install -y --no-install-recommends)
 # Named, as the installs below take no recommends; each maps to what is lost without it.
 declare -A EXTRAS=(
   [libchromaprint-tools]="AcoustID has no fpcalc to fingerprint tracks with"
+  [smbclient]="SMB shares must be opened by name in Drives & shares"
+  [cifs-utils]="SMB shares cannot be mounted in Drives & shares"
   [nfs-common]="NFS shares cannot be mounted under Configuration → Storage"
 )
 

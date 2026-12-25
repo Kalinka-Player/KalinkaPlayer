@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import os
+import threading
 import time
 
 import numpy as np
@@ -22,7 +23,7 @@ from kalinka_plugin_sdk.storage import (
     VolumeState,
 )
 
-from kalinka_server.drives import fsio, ids, listing, rows
+from kalinka_server.drives import artwork, fsio, ids, listing, rows
 from kalinka_server.drives.listing import ListingCache, TagCache
 from kalinka_server.drives.module import DrivesModule
 from kalinka_server.storage.describe import summary_of
@@ -467,3 +468,47 @@ async def test_where_a_page_is_on_storage(tmp_path, stick):
 
     assert (located.volume_id, located.subpath) == ("3A1F", "Jazz")
     assert await drives.storage_location(ids.folder_id("/etc")) is None
+
+
+@pytest.mark.parametrize("filesystem", ["nfs4", "cifs"])
+async def test_network_browsing_reads_folder_art_and_filenames_only(tmp_path, monkeypatch, filesystem):
+    root = tmp_path / "share"
+    song = _flac(root / "Jazz" / "Song.flac", cover=True, title="From tags")
+    volume = _volume(root, "share", "Music", VolumeKind.MOUNT, fs_type=filesystem, bus=None)
+    drives = DrivesModule(_Storage([volume]), str(tmp_path / "cache"), network_browsing=lambda: True)
+
+    def unexpected(*args):
+        pytest.fail("Browsing opened an audio file or counted a subfolder")
+
+    monkeypatch.setattr(rows, "count_folder", unexpected)
+    monkeypatch.setattr(listing, "read_summary", unexpected)
+    monkeypatch.setattr(artwork, "read_cover", unexpected)
+    mounted, = (await drives.browse(ids.catalog_id(ids.ROOT))).items
+    assert mounted.icon == "network_share" and mounted.id == ids.volume_id("share")
+    folder, = (await drives.browse(mounted.id)).items
+    assert folder.can_add and not folder.subname
+    track, = (await drives.browse(folder.id)).items
+    assert track.track.title == "Song"
+    assert await drives.get_resource_path(f"drives/f.{ids.encode_path(str(song.parent))}_small.jpg") is None
+    (root / "cover.png").write_bytes(_png())
+    assert await drives.get_resource_path(f"drives/f.{ids.encode_path(str(root))}_small.jpg")
+    assert (await drives.get_content_info(track.id.id)).local_path == str(song)
+
+
+def test_retiring_a_volume_finishes_its_queued_reads_and_leaves_other_drives_running():
+    io = fsio.DriveIO(lane_of=lambda path: path, workers=1)
+    release = threading.Event()
+    try:
+        share = io.pool_for("share")
+        disk = io.pool_for("disk")
+        blocked = share.submit(release.wait, 3)
+        queued = share.submit(lambda: "read")
+        io.retain_volumes({"disk"})
+        release.set()
+        assert blocked.result(timeout=2)
+        assert queued.result(timeout=2) == "read"
+        assert io.pool_for("disk") is disk
+        assert io.pool_for("share") is not share
+    finally:
+        release.set()
+        io.close()

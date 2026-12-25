@@ -185,10 +185,10 @@ class SmbStorage(FileStorage):
     def watcher(self) -> ChangeWatcher:
         from .smb_watcher import SmbChangeWatcher
 
-        return SmbChangeWatcher(self._open_watch_directory, self.stat)
+        return SmbChangeWatcher(self.open_directory, self.stat)
 
-    def _open_watch_directory(self, root: str):
-        """Give a subscription a directory on this storage's authenticated pool."""
+    def open_directory(self, root: str):
+        """Open a directory for listing or change notifications."""
         locator = parse(root)
         with self._as_os_error(locator):
             return smbclient.open_file(

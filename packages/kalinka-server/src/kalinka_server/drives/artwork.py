@@ -62,7 +62,7 @@ def _cropped(data: bytes, box) -> Optional[bytes]:
         return None
 
 
-def _folder_cover(folder: str, allowed: Callable[[str], bool]) -> Optional[bytes]:
+def _folder_cover(folder: str, allowed: Callable[[str], bool], network: bool = False) -> Optional[bytes]:
     found = find_folder_cover(LocalFiles(), folder)
     # An image linked from elsewhere, or found through a linked folder, is not
     # this drive's to show.
@@ -74,6 +74,8 @@ def _folder_cover(folder: str, allowed: Callable[[str], bool]) -> Optional[bytes
             data = None
         if data is not None:
             return _cropped(data, found.box) if found.box else data
+    if network:
+        return None
     try:
         contents = list_folder(folder)
     except OSError:
@@ -102,9 +104,11 @@ class DriveArtwork:
         cache_dir: str,
         allowed: Callable[[str], bool],
         capacity_bytes: int = DEFAULT_CAPACITY_BYTES,
+        network: Callable[[str], bool] = lambda path: False,
     ):
         self._dir = cache_dir
         self._allowed = allowed
+        self._network = network
         self._capacity = capacity_bytes
         self._lock = threading.Lock()
         self._writes = 0
@@ -144,7 +148,7 @@ class DriveArtwork:
         if self._known_empty(key):
             return None
         try:
-            source = read_cover(real) if kind == EMBEDDED else _folder_cover(real, self._allowed)
+            source = read_cover(real) if kind == EMBEDDED else _folder_cover(real, self._allowed, self._network(real))
         except OSError:
             return None
         jpeg = resize_to_jpeg(source, px) if source else None

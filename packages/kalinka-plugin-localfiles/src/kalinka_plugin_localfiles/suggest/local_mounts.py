@@ -12,7 +12,7 @@ import os
 
 from kalinka_plugin_sdk import ConfigOption
 
-from ..utils.mount_status import Mount, is_network_fs, list_mounts
+from ..utils.mount_status import Mount, is_network_fs, list_mounts, temporary_smb_path
 
 #: Where a desktop, a removable-media rule or a hand-written fstab entry puts
 #: a disk it does not own. A mount *at* one of these is the directory itself,
@@ -75,7 +75,7 @@ def _has_real_backing(mount: Mount) -> bool:
 
 
 def _is_offerable(mount: Mount, mounts: list[Mount]) -> bool:
-    if _is_system_mount(mount.mount_point):
+    if _is_system_mount(mount.mount_point) or temporary_smb_path(mount.mount_point):
         return False
     if _is_bind_mount(mount, mounts):
         return False

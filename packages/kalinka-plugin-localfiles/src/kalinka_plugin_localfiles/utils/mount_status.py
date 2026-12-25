@@ -13,9 +13,11 @@ to every storage alike and live in :class:`~..storage.base.FileStorage`.
 from __future__ import annotations
 
 import os
+import re
 from typing import Optional
 
 from kalinka_plugin_sdk.mounts import (
+    KALINKA_MEDIA_ROOT,
     Mount,
     block_facts,
     covering_mount,
@@ -35,7 +37,16 @@ __all__ = [
     "list_mounts",
     "probe_root",
     "share_protocol",
+    "temporary_smb_path",
 ]
+
+
+_TEMPORARY_SMB = re.compile(re.escape(KALINKA_MEDIA_ROOT) + r"/smb-[0-9a-f]{32}(?:/|$)")
+
+
+def temporary_smb_path(path: str) -> bool:
+    """Browsing sessions disappear on disconnect and cannot be local roots."""
+    return _TEMPORARY_SMB.match(path) is not None
 
 
 def autofs_pending(root: str, mounts: Optional[list[Mount]] = None) -> bool:
@@ -61,7 +72,7 @@ def probe_root(root: str, mounts: Optional[list[Mount]] = None) -> RootStatus:
     fs_type = cov.fs_type if cov else None
     legacy = f"{cov.fs_type} {cov.source}" if cov else None
     uuid = block_facts(cov.device).uuid if cov and cov.source.startswith("/dev/") else ""
-    identity = f"{cov.fs_type} uuid:{uuid}" if uuid else legacy
+    identity = f"{fs_type} uuid:{uuid}" if uuid else legacy
     is_autofs = any(m.fs_type == "autofs" and covers(m.mount_point, root) for m in mounts)
     is_network = fs_type is not None and is_network_fs(fs_type)
     if fs_type == "autofs":

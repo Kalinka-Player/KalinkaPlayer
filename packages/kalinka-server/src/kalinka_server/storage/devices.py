@@ -10,18 +10,19 @@ import posixpath
 import re
 import socket
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Literal, Optional, Protocol
+from typing import Any, Awaitable, Callable, Literal, Optional, Protocol
 
 from pydantic import BaseModel
 
 from kalinka_plugin_sdk.storage import VolumeDescriptor, VolumeKind, VolumeLibrary, VolumeState
 
-from ..config_model import DiskMount, NfsMount, NfsVersion, StorageConfig
+from ..config_model import DiskMount, MountRecord, NfsMount, NfsVersion, StorageConfig
 from .describe import Medium, drive_summary, medium_of, size_text, summary_of
 from .manager import Filesystem, StorageManager
 from .nfs_discovery import Export, HostAnswer, ScanState
 from .requests import UNANSWERED, UNSENT
 from .share_retries import NO_ANSWER
+from .smb import temporary_smb
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +73,7 @@ def address_seen_by(host: str) -> Optional[str]:
         family, _, _, _, address = socket.getaddrinfo(host.strip("[]"), _NFS_PORT, type=socket.SOCK_DGRAM)[0]
         with socket.socket(family, socket.SOCK_DGRAM) as probe:
             probe.connect(address)
-            return probe.getsockname()[0]
+            return str(probe.getsockname()[0])
     except OSError:
         return None
 
@@ -217,7 +218,7 @@ class _Trial:
     """A mount asked for from here of a device not kept: the record it is
     mounted with, and whether it is kept once mounted."""
 
-    record: object
+    record: MountRecord
     keep: bool
 
 
@@ -261,6 +262,7 @@ class StorageDevices:
         # as saved, which another in between would leave behind.
         self._changing = asyncio.Lock()
         self._trials: dict[str, _Trial] = {}
+        self._temporary: dict[str, NfsMount] = {}
         self._settling: set[asyncio.Task] = set()
         storage.after_change(self._keep_when_mounted)
 
@@ -343,14 +345,17 @@ class StorageDevices:
         return ActionResult(id=device_id, state=VolumeState.UNMOUNTED)
 
     async def update(self, device_id: str, changes: DeviceChanges) -> None:
-        """Change a device's record, keeping the device first if it is not,
-        with its switch as listed; mounts nothing."""
+        """Save the device and apply changed options to any active mount."""
         async with self._changing:
             device = await self._device(device_id)
             if not device.can_edit:
                 raise DeviceError(409, f"{device.label} has no settings Kalinka keeps")
-            record = self._changed(device, self._record(device_id) or self._new_record(device), changes)
+            temporary = self.nfs_mount(device_id) if device.nfs and not device.saved else None
+            base = temporary or self._record(device_id) or self._new_record(device)
+            record = self._changed(device, base, changes)
             await self._commit(_keeping(self._records(), record))
+            if temporary is not None:
+                self._storage.remount_if_changed(temporary, record)
 
     async def dismiss(self, device_id: str) -> None:
         """Put away the failed mount of a device not kept."""
@@ -368,14 +373,12 @@ class StorageDevices:
             # Taking the record out unmounts it.
             await self._commit([r for r in self._records() if r.id != device_id])
 
-    async def add_share(self, share: NewShare) -> ActionResult:
-        """Mount the share ``share`` describes, as it says, answering as
-        :meth:`mount` does: kept once mounted, or with the change saved
-        where it is kept already."""
+    async def add_share(self, share: NewShare, *, temporary: bool = False) -> ActionResult:
+        """Open an export, preserving saved settings for a browsing mount."""
         self._check_can_mount()
         host = _checked_host(share.host)
         export = share.export.strip()
-        if not export.startswith("/") or len(export) > _MAX_EXPORT or "\n" in export or "," in export:
+        if not export.startswith("/") or len(export) > _MAX_EXPORT or any(c in export for c in "\r\n\0,"):
             raise DeviceError(422, "An export is a path, such as /volume1/music")
         async with self._changing:
             kept = next(
@@ -390,23 +393,28 @@ class StorageDevices:
                 version=NfsVersion.v4,
             )
             if self._mounted(record.id):
+                if temporary:
+                    return ActionResult(id=record.id, state=VolumeState.MOUNTED)
                 raise DeviceError(409, f"{record.label} is mounted already")
-            record = record.model_copy(
-                update={
-                    "at_start": share.at_start,
-                    "read_only": share.read_only,
-                    "version": share.version or record.version,
-                }
-            )
-            if kept is not None:
+            if record.id in self._trials and self._storage.attempt(record).state == VolumeState.MOUNTING:
+                raise DeviceError(409, "This share is already being mounted")
+            if not temporary or kept is None:
+                record = record.model_copy(
+                    update={
+                        "at_start": temporary or share.at_start,
+                        "read_only": temporary or share.read_only,
+                        "version": share.version or record.version,
+                    }
+                )
+            if kept is None:
+                self._trials[record.id] = _Trial(record, keep=not temporary)
+            elif not temporary:
                 await self._commit(_keeping(self._records(), record))
-            else:
-                self._trials[record.id] = _Trial(record, keep=True)
             self._storage.request_mount(record)
         return await self._answered_mount(record.id)
 
     @staticmethod
-    def _changed(device: StorageDevice, record, changes: DeviceChanges):
+    def _changed(device: StorageDevice, record: MountRecord, changes: DeviceChanges) -> MountRecord:
         """``record`` with ``changes``, refused where they do not apply to
         ``device``."""
         if changes.model_dump(exclude_none=True) and not device.can_edit:
@@ -446,6 +454,9 @@ class StorageDevices:
     async def _keep_when_mounted(self) -> None:
         """Run as the volumes change, perhaps with a change under way:
         keeping what mounted waits its turn."""
+        for key in list(self._temporary):
+            if not self._mounted(key) or self._record(key) is not None:
+                self._temporary.pop(key)
         if any(self._mounted(device_id) for device_id in self._trials):
             task = asyncio.ensure_future(self._keep_mounted_trials())
             self._settling.add(task)
@@ -456,6 +467,9 @@ class StorageDevices:
         trial."""
         async with self._changing:
             mounted = [self._trials.pop(device_id) for device_id in list(self._trials) if self._mounted(device_id)]
+            for trial in mounted:
+                if isinstance(trial.record, NfsMount) and not trial.keep:
+                    self._temporary[trial.record.id] = trial.record
             # One saved while it mounted keeps what was saved.
             kept = [trial.record for trial in mounted if trial.keep and self._record(trial.record.id) is None]
             if not kept:
@@ -496,19 +510,46 @@ class StorageDevices:
             raise DeviceError(404, "No such drive or share")
         return device
 
-    def _records(self) -> list:
+    def nfs_mount(self, volume_id: str) -> Optional[NfsMount]:
+        """The saved or temporary export behind a library folder."""
+        record = self._record(volume_id) or self._temporary.get(volume_id)
+        if isinstance(record, NfsMount):
+            return record
+        volume = self._storage.volume(volume_id)
+        if volume and (volume.fs_type or "").startswith("nfs") and self._storage.manages(volume):
+            host, _, path = (volume.device or "").partition(":/")
+            if host and nfs_id(host, "/" + path) == volume_id:
+                return NfsMount(id=volume_id, label=volume.label, host=host, export="/" + path, version=NfsVersion.v4)
+        return None
+
+    async def save_library(
+        self, volume_id: str, at_start: Optional[bool], changes: dict, apply: Callable[[dict], Awaitable[Any]]
+    ) -> Any:
+        """Persist the NFS dependency and source together with other device edits excluded."""
+        async with self._changing:
+            record = self.nfs_mount(volume_id)
+            if record is None or not self._mounted(volume_id):
+                raise DeviceError(409, "Reopen the NFS share before adding this folder")
+            if at_start is not None:
+                record = record.model_copy(update={"at_start": at_start})
+            if record != self._record(volume_id):
+                records = _keeping(self._records(), record)
+                changes[self.MOUNTS_PATH] = [r.model_dump(mode="json") for r in records]
+            return await apply(changes)
+
+    def _records(self) -> list[MountRecord]:
         return list(self._config().mounts)
 
-    def _record(self, device_id: str):
+    def _record(self, device_id: str) -> Optional[MountRecord]:
         return next((r for r in self._config().mounts if r.id == device_id), None)
 
-    async def _commit(self, records: list) -> None:
+    async def _commit(self, records: list[MountRecord]) -> None:
         refused = await self._save({self.MOUNTS_PATH: [r.model_dump(mode="json") for r in records]})
         if refused is not None:
             raise DeviceError(422, refused)
 
     @staticmethod
-    def _new_record(device: StorageDevice):
+    def _new_record(device: StorageDevice) -> MountRecord:
         """The record that would keep ``device``, with its switch where it
         starts: on for what nothing else would mount, off for a USB drive."""
         if device.medium == Medium.NETWORK and device.nfs is not None:
@@ -525,7 +566,7 @@ class StorageDevices:
     def _from_volume(
         self,
         volume: VolumeDescriptor,
-        record,
+        record: Optional[MountRecord],
         config: StorageConfig,
         present: dict[str, Filesystem],
     ) -> StorageDevice:
@@ -555,6 +596,14 @@ class StorageDevices:
             )
 
         mounted = volume.state == VolumeState.MOUNTED
+        if temporary_smb(volume.id):
+            return StorageDevice(
+                id=volume.id, medium=medium, label=volume.label, summary=summary,
+                state=volume.state, can_unmount=mounted, library=volume.library, read_only=True,
+            )
+        saved = record is not None
+        if medium == Medium.NETWORK and not saved:
+            record = self.nfs_mount(volume.id)
         label = volume.label
         nfs = None
         connected = True
@@ -580,7 +629,7 @@ class StorageDevices:
             summary=summary,
             state=volume.state,
             error=volume.error,
-            saved=record is not None,
+            saved=saved,
             at_start=None if automatic else record.at_start if record is not None else medium != Medium.USB,
             connected=connected,
             found=False if nfs is not None else None,
@@ -594,7 +643,7 @@ class StorageDevices:
             can_eject=mounted and medium == Medium.USB,
             can_set_at_start=not automatic,
             can_edit=not automatic,
-            can_forget=record is not None,
+            can_forget=saved,
         )
 
     @staticmethod
@@ -622,7 +671,7 @@ class StorageDevices:
                 (r for r in shares.values() if r.export == export.path and export.is_on(r.host)),
                 None,
             )
-            hint = {"found": True, "server": export.server or None, "clients": list(export.clients)}
+            hint: dict[str, Any] = {"found": True, "server": export.server or None, "clients": list(export.clients)}
             if saved is not None and saved.id in by_id:
                 by_id[saved.id] = by_id[saved.id].model_copy(
                     update={**hint, "summary": share_summary(saved.host, export.server)}
@@ -647,10 +696,11 @@ class StorageDevices:
         return list(by_id.values())
 
 
-def _trial_row(record, listed: Optional[StorageDevice], attempt: VolumeDescriptor) -> StorageDevice:
+def _trial_row(record: MountRecord, listed: Optional[StorageDevice], attempt: VolumeDescriptor) -> StorageDevice:
     """``listed``, or a row of its own where nothing lists the device, as a
     trial of ``record`` left it."""
     if listed is None:
+        assert isinstance(record, NfsMount)
         listed = StorageDevice(
             id=record.id,
             medium=Medium.NETWORK,
@@ -659,7 +709,7 @@ def _trial_row(record, listed: Optional[StorageDevice], attempt: VolumeDescripto
             can_set_at_start=True,
             can_edit=True,
         )
-    tried = {
+    tried: dict[str, Any] = {
         "label": record.label or listed.label,
         "state": attempt.state,
         "error": attempt.error,
@@ -673,7 +723,7 @@ def _trial_row(record, listed: Optional[StorageDevice], attempt: VolumeDescripto
     return listed.model_copy(update=tried)
 
 
-def _keeping(records: list, record) -> list:
+def _keeping(records: list[MountRecord], record: MountRecord) -> list[MountRecord]:
     """``records`` with ``record`` in place of the one with its id, or after
     them all."""
     if any(r.id == record.id for r in records):

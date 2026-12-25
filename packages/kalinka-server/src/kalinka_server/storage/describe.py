@@ -47,6 +47,8 @@ def _kind_name(volume: VolumeDescriptor) -> str:
     if medium == Medium.INTERNAL:
         return "On this server"
     if medium == Medium.NETWORK:
+        if volume.fs_type in ("cifs", "smb3") and volume.device and volume.device.startswith("//"):
+            return "SMB · " + volume.device[2:].split("/", 1)[0]
         return "NFS share" if (volume.fs_type or "").startswith("nfs") else "Network share"
     return _DRIVE_NAMES[medium]
 

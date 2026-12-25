@@ -323,7 +323,7 @@ def test_a_supervisor_is_refused_before_anything_installs_where_it_has_no_packag
         assert refusal in result.stderr
 
 
-EXTRAS = {"libchromaprint-tools", "nfs-common"}
+EXTRAS = {"libchromaprint-tools", "nfs-common", "smbclient", "cifs-utils"}
 # A second name, for what the installer does with each of several.
 STAND_IN = "kalinka-stand-in"
 
