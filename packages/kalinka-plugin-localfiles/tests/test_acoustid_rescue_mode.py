@@ -209,6 +209,17 @@ async def test_absent_title_is_filled_from_match():
 
 
 @pytest.mark.asyncio
+async def test_the_fingerprint_is_made_knowing_the_length_in_the_library():
+    """Read from a share, many formats do not say how long they are."""
+    plugin = _plugin()
+    with patch.object(
+        plugin, "_generate_fingerprint", return_value=(None, None)
+    ) as fingerprint:
+        await plugin.enrich_track(_identified(title="", duration=241))
+    assert fingerprint.call_args.args[1] == 241
+
+
+@pytest.mark.asyncio
 async def test_a_rescue_claim_is_verified_not_inferred():
     """Only a direct identifier may replace a display value outright, and a
     fingerprint is one — otherwise it could not overturn the text match that

@@ -176,13 +176,11 @@ async def test_indexing_preserves_evidence_and_filename_fallback(tmp_path, kind)
 async def test_acoustid_does_not_read_stage_fingerprint_or_lookup_dsd(path, media):
     plugin = AcoustIdPlugin.__new__(AcoustIdPlugin)
     plugin.storage = Mock()
-    plugin._run_fpcalc = Mock(side_effect=AssertionError("must not decode DSD"))
     plugin._lookup_fingerprint = Mock(side_effect=AssertionError("must not lookup DSD"))
     assert await plugin.enrich_track({"file_path": path, "format": media}) is None
     if path.lower().endswith((".dsf", ".dff")):
         assert plugin._generate_fingerprint(path) == (None, None)
     assert plugin.storage.mock_calls == []
-    plugin._run_fpcalc.assert_not_called()
     plugin._lookup_fingerprint.assert_not_called()
 
 

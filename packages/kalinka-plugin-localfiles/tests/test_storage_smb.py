@@ -553,6 +553,16 @@ class TestReading:
 
         assert not orphan.exists()
 
+    def test_a_copy_left_behind_is_swept_without_another_being_made(self, tmp_path):
+        """Most tracks are never copied, so the next one may never come."""
+        orphan = tmp_path / "kalinka-spill-old.flac"
+        orphan.write_bytes(b"left behind")
+        os.utime(orphan, (0, 0))
+
+        SmbStorage(spill_dir=str(tmp_path))
+
+        assert not orphan.exists()
+
     def test_the_sweep_leaves_alone_what_it_did_not_spill(
         self, fake_client, tmp_path
     ):
