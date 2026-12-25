@@ -13,6 +13,7 @@ import asyncio
 import logging
 import multiprocessing
 import signal
+from multiprocessing.connection import Connection
 from typing import Optional
 
 from .config_model import LocalFilesConfig
@@ -31,6 +32,7 @@ async def async_main(
     searcher_nudge_queue: Optional[multiprocessing.Queue] = None,
     embedder_nudge_queue: Optional[multiprocessing.Queue] = None,
     scan_control: Optional[ScanControl] = None,
+    account_reader: Connection | None = None,
 ):
     """Run the indexer and enricher worker loops in one event loop."""
     shutdown_event = asyncio.Event()
@@ -70,6 +72,19 @@ async def async_main(
         enricher_mod._shutdown_event = shutdown_event
         enricher_task = enricher_mod.start_enricher(config, AsyncEnricherDb(config))
 
+    if account_reader is not None and enrich_queue is not None:
+
+        def account_changed() -> None:
+            try:
+                key = account_reader.recv_bytes().decode("ascii")
+            except (EOFError, OSError):
+                loop.remove_reader(account_reader)
+                return
+            config.enricher.plugins.acoustid.user_key = key
+            enrich_queue.put_nowait("acoustid")
+
+        loop.add_reader(account_reader, account_changed)
+
     try:
         await shutdown_event.wait()
     except asyncio.CancelledError:
@@ -77,6 +92,9 @@ async def async_main(
     except Exception as e:
         logger.exception(f"Error in librarian main loop: {e}")
     finally:
+        if account_reader is not None:
+            loop.remove_reader(account_reader)
+            account_reader.close()
         logger.info("Librarian initiating shutdown of workers...")
         if watcher_task and not watcher_task.done():
             await indexer_mod.stop_file_watcher()
@@ -93,6 +111,7 @@ def main(
     searcher_nudge_queue: Optional[multiprocessing.Queue] = None,
     embedder_nudge_queue: Optional[multiprocessing.Queue] = None,
     scan_control: Optional[ScanControl] = None,
+    account_reader: Connection | None = None,
 ):
     """Main entry point for the librarian daemon."""
     set_proc_title("kal-librarian")
@@ -102,7 +121,13 @@ def main(
 
     try:
         asyncio.run(
-            async_main(config, searcher_nudge_queue, embedder_nudge_queue, scan_control)
+            async_main(
+                config,
+                searcher_nudge_queue,
+                embedder_nudge_queue,
+                scan_control,
+                account_reader,
+            )
         )
     except KeyboardInterrupt:
         logger.info("KeyboardInterrupt received by asyncio.run. Exiting.")

@@ -184,7 +184,9 @@ class PluginLifecycle:
             return False
         finally:
             if consumed:
-                self._modules.finish_immediate_actions(prepared, consumed)
+                # A save while the plugin awaited a response can re-arm an action.
+                finished = [key for key in consumed if key not in self._overrides]
+                self._modules.finish_immediate_actions(prepared, finished)
         return handled is True
 
     async def _unload(self, name: str, *, gone: bool, resuming: bool) -> None:

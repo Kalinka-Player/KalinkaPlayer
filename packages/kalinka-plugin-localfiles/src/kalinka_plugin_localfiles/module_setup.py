@@ -9,7 +9,7 @@ import shutil
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, ClassVar, Mapping, Optional
+from typing import Any, Callable, ClassVar, Mapping, Optional, cast
 
 from kalinka_plugin_sdk import (
     ConfigIssue,
@@ -26,8 +26,10 @@ from kalinka_plugin_sdk.plugin import InputPluginContext, InputModulePlugin
 from kalinka_plugin_sdk.inputmodule import InputModule
 from kalinka_plugin_sdk.storage import LocationStatus, SourcesChange, StorageLocation
 
+from .acoustid_link import ACCOUNT, PENDING, USER_KEY, AcoustIDAccount
 from .config_model import (
     AccountSignIn,
+    AcoustIDAction,
     LocalFilesConfig,
     LocalLocation,
     LocalSource,
@@ -143,14 +145,11 @@ def _without_wheels(keys) -> list[str]:
 
 _ACOUSTID_REFUSAL_MESSAGES = {
     AcoustIdRefusal.USER_KEY_REQUIRED: (
-        "AcoustID now requires a user key, so tracks are not identified by "
-        "their audio. [Copy yours from your AcoustID account]"
-        "(https://acoustid.org/api-key) and enter it as the user key."
+        "Choose **Connect to AcoustID** and apply to identify tracks by sound."
     ),
     AcoustIdRefusal.USER_KEY_REJECTED: (
-        "AcoustID does not accept the user key, so tracks are not identified "
-        "by their audio. Check it against [the key in your AcoustID account]"
-        "(https://acoustid.org/api-key)."
+        "AcoustID does not accept the user key. Choose **Connect to AcoustID** "
+        "to reconnect."
     ),
     AcoustIdRefusal.APPLICATION_KEY_REJECTED: (
         "AcoustID does not accept the application key, so tracks are not "
@@ -503,9 +502,6 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             widget="rich_text",
             value_type="str",
         ),
-        # Beside the API key: a key alone does nothing without the binary,
-        # and the enricher's own status is one section further out than
-        # anyone looks for this.
         "acoustid.status_view": DynamicFieldDecl(
             section_id="enricher.plugins.acoustid",
             label="Status",
@@ -521,6 +517,8 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
     }
 
     def __init__(self):
+        self._acoustid: AcoustIDAccount | None = None
+        self._account_updates = None
         # The indexer and enricher share one "librarian" process (single DB
         # writer); the searcher and embedder stay separate.
         self._scan_control = ScanControl()
@@ -664,6 +662,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         # leg only runs if config.enricher.enabled. Without AI search there is
         # no embedder to drain its queue, so it gets none rather than an
         # unbounded backlog of wake-ups.
+        account_reader, self._account_updates = multiprocessing.Pipe(duplex=False)
         self._librarian_proc = multiprocessing.Process(
             target=librarian.main,
             args=(
@@ -673,8 +672,10 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
                 self._embedder_nudge_queue if config.ai_search.enabled else None,
                 self._scan_control,
             ),
+            kwargs={"account_reader": account_reader},
         )
         self._librarian_proc.start()
+        account_reader.close()
 
         # AI search is served by two processes: the searcher answers queries,
         # the embedder indexes the library and encodes query text for the
@@ -737,6 +738,43 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         # doesn't catch later subprocess deaths, but covers the common
         # "package was never installed" failure path.
         await self._evaluate_subfeatures(config)
+        settings = self._live_config.enricher.plugins.acoustid
+        self._acoustid = AcoustIDAccount(
+            settings, getattr(context, "save_secrets", None), self._account_changed
+        )
+        await self._acoustid.apply(settings.account)
+
+    @property
+    def _live_config(self) -> LocalFilesConfig:
+        """The server's model, including secrets left out of worker snapshots."""
+        assert self._context is not None
+        return cast(LocalFilesConfig, self._context.config)
+
+    def _account_changed(self) -> None:
+        config = self._live_config
+        self._evaluate_acoustid(config)
+        if config.enricher.enabled:
+            key = clean_key(config.enricher.plugins.acoustid.user_key)
+            try:
+                self._account_updates.send_bytes(key.encode("ascii"))
+            except OSError:
+                logger.warning(
+                    "The librarian is unavailable. Restart to apply the AcoustID change."
+                )
+        if self._context and self._context.report_state_changed:
+            self._context.report_state_changed()
+
+    async def config_changed(self, changed: frozenset[str]) -> bool:
+        """Take account actions live. Other settings still need a fresh setup."""
+        if self._acoustid is None:
+            return False
+        settings = self._live_config.enricher.plugins.acoustid
+        if USER_KEY in changed and settings.pending_link:
+            await self._acoustid.apply(AcoustIDAction.CANCEL)
+        if ACCOUNT in changed:
+            await self._acoustid.apply(settings.account)
+            return changed == {ACCOUNT}
+        return False
 
     # ------------------------------------------------------------------
     # Sub-feature bookkeeping (internal — never exposed directly)
@@ -790,28 +828,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             enr.state = ModuleHealthState.READY
             enr.message = ""
 
-        # AcoustID: a key is what turns it on, and fpcalc is what lets it
-        # run. The binary ships as a Recommends, so it can be absent on a
-        # deliberately slim install — and a key set against a missing
-        # binary is silent otherwise. Not offered as a missing_package:
-        # that list drives a pip install, which cannot supply a binary.
-        acoustid = self._subfeatures["acoustid"]
-        if not config.enricher.enabled:
-            acoustid.state = ModuleHealthState.DISABLED
-            acoustid.message = "Metadata enrichment is disabled."
-        elif not config.enricher.plugins.acoustid.api_key:
-            acoustid.state = ModuleHealthState.DISABLED
-            acoustid.message = "No application key configured."
-        elif not shutil.which("fpcalc"):
-            acoustid.state = ModuleHealthState.WARNING
-            acoustid.message = (
-                "The application key is set but `fpcalc` is not installed, so "
-                "tracks are not identified by their audio. Install the "
-                "**libchromaprint-tools** system package and restart."
-            )
-        else:
-            acoustid.state = ModuleHealthState.READY
-            acoustid.message = ""
+        self._evaluate_acoustid(config)
 
         # AI search: the query and indexing halves report as one feature.
         ai = self._subfeatures["ai_search"]
@@ -853,6 +870,26 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             else:
                 ai.state = ModuleHealthState.READY
                 ai.message = ""
+
+    def _evaluate_acoustid(self, config: LocalFilesConfig) -> None:
+        feature = self._subfeatures["acoustid"]
+        keys = config.enricher.plugins.acoustid
+        feature.state = ModuleHealthState.DISABLED
+        if not config.enricher.enabled:
+            feature.message = "Metadata enrichment is disabled."
+        elif not keys.application_key:
+            feature.message = "No application key configured."
+        elif not keys.lookup_key:
+            feature.message = "Connect to AcoustID to identify tracks by sound."
+        elif not shutil.which("fpcalc"):
+            feature.state = ModuleHealthState.WARNING
+            feature.message = (
+                "Install **libchromaprint-tools** and restart to identify tracks "
+                "by sound. The `fpcalc` program is missing."
+            )
+        else:
+            feature.state = ModuleHealthState.READY
+            feature.message = ""
 
     def _resolver_for(self, config: LocalFilesConfig) -> StorageResolver:
         """The storage resolver for this configuration, kept across calls.
@@ -949,8 +986,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         if not module.db_manager.is_good():
             return None
         refusal = module.db_manager.acoustid_refusal()
-        config = LocalFilesConfig(**self._context.config.model_dump())
-        has_user_key = bool(clean_key(config.enricher.plugins.acoustid.user_key))
+        has_user_key = bool(clean_key(self._live_config.enricher.plugins.acoustid.user_key))
         outdated = {
             AcoustIdRefusal.USER_KEY_REQUIRED: has_user_key,
             AcoustIdRefusal.USER_KEY_REJECTED: not has_user_key,
@@ -1083,6 +1119,13 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             sf = self._subfeature_states().get(sf_id)
             if sf is None:
                 raise KeyError(path)
+            if sf_id == "acoustid" and self._acoustid is not None:
+                if self._acoustid.message:
+                    return self._acoustid.message
+                if sf.state == ModuleHealthState.READY:
+                    if clean_key(self._live_config.enricher.plugins.acoustid.user_key):
+                        return "**Connected to AcoustID**"
+                    return "Connect to AcoustID to keep identifying tracks by sound."
             return _format_subfeature_status(sf)
         raise KeyError(path)
 
@@ -1137,7 +1180,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
     async def validate_config(
         self, candidate: ModuleConfig, changed: frozenset[str]
     ) -> list[ConfigIssue]:
-        """What is wrong with the folders and sources the user has typed.
+        """Check account actions locally and probe edited folders and sources.
 
         How one is written is the user's mistake to fix, so it refuses the
         save. Whether it answers right now is not: a NAS that is switched
@@ -1150,6 +1193,14 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             part of the source, so a new password re-asks whether its share
             answers.
         """
+        if PENDING in changed:
+            return [ConfigIssue(path=PENDING, message="Only AcoustID can issue a link.")]
+        if ACCOUNT in changed:
+            settings = cast(LocalFilesConfig, candidate).enricher.plugins.acoustid
+            if settings.account == AcoustIDAction.CONNECT and not settings.application_key:
+                return [
+                    ConfigIssue(path=ACCOUNT, message="Set the AcoustID application key first.")
+                ]
         folders_edited = "music_folders" in changed
         sources_edited = "music_sources" in changed
         if not (folders_edited or sources_edited):
@@ -1159,7 +1210,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         saved = (
             {}
             if self._context is None
-            else {source.id: source for source in self._context.config.music_sources}
+            else {source.id: source for source in self._live_config.music_sources}
         )
         issues, places = await asyncio.to_thread(
             _judge_locations, config, folders_edited, sources_edited, saved
@@ -1317,6 +1368,11 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
 
     async def shutdown(self) -> None:
         logger.info("Shutting down localfiles input module")
+
+        if self._acoustid is not None:
+            await self._acoustid.close()
+        if self._account_updates is not None:
+            self._account_updates.close()
 
         if self._folder_probe is not None:
             self._folder_probe.cancel()

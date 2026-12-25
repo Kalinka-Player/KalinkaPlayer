@@ -525,6 +525,15 @@ class AsyncEnricherDb(ProvenanceDb, AlbumStatsDb):
             row = await cursor.fetchone()
             return row[0] if row and row[0] is not None else None
 
+    async def record_source_removal(self, previous: str, current: str) -> None:
+        """Remember a disconnect without reopening rows or masking another change."""
+        async with self._open() as conn:
+            await conn.execute(
+                "UPDATE enricher_state SET value = ? WHERE key = ? AND value = ?",
+                (current, ENRICHMENT_FINGERPRINT_KEY, previous),
+            )
+            await conn.commit()
+
     async def reset_failed_for_fingerprint(
         self, fingerprint: str
     ) -> Optional[Dict[str, int]]:

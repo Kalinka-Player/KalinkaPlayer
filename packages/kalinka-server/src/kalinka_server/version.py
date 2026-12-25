@@ -439,6 +439,8 @@ def get_version() -> str:
 # Also 0.32: a playback state carries `transcoded` while the server transcodes the
 # track: {mime_type, audio_codec, sample_rate, channels, bits_per_sample} as the
 # renderer is sent it, null otherwise. The other fields stay the original's.
+# Also 0.32: My Library offers AcoustID account actions through /server/config.
+# acoustid.status_view shows the approval link and code while the request is pending.
 REST_API_VERSION = "0.32"
 
 

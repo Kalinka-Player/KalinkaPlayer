@@ -190,10 +190,14 @@ def test_my_library_reads_sources_then_ai_search_then_metadata_then_library():
         "enricher.enabled",
         "enricher.status_view",
         "enricher.plugins.acoustid.api_key",
-        "enricher.plugins.acoustid.user_key",
+        "enricher.plugins.acoustid.account",
         "acoustid.status_view",
         "enricher.plugins.procedural_artwork.enabled",
     ]
+    account = next(f for f in enricher.fields if f.path.endswith("acoustid.account"))
+    assert account.apply_immediately
+    assert "Connect to AcoustID" in account.enum_values
+    assert not any(f.path.endswith("pending_link") for f in schema.expert_fields)
 
 
 def test_only_immediate_one_shots_bypass_client_restart():

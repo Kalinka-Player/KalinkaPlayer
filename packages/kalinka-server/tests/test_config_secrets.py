@@ -37,13 +37,14 @@ from kalinka_plugin_localfiles.config_model import (
 from kalinka_plugin_sdk.module_config import ModuleConfig
 from kalinka_plugin_sdk.plugin import PluginBase, PluginType
 from kalinka_server.config_model import KalinkaConfig
-from kalinka_server.config_overrides import apply_overrides_with_prefix
+from kalinka_server.config_overrides import apply_overrides_with_prefix, load_overrides
 from kalinka_server.config_schema_processor import build_presentation, build_values
 from kalinka_server.config_secrets import (
     REDACTED,
     credential_detector,
     is_private_path,
     loggable,
+    plugin_secret_writer,
     secret_values,
 )
 from kalinka_server.config_validation import (
@@ -142,15 +143,77 @@ def test_the_shipped_credentials_are_treated_as_such():
     )
     config.enricher.plugins.acoustid.api_key = SECRET
     config.enricher.plugins.acoustid.user_key = SECRET
+    config.enricher.plugins.acoustid.pending_link = SECRET
 
     known = _values(localfiles=config)
 
     assert SECRET not in json.dumps(known.values)
+    assert SECRET not in repr(config.enricher.plugins.acoustid)
+    assert not any(path.endswith("pending_link") for path in known.secrets_set)
     assert {
         "input_modules.localfiles.music_sources.nas.authentication.password",
         "input_modules.localfiles.enricher.plugins.acoustid.api_key",
         "input_modules.localfiles.enricher.plugins.acoustid.user_key",
     } <= known.secrets_set
+
+
+def test_a_plugin_saves_secrets_through_its_own_context(tmp_path, monkeypatch, log):
+    filename = str(tmp_path / "settings.json")
+    modules = PreparedModuleCollection(overrides_file=filename)
+    monkeypatch.setattr(_Plugin, "REQUIRES_SDK", ">=3,<4")
+    monkeypatch.setattr(modules, "_make_plugin_context", lambda name, cls, cfg: _Context(cfg))
+    overrides = {"input_modules.other.token": "unrelated"}
+    context = modules._prepare_entry("mod", _Plugin, overrides)["context"]
+    context.save_secrets({"login.password": SECRET, "token": "new-" + SECRET})
+
+    assert context.config.login.password == SECRET
+    assert context.config.token == "new-" + SECRET
+    assert load_overrides(filename) == overrides == {
+        "input_modules.mod.login.password": SECRET,
+        "input_modules.mod.token": "new-" + SECRET,
+        "input_modules.other.token": "unrelated",
+    }
+    assert SECRET not in (tmp_path / "settings.json").read_text()
+    assert SECRET not in log.text
+
+
+@pytest.mark.parametrize("path", ["input_modules.other.token", "port", "login.password"])
+def test_an_invalid_plugin_secret_write_changes_nothing(tmp_path, path, log):
+    config = _Config(token="original")
+    filename = tmp_path / "settings.json"
+    live = {}
+    save = plugin_secret_writer(config, "input_modules.mod.", live, str(filename))
+    with pytest.raises(ValueError) as error:
+        save({"token": SECRET, path: SECRET * 4})
+    assert SECRET not in str(error.value) + log.text
+    assert not filename.exists() and not live
+    assert config.token == "original"
+
+
+def test_a_missing_optional_group_rejects_the_whole_secret_write(tmp_path):
+    class OptionalLogin(BaseModel):
+        token: str = Field(default="", json_schema_extra=_PASSWORD)
+        login: _Login | None = None
+
+    config = OptionalLogin()
+    filename = tmp_path / "settings.json"
+    live = {}
+    save = plugin_secret_writer(config, "input_modules.mod.", live, str(filename))
+    with pytest.raises(ValueError):
+        save({"token": SECRET, "login.password": SECRET})
+    assert not config.token and not live and not filename.exists()
+
+
+def test_an_unsaved_plugin_secret_never_goes_live(tmp_path):
+    filename = tmp_path / "settings.json"
+    filename.write_text("broken")
+    live = {}
+    config = _Config()
+    save = plugin_secret_writer(config, "input_modules.mod.", live, str(filename))
+    with pytest.raises(OSError):
+        save({"token": SECRET})
+    assert not live and not config.token
+    assert filename.read_text() == "broken"
 
 
 def test_the_schema_does_not_carry_a_credential_s_default():

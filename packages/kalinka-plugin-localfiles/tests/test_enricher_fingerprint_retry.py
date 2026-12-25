@@ -169,6 +169,26 @@ def _minimal_config(tmp_path) -> LocalFilesConfig:
     return cfg
 
 
+@pytest.mark.asyncio
+async def test_disconnecting_leaves_rows_alone_until_the_source_returns(tmp_path):
+    cfg = _minimal_config(tmp_path)
+    await init_db(cfg.db_path)
+    keys = cfg.enricher.plugins.acoustid
+    keys.api_key, keys.user_key = "custom", "linked"
+    enricher = _enricher(cfg)
+    await enricher.retry_after_config_change()
+    await _seed_failed(cfg.db_path)
+    keys.user_key = ""
+    assert not await enricher.refresh_acoustid()
+    await _enricher(cfg).retry_after_config_change()
+    assert await _count_failed(cfg.db_path) == 5
+
+    keys.user_key = "reconnected"
+    assert await enricher.refresh_acoustid()
+    await enricher.retry_after_config_change()
+    assert await _count_failed(cfg.db_path) == 0
+
+
 def test_fingerprint_is_stable_for_identical_config(tmp_path):
     a = _enricher(_minimal_config(tmp_path)).compute_fingerprint()
     b = _enricher(_minimal_config(tmp_path)).compute_fingerprint()

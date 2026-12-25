@@ -22,6 +22,7 @@ from ..clustering.classify import strip_artist_prefix
 from ..worker_utils import nudge
 
 from .enricher_plugin import (
+    EnricherPlugin,
     EntityEnrichmentError,
     TransientEnrichmentError,
     has_real_cover,
@@ -186,7 +187,7 @@ class MetadataEnricher:
         self.db_manager = db_manager
         self.running = False
         self.lock = asyncio.Lock()
-        self.plugins = []
+        self.plugins: list[EnricherPlugin] = []
         self.entity_concurrency = max(1, config.enricher.concurrency)
         self.deferred_rows = 0
 
@@ -216,9 +217,8 @@ class MetadataEnricher:
         # Last of the identity sources: reading the audio is the expensive
         # answer, and only worth paying for when the cheap ones failed or
         # only had a filename to go on.
-        if config.enricher.plugins.acoustid.api_key:
-            logger.info("Loading AcoustIdPlugin")
-            self.plugins.append(AcoustIdPlugin(config, self.db_manager))
+        self._acoustid_position = len(self.plugins)
+        self._load_acoustid()
 
         # After the fetching sources, before the generator: it only fills
         # covers nothing else supplied, keyed by the MB release id.
@@ -244,6 +244,26 @@ class MetadataEnricher:
         logger.info(
             f"Loaded {len(self.plugins)} enrichment plugins: {[p.__class__.__name__ for p in self.plugins]}"
         )
+
+    def _load_acoustid(self, *, approved: bool = False) -> None:
+        if self.config.enricher.plugins.acoustid.lookup_key:
+            self.plugins.insert(
+                self._acoustid_position,
+                AcoustIdPlugin(self.config, self.db_manager, approved=approved),
+            )
+
+    async def refresh_acoustid(self) -> bool:
+        """Apply an account change between passes. Only approval needs another pass."""
+        previous = self.compute_fingerprint()
+        i = self._acoustid_position
+        if i < len(self.plugins) and isinstance(source := self.plugins[i], AcoustIdPlugin):
+            self.plugins.pop(i)
+            await source.close()
+        if not self.config.enricher.plugins.acoustid.lookup_key:
+            await self.db_manager.record_source_removal(previous, self.compute_fingerprint())
+            return False
+        self._load_acoustid(approved=True)
+        return True
 
     @property
     def _backoff(self) -> ServiceBackoff:
@@ -337,6 +357,27 @@ class MetadataEnricher:
             for p in self.plugins
         ]
         return json.dumps(components, sort_keys=True)
+
+    async def retry_after_config_change(self) -> None:
+        """Reopen failed rows only if the active sources or matching rules changed."""
+        try:
+            fingerprint = self.compute_fingerprint()
+            retried = await self.db_manager.reset_failed_for_fingerprint(fingerprint)
+            if retried is None:
+                logger.info(
+                    "Enrichment fingerprint unchanged; leaving FAILED rows as-is"
+                )
+            else:
+                logger.info(
+                    "Enrichment setup changed; reset %d previously-FAILED rows for "
+                    "retry: %d artists, %d albums, %d tracks",
+                    sum(retried.values()),
+                    retried["artists"],
+                    retried["albums"],
+                    retried["tracks"],
+                )
+        except Exception as e:
+            logger.warning(f"Failed-row retry reset skipped: {e}")
 
     async def start(self):
         """Start the enricher process for general enrichment"""
@@ -1185,33 +1226,7 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
 
     enricher_instance = MetadataEnricher(config, db_manager)
 
-    # One-time, *gated* retry of previously-FAILED rows. A plain restart
-    # no longer re-hammers MusicBrainz/Deezer for rows that will fail
-    # identically: FAILED rows are re-opened only when the enrichment
-    # fingerprint changed since the last run — i.e. a plugin was
-    # enabled/disabled/reordered, a plugin's ENRICHER_VERSION was bumped
-    # (new matcher code), or a match-affecting config field changed (an
-    # AcoustID key added, an MB threshold lowered). The first run after
-    # this ships has no stored fingerprint, so it resets once and then
-    # settles.
-    try:
-        fingerprint = enricher_instance.compute_fingerprint()
-        retried = await db_manager.reset_failed_for_fingerprint(fingerprint)
-        if retried is None:
-            logger.info(
-                "Enrichment fingerprint unchanged; leaving FAILED rows as-is"
-            )
-        else:
-            logger.info(
-                "Enrichment setup changed; reset %d previously-FAILED rows for "
-                "retry: %d artists, %d albums, %d tracks",
-                sum(retried.values()),
-                retried["artists"],
-                retried["albums"],
-                retried["tracks"],
-            )
-    except Exception as e:
-        logger.warning(f"Failed-row retry reset skipped: {e}")
+    await enricher_instance.retry_after_config_change()
 
     async def run_pass() -> Optional[float]:
         """Run one enrichment pass; returns seconds until deferred rows are
@@ -1260,7 +1275,11 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
                     logger.info("Stopping enricher task")
                     _shutdown_event.set()
                     break
-                elif command == "enrich":
+                elif command in ("enrich", "acoustid"):
+                    if command == "acoustid":
+                        if not await enricher_instance.refresh_acoustid():
+                            continue
+                        await enricher_instance.retry_after_config_change()
                     logger.debug("Manual enrichment triggered")
                     delay = await run_pass()
                     retry_at = None if delay is None else time.monotonic() + delay
