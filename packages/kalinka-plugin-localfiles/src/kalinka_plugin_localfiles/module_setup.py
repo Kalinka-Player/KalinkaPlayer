@@ -34,6 +34,7 @@ from .config_model import (
     LocalLocation,
     LocalSource,
     MusicSource,
+    SmbSource,
 )
 from .db_schema import init_db
 from .enricher.acoustid_keys import AcoustIdRefusal, clean_key
@@ -44,13 +45,14 @@ from .storage import (
     RootStatus,
     StorageResolver,
     build_resolver,
-    is_within,
     library_locations,
     parse,
     scheme_of,
     share_logins,
     source_location,
 )
+from .storage.adoption import SmbFolder, folder_status
+from .utils.mount_status import temporary_smb_path
 from .suggest import (
     LocalMountSuggester,
     RootSuggester,
@@ -400,6 +402,8 @@ def _judge_locations(
         if refusal is None:
             try:
                 root = str(parse(source_location(source)))
+                if isinstance(source, LocalSource) and temporary_smb_path(root):
+                    refusal = "location.path", "Add this folder from Drives & shares or enter its SMB address"
             except LocatorError as e:
                 refusal = "", str(e)
         if refusal is not None:
@@ -1244,14 +1248,14 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         target = self._target(location)
         if target is None:
             return None
-        roots = self._folder_sources()
-        return LocationStatus(
-            holds=any(is_within(target, root) for root in roots.values()),
-            library_empty=self._library_empty(),
-            removable=target in roots.values(),
-            # The server sets the module up again on the saved sources.
-            restart_required=False,
-        )
+        return folder_status(target, self._folder_sources().values(), self._library_empty())
+
+    def smb_folder(self, host: str, port: int, path: str) -> SmbFolder:
+        """Resolve a mounted subfolder against the native library roots."""
+        if self._context is None:
+            raise RuntimeError("Library is not ready")
+        sources = (s for s in self._context.config.music_sources if isinstance(s, SmbSource))
+        return SmbFolder(host, port, path, sources, self._library_empty())
 
     async def adopt_location(
         self, location: StorageLocation

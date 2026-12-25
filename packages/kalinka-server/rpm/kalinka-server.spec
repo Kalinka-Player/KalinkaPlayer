@@ -24,6 +24,8 @@ BuildRequires:  systemd-rpm-macros
 Requires:       python3 >= 3.11
 Requires:       python3-pip
 Suggests:       nfs-utils
+Suggests:       cifs-utils
+Suggests:       samba-client
 Suggests:       bluez >= 5.79
 Suggests:       bluez-alsa
 Suggests:       bluez-obexd >= 5.79

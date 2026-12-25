@@ -30,14 +30,15 @@ def source_location(source: MusicSource) -> str:
     so a misspelt one still becomes a root that says what is wrong with it."""
     if isinstance(source, LocalSource):
         return source.location.path
-    url = _share_url(source.location)
+    url = share_url(source.location)
     try:
         return str(parse(url))
     except LocatorError:
         return url
 
 
-def _share_url(location: SmbLocation) -> str:
+def share_url(location: SmbLocation) -> str:
+    """A share address without any login or account information."""
     host = location.host.strip()
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
@@ -61,13 +62,13 @@ def share_logins(config: LocalFilesConfig) -> dict[str, SmbCredentials]:
     """The login each share a music source names is read with, keyed by its
     location."""
     return {
-        source_location(source): _credentials(source)
+        source_location(source): credentials_for(source)
         for source in config.music_sources
         if isinstance(source, SmbSource)
     }
 
 
-def _credentials(source: SmbSource) -> SmbCredentials:
+def credentials_for(source: SmbSource) -> SmbCredentials:
     sign_in = source.authentication
     encrypt = source.options.require_encryption
     if isinstance(sign_in, AccountSignIn):

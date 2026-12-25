@@ -39,7 +39,7 @@ from kalinka_plugin_sdk.events import (
     RenderersChangedEvent,
 )
 from kalinka_plugin_sdk import paths
-from kalinka_plugin_sdk.storage import LibraryAdopter, StorageBacked
+from kalinka_plugin_sdk.storage import LibraryAdopter, StorageBacked, VolumeState
 
 from .config_model import KalinkaConfig, NfsMount
 from .config_route import register_config_routes
@@ -68,6 +68,7 @@ from .storage.devices import StorageDevices
 from .storage.manager import Adopter, StorageManager
 from .storage.nfs_discovery import NfsDiscovery
 from .storage.routes import register_storage_routes
+from .storage.smb_routes import register_network_routes
 from .config_secrets import secret_values
 from .content_route import register_content_route
 from .live_audio import register_live_audio_route
@@ -750,16 +751,24 @@ async def create_app(
         adopters=_adopters,
     )
     app.state.storage = storage
+
+    def _network_browsing() -> bool:
+        return config.storage.drives_enabled and not config.server.demo_mode and storage.can_mount()
+
     def _volume_of(path: str) -> str:
         location = storage.location_of(path)
         return location.volume_id if location is not None else ""
 
     drive_io = app.state.drive_io = DriveIO(lane_of=_volume_of)
+    storage.subscribe(
+        lambda volumes: drive_io.retain_volumes({v.id for v in volumes if v.state == VolumeState.MOUNTED})
+    )
     drives = DrivesModule(
         storage,
         paths.cache_dir(),
         enabled=lambda: config.storage.drives_enabled,
         io=drive_io,
+        network_browsing=_network_browsing,
     )
     app.state.drives = drives
     server_folders = ServerFolders(storage, drive_io)
@@ -1324,6 +1333,17 @@ async def create_app(
             return None
         return await module.storage_location(entity_id)
 
+    app.state.nfs_discovery = NfsDiscovery(
+        hosts=lambda: [r.host for r in config.storage.mounts if isinstance(r, NfsMount) and r.host]
+    )
+    devices = StorageDevices(
+        storage,
+        lambda: config.storage,
+        app.state.nfs_discovery,
+        saving_through(app.state.apply_config_changes),
+    )
+    register_device_routes(app, devices)
+    register_network_routes(app, storage, devices, app.state.nfs_discovery, _network_browsing, drives.volume_item)
     register_storage_routes(
         app,
         storage,
@@ -1331,18 +1351,7 @@ async def create_app(
         current_value=app.state.config_value,
         apply_changes=app.state.apply_config_changes,
         list_folders=server_folders.list,
-    )
-    app.state.nfs_discovery = NfsDiscovery(
-        hosts=lambda: [r.host for r in config.storage.mounts if isinstance(r, NfsMount) and r.host]
-    )
-    register_device_routes(
-        app,
-        StorageDevices(
-            storage,
-            lambda: config.storage,
-            app.state.nfs_discovery,
-            saving_through(app.state.apply_config_changes),
-        ),
+        devices=devices,
     )
     register_power_off_timer_route(
         app, app.state.box_power_off_timer, player_context.playqueue
@@ -1360,7 +1369,10 @@ async def create_app(
                 **app.state.plugin_operations.capabilities(),
                 "enabled": app.state.config.server.plugin_catalog_enabled,
             },
-            "storage": {"volumes": True, "mounts": True, "adopt": True, "folders": True, "devices": True},
+            "storage": {
+                "volumes": True, "mounts": True, "adopt": True, "folders": True, "devices": True,
+                "smb": _network_browsing(),
+            },
             "queue": {
                 "keep_playing": app.state.config.queue.keep_playing,
                 "similar": True,

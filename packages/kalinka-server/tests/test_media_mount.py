@@ -690,3 +690,67 @@ def test_the_media_root_is_the_one_the_server_watches():
     from kalinka_plugin_sdk.mounts import KALINKA_MEDIA_ROOT
 
     assert _load().MEDIA_ROOT == KALINKA_MEDIA_ROOT
+
+
+_SMB = {"id": "smb-" + "a" * 32, "action": "mount", "fstype": "cifs", "port": 445, "source": "//nas/Music/Jazz"}
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_cifs_mount_has_a_short_lived_private_login_and_only_tunes_its_own_device(box, monkeypatch, failure):
+    helper = box.module
+    bdi = box.root / "bdi"
+    old = bdi / "cifs-1" / "read_ahead_kb"
+    old.parent.mkdir(parents=True)
+    old.write_text("1024")
+    new = bdi / "cifs-2" / "read_ahead_kb"
+    monkeypatch.setattr(helper, "SYS_CLASS_BDI", str(bdi))
+    login = b"username=listener\npassword=private-test-value\n"
+    monkeypatch.setattr(helper, "_smb_login", lambda _: login)
+    files = []
+
+    def mount(source, target, fstype, options, block):
+        assert source == "//nas/Music/Jazz" and fstype == "cifs" and block
+        assert {"ro", "nodev", "nosuid", "noexec", "nosharesock"} <= set(options)
+        assert "listener" not in repr(options) and "private-test-value" not in repr(options)
+        filename, = [Path(o.partition("=")[2]) for o in options if o.startswith("credentials=")]
+        files.append(filename)
+        assert filename.read_bytes() == login and filename.stat().st_mode & 0o777 == 0o600
+        if failure:
+            raise helper.Refused("private-test-value")
+        new.parent.mkdir()
+        new.write_text("4096")
+
+    monkeypatch.setattr(helper, "_systemd_mount", mount)
+    if failure:
+        with pytest.raises(helper.Refused, match="Cannot open SMB share") as err:
+            helper.apply(_SMB)
+        assert "private-test-value" not in str(err.value)
+    else:
+        helper.apply(_SMB)
+        assert new.read_text() == "64"
+    assert old.read_text() == "1024"
+    assert len(files) == 1 and not files[0].exists()
+
+
+@pytest.mark.parametrize("change", [
+    {"id": "usb"}, {"source": "//nas/Music,rw"}, {"source": "//nas/Music/../Private"},
+    {"source": "//name@nas/Music"}, {"port": True}, {"port": 65536}, {"options": ["rw"]},
+])
+def test_cifs_helper_refuses_unsafe_mount_parameters(box, change):
+    with pytest.raises(box.module.Refused, match="SMB"):
+        box.module.apply(_SMB | change)
+    assert not box.calls
+
+
+def test_helper_reclaims_only_old_one_use_smb_results(box):
+    expired = "smb-" + "0" * 32
+    current = "smb-" + "1" * 32
+    for key in (expired, current, "rec_nas"):
+        box.request(key, action="unmount")
+    box.module.apply_requests()
+    results = box.root / "run/results"
+    for key in (expired, "rec_nas"):
+        os.utime(results / f"{key}.json", (0, 0))
+    box.module.apply_requests()
+    assert not (results / f"{expired}.json").exists()
+    assert box.result(current)["ok"] and box.result("rec_nas")["ok"]

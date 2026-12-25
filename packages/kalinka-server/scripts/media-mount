@@ -21,9 +21,11 @@ import json
 import os
 import pwd
 import re
+import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 MEDIA_ROOT = "/media/kalinka"
@@ -35,6 +37,7 @@ FSTAB = "/etc/fstab"
 MOUNTINFO = "/proc/self/mountinfo"
 SWAPS = "/proc/swaps"
 DEV_BY_UUID = "/dev/disk/by-uuid"
+SYS_CLASS_BDI = "/sys/class/bdi"
 SYS_CLASS_BLOCK = "/sys/class/block"
 SYS_DEV_BLOCK = "/sys/dev/block"
 SERVICE_USER = "kalusr"
@@ -73,6 +76,7 @@ _ALWAYS = ("nosuid", "nodev", "noexec")
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 #: ``<sequence>.<volume id>.json``: the sequence orders the requests.
+_SMB_ID = re.compile(r"smb-[0-9a-f]{32}")
 _REQUEST_NAME = re.compile(r"^([0-9]{1,20})\.([A-Za-z0-9][A-Za-z0-9_-]{0,63})\.json$")
 #: The GPT type of an EFI system partition, which firmware boots from.
 _ESP_TYPE = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
@@ -177,14 +181,18 @@ def _limit_read_ahead(device: str) -> None:
     leaving a shorter one as it is. A disk whose knob cannot be read or set
     is mounted all the same."""
     knob = os.path.join(SYS_CLASS_BLOCK, _disk(_name_of(device)), "queue", "read_ahead_kb")
+    _cap_read_ahead(knob, MAX_READ_AHEAD_KB)
+
+
+def _cap_read_ahead(knob: str, limit: int) -> None:
     try:
         with open(knob, encoding="ascii") as f:
             current = int(f.read())
-        if current > MAX_READ_AHEAD_KB:
+        if current > limit:
             with open(knob, "w", encoding="ascii") as f:
-                f.write(str(MAX_READ_AHEAD_KB))
+                f.write(str(limit))
     except (OSError, ValueError) as error:
-        print(f"{device}: read-ahead left as it is: {error}", file=sys.stderr)
+        print(f"{knob}: read-ahead left as it is: {error}", file=sys.stderr)
 
 
 def _system_disks() -> set:
@@ -292,6 +300,8 @@ def _systemd_mount(source: str, target: str, fstype: str, options: list, block: 
         command, capture_output=True, text=True, timeout=REQUEST_TIMEOUT_S
     )
     if result.returncode != 0:
+        if fstype == "cifs":
+            raise Refused("SMB mount failed")
         raise Refused(
             _mount_said(target, started)
             or result.stderr.strip()
@@ -496,6 +506,58 @@ def _unmount(target: str) -> None:
         raise Refused(result.stderr.strip() or f"could not unmount {target}")
 
 
+def _smb_login(volume_id: str) -> bytes:
+    with socket.socket(socket.AF_UNIX) as channel:
+        channel.settimeout(3)
+        channel.connect(os.path.join(REQUESTS_DIR, f".{volume_id}.sock"))
+        with channel.makefile("rb") as stream:
+            login = stream.read(MAX_REQUEST_BYTES + 1)
+    if len(login) > MAX_REQUEST_BYTES or not re.fullmatch(
+        rb"username=[^\r\n\0]+\npassword=[^\r\n\0]*\n", login
+    ):
+        raise Refused("Invalid SMB sign-in")
+    return login
+
+
+def _cifs_devices() -> set:
+    try:
+        return {name for name in os.listdir(SYS_CLASS_BDI) if name.startswith("cifs-")}
+    except OSError:
+        return set()
+
+
+def _mount_smb(request: dict, target: str) -> None:
+    source = request.get("source")
+    port = request.get("port")
+    if not _SMB_ID.fullmatch(request["id"]) or request.get("options"):
+        raise Refused("SMB mount not allowed")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise Refused("Invalid SMB port")
+    if not isinstance(source, str) or not source.startswith("//") or any(c in source for c in ",\\\n\r\0"):
+        raise Refused("Invalid SMB source")
+    host, _, path = source[2:].partition("/")
+    if not _NFS_HOST.fullmatch(host) or any(p.strip() in ("", ".", "..") for p in path.split("/")):
+        raise Refused("Invalid SMB share")
+    uid, gid = _service_ids()
+    options = mount_options("cifs") + [
+        f"port={port}", f"uid={uid}", f"gid={gid}", "file_mode=0400", "dir_mode=0500",
+        "nosharesock", "bsize=65536",
+    ]
+    try:
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(RESULTS_DIR)) as login:
+            login.write(_smb_login(request["id"]))
+            login.flush()
+            options.append(f"credentials={login.name}")
+            before = _cifs_devices()
+            _systemd_mount(source, target, "cifs", options, block=True)
+        # CIFS rejects rasize below 1 MiB. Only tune an unambiguous new device.
+        added = _cifs_devices() - before
+        if len(added) == 1:
+            _cap_read_ahead(os.path.join(SYS_CLASS_BDI, added.pop(), "read_ahead_kb"), 64)
+    except (OSError, Refused, subprocess.SubprocessError):
+        raise Refused("Cannot open SMB share. Check access and the share name.") from None
+
+
 def apply(request: dict) -> None:
     action = request.get("action")
     target = target_for(str(request.get("id", "")))
@@ -503,6 +565,9 @@ def apply(request: dict) -> None:
         if mounted_at(target) is not None:
             return
         fstype = request.get("fstype")
+        if fstype == "cifs":
+            _mount_smb(request, target)
+            return
         options = _checked_options(request.get("options", ["ro"]))
         if fstype in NETWORK_FILESYSTEMS:
             source = _nfs_source(request.get("source"))
@@ -590,11 +655,25 @@ def _discard(path: str) -> None:
         pass
 
 
+def _expire_smb_results() -> None:
+    """One-use mount ids leave a result even if Core exits before reading it."""
+    cutoff = time.time() - 3600
+    try:
+        with os.scandir(RESULTS_DIR) as results:
+            for result in results:
+                key, extension = os.path.splitext(result.name)
+                if extension == ".json" and _SMB_ID.fullmatch(key) and result.stat(follow_symlinks=False).st_mtime < cutoff:
+                    os.unlink(result.path)
+    except OSError:
+        pass
+
+
 def apply_requests() -> int:
     try:
         names = sorted(n for n in os.listdir(REQUESTS_DIR) if not n.startswith("."))
     except FileNotFoundError:
         return 0
+    _expire_smb_results()
     for name in names:
         path = os.path.join(REQUESTS_DIR, name)
         named = _REQUEST_NAME.match(name)

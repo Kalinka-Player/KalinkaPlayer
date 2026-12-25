@@ -48,9 +48,14 @@ def generate_album_id(album_title: str, album_folder: str) -> str:
     return f"album_{hashlib.md5(payload).hexdigest()[:16]}"
 
 
-def generate_track_id(file_path: str) -> str:
-    """Stable track ID derived from the file path."""
-    return f"track_{hashlib.md5(file_path.encode('utf-8')).hexdigest()[:16]}"
+def generate_track_id(file_path: str, nth: int = 0) -> str:
+    """Stable track ID derived from the file path.
+
+    @param nth Which of the path's IDs to give, as a file renamed since
+        still has the one it was given there.
+    """
+    key = f"{file_path}\0{nth}" if nth else file_path
+    return f"track_{hashlib.md5(key.encode('utf-8')).hexdigest()[:16]}"
 
 
 def generate_playlist_id(name: str, created_by: str) -> str:

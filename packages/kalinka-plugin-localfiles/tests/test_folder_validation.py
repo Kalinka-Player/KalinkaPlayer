@@ -209,6 +209,8 @@ class TestHowASourceIsWritten:
             (_share(username=""), "authentication.username", "name the account"),
             (_share(encrypt=True), "options.require_encryption", "a guest cannot"),
             (_local(""), "location.path", "name the folder"),
+            (_local("/media/kalinka/smb-" + "a" * 32), "location.path", "Drives & shares"),
+            (_local("/media/kalinka/smb-" + "a" * 32 + "/Jazz"), "location.path", "Drives & shares"),
             (_local("smb://nas/music"), "location.path", "on this streamer"),
             (_local(r"\\nas\music"), "location.path", "on this streamer"),
         ],

@@ -6,7 +6,7 @@ import asyncio
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import Callable, Optional, Sequence, TypeVar
+from typing import Any, Callable, Optional, Sequence, TypeVar
 
 from kalinka_plugin_sdk.inputmodule import SourceUnavailableError
 
@@ -47,7 +47,7 @@ class DriveIO:
                 )
         return pool
 
-    async def run(self, fn: Callable[..., T], *args, at: str, timeout: Optional[float] = None) -> T:
+    async def run(self, fn: Callable[..., T], *args: Any, at: str, timeout: Optional[float] = None) -> T:
         """``fn(*args)`` on the threads of the volume ``at`` is on.
 
         @raise SourceUnavailableError When it has not answered in ``timeout``,
@@ -70,6 +70,13 @@ class DriveIO:
         for future in waiting:
             future.cancel()
         return [f.result() if f in done else None for f in futures]
+
+    def retain_volumes(self, mounted: set[str]) -> None:
+        """Retire vanished volumes once their already submitted reads finish."""
+        with self._lock:
+            retired = [self._pools.pop(key) for key in self._pools.keys() - mounted - {""}]
+        for pool in retired:
+            pool.shutdown(wait=False)
 
     def close(self) -> None:
         with self._lock:

@@ -1503,6 +1503,18 @@ class FileIndexer:
         storage = self.storage.for_path(path)
         return await asyncio.to_thread(storage.is_gone, path)
 
+    async def _file_id_for(self, path: str) -> str:
+        """The id of the file recorded at ``path``; for one not recorded yet,
+        the first of the path's ids that no file still in place has."""
+        recorded = await self.db_manager.file_id_at_path(path)
+        if recorded:
+            return recorded
+        for nth in itertools.count():
+            file_id = generate_track_id(path, nth)
+            holder = await self.db_manager.path_of_file(file_id)
+            if holder is None or await self._path_gone(holder):
+                return file_id
+
     async def _missing_elsewhere(self, paths: List[str]) -> int:
         """About how many of ``paths``, a source's tracks an incremental
         cleanup was not asked about, are gone as well: as large a share of
@@ -1755,6 +1767,7 @@ class FileIndexer:
                     f"File moved: {known['current_path']} -> {file_path}"
                 )
                 await self.db_manager.move_track(known["file_id"], file_path)
+                known_path = True
                 existing_track = await self.db_manager.get_track_by_path(
                     file_path
                 )
@@ -1835,13 +1848,16 @@ class FileIndexer:
         metadata["modified_time"] = modified_time
         metadata["last_updated"] = int(time.time())
 
-        file_id = (
-            (existing_track["cue_file_id"] or existing_track["id"])
-            if existing_track else generate_track_id(file_path)
-        )
-        if existing_track is None and metadata.get("segments"):
-            # A renamed image can reappear after its sheet was temporarily removed.
-            file_id = await self.db_manager.file_id_at_path(file_path) or file_id
+        if existing_track:
+            file_id = existing_track["cue_file_id"] or existing_track["id"]
+        else:
+            file_id = generate_track_id(file_path)
+            if (
+                known_path
+                or file_path in indexed.trackless_paths
+                or file_id in indexed.renamed_ids
+            ):
+                file_id = await self._file_id_for(file_path)
         old_ids = {existing_track["id"]} if existing_track else set()
         prior_segments = {}
         image_changed = False

@@ -154,6 +154,108 @@ async def test_a_file_known_at_two_paths_is_not_moved_onto_itself(indexer):
 
 
 @pytest.mark.asyncio
+async def test_a_renamed_file_that_left_returns_under_its_identity(indexer):
+    """The id comes from the first path, so the one generated from the path
+    the file returns at is another, and that path is still recorded."""
+    fi, music, config = indexer
+    old = music / "Album" / "old name.flac"
+    _flac(old, title="T", artist="A", album="X")
+    track_id = (await fi.process_file(str(old)))["tracks"]
+    new = music / "Album" / "new name.flac"
+    os.rename(old, new)
+    await fi.process_file(str(new))
+    before = await _row(config, "SELECT * FROM library_file")
+
+    await fi.db_manager.delete_track(track_id)
+    result = await fi.process_file(str(new))
+
+    assert result["tracks"] == track_id
+    t = await _row(config, "SELECT * FROM tracks")
+    assert (t["id"], t["file_path"]) == (track_id, str(new))
+    assert await _row(config, "SELECT * FROM library_file") == before
+
+
+@pytest.mark.asyncio
+async def test_a_file_renamed_to_the_name_of_a_removed_one_keeps_identity(indexer):
+    fi, music, config = indexer
+    removed = music / "Album" / "song.flac"
+    _flac(removed, title="Old rip", artist="A", album="X")
+    id_removed = (await fi.process_file(str(removed)))["tracks"]
+    better = music / "Album" / "song (new rip).flac"
+    _flac(better, title="New rip", artist="A", album="X")
+    id_better = (await fi.process_file(str(better)))["tracks"]
+
+    os.remove(removed)
+    await fi.db_manager.delete_track(id_removed)
+    os.rename(better, removed)
+    await fi.process_file(str(removed))
+
+    t = await _row(config, "SELECT * FROM tracks")
+    assert (t["id"], t["file_path"]) == (id_better, str(removed))
+    files = await _row(
+        config, "SELECT COUNT(*) c, MAX(file_id) id, MAX(current_path) path FROM library_file"
+    )
+    assert files == {"c": 1, "id": id_better, "path": str(removed)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("renamed_one_removed", [False, True])
+async def test_a_file_saved_under_a_renamed_ones_old_name_gets_its_own_identity(
+    indexer, renamed_one_removed
+):
+    fi, music, config = indexer
+    path = music / "Album" / "song.flac"
+    ids = {}
+    for name in ("first", "second", "third"):
+        _flac(path, title=name, artist="A", album="X")
+        ids[name] = (await fi.process_file(str(path)))["tracks"]
+        await _enrich(config, ids[name])
+        kept_at = music / "Album" / f"{name}.flac"
+        os.rename(path, kept_at)
+        await fi.process_file(str(kept_at))
+        if renamed_one_removed:
+            await fi.db_manager.delete_track(ids[name])
+
+    assert len(set(ids.values())) == 3
+    for name, track_id in ids.items():
+        kept_at = str(music / "Album" / f"{name}.flac")
+        file = await _row(config, "SELECT * FROM library_file WHERE file_id=?", (track_id,))
+        assert file["current_path"] == kept_at
+        t = await _row(config, "SELECT * FROM tracks WHERE id=?", (track_id,))
+        if renamed_one_removed:
+            assert t is None
+        else:
+            assert (t["title"], t["file_path"], t["mbid"]) == (name, kept_at, "rec-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("track_removed", [False, True])
+async def test_a_renamed_file_back_at_its_first_name_changed_keeps_identity(
+    indexer, track_removed
+):
+    """Retagged on the way back, or restored from a backup, it is not
+    recognised as the file that was renamed."""
+    fi, music, config = indexer
+    first, second = music / "Album" / "song.flac", music / "Album" / "song2.flac"
+    _flac(first, title="T", artist="A", album="X")
+    track_id = (await fi.process_file(str(first)))["tracks"]
+    os.rename(first, second)
+    await fi.process_file(str(second))
+
+    os.remove(second)
+    if track_removed:
+        await fi.db_manager.delete_track(track_id)
+    _flac(first, title="T, retagged and longer", artist="A", album="X")
+    result = await fi.process_file(str(first))
+
+    assert result["tracks"] == track_id
+    t = await _row(config, "SELECT * FROM tracks")
+    assert (t["id"], t["file_path"]) == (track_id, str(first))
+    file = await _row(config, "SELECT * FROM library_file")
+    assert (file["file_id"], file["current_path"]) == (track_id, str(first))
+
+
+@pytest.mark.asyncio
 async def test_a_storage_without_file_identity_never_re_points_a_row(indexer):
     """Move detection needs an identity it can trust. A storage that reports
     none — a share whose server supplies no file index — must fall back to

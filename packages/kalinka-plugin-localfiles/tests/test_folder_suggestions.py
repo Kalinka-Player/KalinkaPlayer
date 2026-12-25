@@ -61,6 +61,12 @@ class _Discovery:
 
 
 class TestDrivesOnThisMachine:
+    def test_temporary_share_paths_are_not_local_library_roots(self):
+        root = "/media/kalinka/smb-" + "f" * 32
+        offered = _offered(MOUNTINFO + f"37 25 0:88 / {root} ro - cifs //nas/jazz ro\n")
+        assert root not in offered
+        assert "/mnt/nas" in offered
+
     def test_a_disk_where_removable_media_lands_is_offered(self):
         assert _offered()["/media/usb0"] == "vfat · /dev/sda1"
 
