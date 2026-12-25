@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -216,18 +217,28 @@ func TestDashboardHistory(t *testing.T) {
 	}
 }
 
-func TestOldSamplesAgeOut(t *testing.T) {
+func TestCPUAverageFollowsAChangeWithinFifteenSeconds(t *testing.T) {
 	b := stage(t)
 	c := newCollector(b)
-	start := time.Unix(10_000, 0)
-	for i := range 30 {
-		b.write("sys/fs/cgroup/system.slice/kalinka.service/cpu.stat", "usage_usec "+strconv.Itoa(1000000*(i+1))+"\n")
-		c.Sample(start.Add(time.Duration(i) * 5 * time.Second))
+	now, used := time.Unix(10_000, 0), 1_000_000
+	// Five seconds on two processors, as uneven as a real ticker.
+	sample := func(cpu time.Duration, late time.Duration) float64 {
+		used += int(cpu.Microseconds())
+		now = now.Add(5 * time.Second)
+		b.write("sys/fs/cgroup/system.slice/kalinka.service/cpu.stat", "usage_usec "+strconv.Itoa(used)+"\n")
+		c.Sample(now.Add(late))
+		if got := c.Snapshot(context.Background()).Services[0].CPUPercent; got != nil {
+			return math.Round(*got)
+		}
+		return -1
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if n := len(c.series["kalinka.service"]); n > 14 {
-		t.Fatalf("kept %d samples for a one-minute window", n)
+	for i := range 20 {
+		sample(3*time.Second, time.Duration(i%2)*time.Millisecond)
+	}
+	for i, want := range []float64{20, 10, 0, 0} {
+		if got := sample(0, time.Duration(i%2)*time.Millisecond); got != want {
+			t.Fatalf("CPU %d s after the service went idle = %v, want %v", 5*(i+1), got, want)
+		}
 	}
 }
 

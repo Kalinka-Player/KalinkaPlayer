@@ -55,7 +55,7 @@ type Host struct {
 
 // Service is one systemd unit. Memory is the proportional set size across its
 // processes, so pages they share count once; CPUPercent is its share of the
-// whole machine over the last minute.
+// whole machine over the last fifteen seconds.
 type Service struct {
 	Unit       string   `json:"unit"`
 	State      string   `json:"state"`
@@ -81,7 +81,6 @@ type Collector struct {
 	root      string
 	unitState func(context.Context, string) (string, error)
 	hostname  func() (string, error)
-	window    time.Duration
 
 	mu      sync.Mutex
 	series  map[string][]sample
@@ -94,7 +93,7 @@ type Collector struct {
 // New reads the box under root ("/" in production). unitState reports a
 // unit's systemd ActiveState.
 func New(root string, unitState func(context.Context, string) (string, error)) *Collector {
-	return &Collector{root: root, unitState: unitState, hostname: os.Hostname, window: time.Minute, series: map[string][]sample{}}
+	return &Collector{root: root, unitState: unitState, hostname: os.Hostname, series: map[string][]sample{}}
 }
 
 func (c *Collector) path(p string) string { return filepath.Join(c.root, p) }

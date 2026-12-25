@@ -68,7 +68,7 @@ links to progress or logs when available.
   and plugin SDK versions.
 
 The service table shows each unit's share of total CPU capacity averaged
-over the last minute. Memory uses the proportional set size (PSS) across
+over the last 15 seconds. Memory uses the proportional set size (PSS) across
 the unit's processes, falling back to resident memory where PSS is unavailable.
 
 The package list comes from dpkg's database. Supervisor also looks for
@@ -336,7 +336,8 @@ and failed shutdowns are retried on the next five-second tick.
 exist. Memory is in bytes and CPU in percent of the whole streamer.
 `history` holds up to 36 five-second samples in
 memory, oldest first, each with `cpu_percent` for that interval and
-`temperature_c`. The host and service CPU averages still cover one minute.
+`temperature_c`. The host and service CPU averages cover the last
+15 seconds.
 
 An action's body names the streamer. On a streamer with Core it is
 `{"server_id": "<id from /info>"}`, and may add the `renderer_id` too. On a
