@@ -44,6 +44,7 @@ from ..transcoded_audio import (
     FragmentClient,
     FragmentsUnavailable,
     FragmentsUnsupported,
+    takes_disc_image,
 )
 from ..worker_utils import (
     configure_worker_logging,
@@ -225,7 +226,9 @@ class EmbeddingWorker:
     def _transcoder_available(self) -> bool:
         return self._transcoded is not None and self._transcoded.available
 
-    def _embed_transcoded(self, file_path: str, duration_s: float) -> Optional[bytes]:
+    def _embed_transcoded(
+        self, file_path: str, segment: Optional[CueSegment], duration_s: float
+    ) -> Optional[bytes]:
         """Compute the embedding from fragments the transcoder decodes.
 
         @return None when the audio cannot be embedded.
@@ -236,7 +239,7 @@ class EmbeddingWorker:
 
         t0 = time.monotonic()
         fragments = sampled_fragments(
-            duration_s, partial(self._transcoded.read, file_path)
+            duration_s, partial(self._transcoded.read, file_path, segment)
         )
         vec = self._clap.embed_fragments(fragments, file_path)
         return self._finished(vec, t0)
@@ -260,7 +263,7 @@ class EmbeddingWorker:
 
         The transcoder decodes it if there is one, and for a file nothing
         here can decode it is the only way. For any other file libsndfile
-        stands in, which also takes the tracks of a disc image and those of
+        stands in, which also takes the tracks of a raw disc image and those of
         unknown length, whose fragments could not be placed.
 
         The file is opened through its storage and the stream handed to the
@@ -277,13 +280,16 @@ class EmbeddingWorker:
         if not self._audio_available:
             return None
         only_transcoded = analysis_refusal(file_path) is not None
-        if segment is None and (only_transcoded or duration_s > 0):
+        cue = CueSegment.decode(segment) if segment else None
+        if cue is not None:
+            duration_s = cue.duration_s if takes_disc_image(file_path) else 0.0
+        if only_transcoded or duration_s > 0:
             if self._transcoded is not None:
                 try:
                     # Opened by our own login first: it does not send again one
                     # the server refused, and the transcoder would.
                     self.storage.for_path(file_path).stat(file_path)
-                    return self._embed_transcoded(file_path, duration_s)
+                    return self._embed_transcoded(file_path, cue, duration_s)
                 except (FragmentsUnavailable, FragmentsUnsupported, OSError) as e:
                     if only_transcoded:
                         raise
@@ -294,8 +300,8 @@ class EmbeddingWorker:
             t0 = time.monotonic()
             storage = self.storage.for_path(file_path)
             stream = (
-                CueWave(CueSegment.decode(segment), open_pcm(storage, file_path))
-                if segment else storage.open(file_path)
+                CueWave(cue, open_pcm(storage, file_path))
+                if cue else storage.open(file_path)
             )
             with stream as audio:
                 vec = self._clap.get_audio_embedding(audio)

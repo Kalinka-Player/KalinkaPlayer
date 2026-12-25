@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 #include <iterator>
 #include <memory>
+#include <string_view>
 
 class MockAudioGraphOutputNode : public AudioGraphOutputNode {
 public:
@@ -486,4 +487,66 @@ TEST_F(Mp3StreamDecoderTest, AFormatFailureBeforeTheIndexedEndStillErrors) {
   ASSERT_TRUE(decoder->getState().error);
   EXPECT_NE(decoder->getState().error->message.find("MP3 decode failure"),
             std::string::npos);
+}
+
+namespace {
+/// Counts what is read of a file, however it is sought.
+class CountingInput : public container_test::BytesInput {
+public:
+  using BytesInput::BytesInput;
+  size_t taken = 0;
+  size_t read(void *dest, size_t n) override {
+    const auto count = BytesInput::read(dest, n);
+    taken += count;
+    return count;
+  }
+};
+
+std::vector<uint8_t> repeated(const std::vector<uint8_t> &audio, size_t times) {
+  std::vector<uint8_t> file;
+  for (size_t i = 0; i < times; ++i)
+    file.insert(file.end(), audio.begin(), audio.end());
+  return file;
+}
+
+/// The fixture's Info frame, stating @p frames, for other audio to follow.
+std::vector<uint8_t> infoFrame(uint32_t frames) {
+  const auto file = mp3Fixture();
+  std::vector<uint8_t> info(file.begin(),
+                            file.end() - long(withoutInfoFrame().size()));
+  const std::string_view name = "Info";
+  const auto tag = std::ranges::search(info, name).begin();
+  EXPECT_NE(tag, info.end());
+  for (int i = 0; i < 4; ++i)
+    tag[8 + i] = uint8_t(frames >> (24 - 8 * i));
+  return info;
+}
+} // namespace
+
+TEST_F(Mp3StreamDecoderTest, AnEstimatedSeekReadsNothingBeforeItsPlace) {
+  constexpr size_t kTimes = 60, kRate = 44100, kFrame = 4;
+  const auto once = withoutInfoFrame();
+  const auto audio = repeated(once, kTimes);
+  auto tagged = infoFrame(uint32_t(frameOffsets(once).size() * kTimes));
+  tagged.insert(tagged.end(), audio.begin(), audio.end());
+
+  for (const auto &file : {audio, tagged}) {
+    SCOPED_TRACE(file.size());
+    const auto whole = codecPcm(file).size() / kFrame;
+    const auto start = whole * 3 / 4;
+    Mp3StreamDecoder decoder(1, 16384, start * 1000 / kRate,
+                             Mp3Seek::Estimated);
+    auto source = std::make_shared<CountingInput>(file);
+    decoder.connectTo(source);
+    const auto left = container_test::drain(decoder).size() / kFrame;
+
+    EXPECT_EQ(decoder.getState().state, AudioGraphNodeState::FINISHED);
+    EXPECT_NEAR(double(left), double(whole - start), kRate / 5);
+    // A quarter of it is played, and one look at the start finds its format.
+    EXPECT_LT(source->taken, file.size() / 4 + 160 * 1024);
+    const auto info = *decoder.getState().streamInfo;
+    EXPECT_TRUE(info.sizeEstimated);
+    EXPECT_NEAR(double(info.streamSize), double(whole), kRate / 5);
+    decoder.disconnect(source);
+  }
 }

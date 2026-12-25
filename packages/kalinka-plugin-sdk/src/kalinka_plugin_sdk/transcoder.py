@@ -72,6 +72,9 @@ class TranscodeSource:
     frame_range: Optional[tuple[int, int, int]] = None
     #: Who an smb share is read as; None for a guest.
     account: Optional[SmbAccount] = None
+    #: Near the offset will do, where that spares reading the whole source to
+    #: find the exact place: in an MP3.
+    approximate_start: bool = False
 
 
 @dataclass(frozen=True)

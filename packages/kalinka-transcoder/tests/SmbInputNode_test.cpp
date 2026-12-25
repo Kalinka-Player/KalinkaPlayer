@@ -108,6 +108,13 @@ TEST_F(SmbShare, SeeksInBothDirectionsAndPastTheEnd) {
   EXPECT_TRUE(drain(node).pcm.empty());
 }
 
+TEST_F(SmbShare, HoldsNoMoreThanItsReadAhead) {
+  constexpr size_t kReadAhead = 64 * 1024;
+  SmbInputNode node(1, uri("music", "dir with ü%20.bin"), account, kReadAhead);
+  EXPECT_EQ(node.waitForDataFor({}, 1s, content.size()), kReadAhead);
+  EXPECT_EQ(drain(node).pcm, content);
+}
+
 TEST_F(SmbShare, AWrongPasswordOrPathIsAnErrorThatKeepsThePassword) {
   const SmbCredentials wrong{"kalinka", "not-the-password", ""};
   SmbInputNode refused(1, uri("music", "dir with ü%20.bin"), wrong);

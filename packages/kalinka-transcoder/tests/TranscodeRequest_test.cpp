@@ -31,6 +31,7 @@ TEST(TranscodeRequest, CarriesWhatWasAskedFor) {
   range.set_end_frame(20);
   range.set_sample_rate_hz(44100);
   open.mutable_source()->set_length_ms(10000);
+  open.mutable_source()->set_approximate_start(true);
   open.mutable_source()->mutable_smb()->set_username("me");
   open.mutable_source()->mutable_smb()->set_password("secret");
   open.mutable_output()->set_media_type("audio/wav");
@@ -44,6 +45,7 @@ TEST(TranscodeRequest, CarriesWhatWasAskedFor) {
   EXPECT_EQ(request->format, AudioFormat::FormatFlac);
   EXPECT_EQ(request->startOffsetMs, 1500u);
   EXPECT_EQ(request->lengthMs, 10000u);
+  EXPECT_TRUE(request->approximateStart);
   EXPECT_EQ(request->range->end, 20u);
   EXPECT_EQ(request->smb.password, "secret");
   EXPECT_EQ(request->output.codec, OutputCodec::Wav);

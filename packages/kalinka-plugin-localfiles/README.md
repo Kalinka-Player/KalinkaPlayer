@@ -138,15 +138,15 @@ reads every such file once more.
 A raw AAC file is indexed when it holds AAC-LC or HE-AAC in ADTS frames from
 its start, or from the end of the ID3v2 tag it may begin with, which supplies
 its tags and artwork. Anything else named `.aac`, such as an MP3, is left out
-with a warning. Neither MP4 nor raw AAC audio is analysed for audio
-embeddings, since libsndfile cannot decode it; those jobs fail once, without
-retrying, and metadata/text embeddings remain available.
+with a warning.
 
 WAV indexing reads ID3 tags and artwork, duration, sample rate and PCM
 precision, including the valid bit count in extensible headers. Integer
 16/24/32-bit and IEEE float 32/64-bit mono/stereo WAVs are accepted. Unsupported
 encodings are left out. Untagged WAVs use the existing filename, folder and
 cue-sheet metadata fallback.
+
+A track's audio embedding is made from up to three ten-second fragments. While the server's transcoder is running, it decodes them, straight from the file or the share, and reads little more than the fragments themselves. Without it the plugin decodes them itself with libsndfile, which cannot read MP4, raw AAC, Musepack or DSD: those tracks have only metadata/text embeddings until a transcoder is there. The plugin always reads a raw BIN image itself.
 
 A sibling CUE sheet can describe individual tracks in a raw CD audio BIN or
 a decodable disc image such as FLAC or WAV. Each track has its own album
@@ -168,10 +168,8 @@ DSDIFF's native artist and title fields fill gaps in ID3 metadata. Untagged DSD
 uses the existing filename and folder extraction, and normal clustering,
 artwork and MusicBrainz processing continue unchanged.
 
-DSD audio is never converted to PCM for analysis. AcoustID/Chromaprint skips
-DSD before file staging or fingerprint generation. PCM-dependent audio
-embeddings are marked unsupported without retrying; metadata/text embeddings
-remain available. Existing PCM analysis is unchanged.
+AcoustID/Chromaprint skips DSD before file staging or fingerprint generation.
+Audio embeddings of DSD need the transcoder.
 
 Playback follows the renderer's DSD output setting: native DSD or DoP on a DAC
 that takes it, or converted to PCM in the renderer. See the

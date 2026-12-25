@@ -48,6 +48,7 @@ struct TranscodeRequest {
   AudioFormat format = AudioFormat::FormatUnsupported;
   size_t startOffsetMs = 0;
   std::optional<unsigned> lengthMs; ///< Unset, all there is from the start on.
+  bool approximateStart = false;    ///< Near startOffsetMs will do.
   std::optional<FrameRange> range;
   SmbCredentials smb;
   TranscodeOutput output;

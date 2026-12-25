@@ -171,6 +171,29 @@ TEST(Transcode, TakesAFragmentAndNoMore) {
             9600u * whole.info.format.bitsPerSample / 8);
 }
 
+TEST(Transcode, AFragmentOfAnyFormatIsAsLongAsAsked) {
+  for (const auto &[name, format] : {std::pair{"ladder.flac", FormatFlac},
+                                     {"ladder.mp3", FormatMpeg},
+                                     {"ladder.ogg", FormatVorbis},
+                                     {"ladder.mpc", FormatMusepack}}) {
+    for (const bool approximate : {false, true}) {
+      SCOPED_TRACE(name + std::string(approximate ? ", near" : ", exact"));
+      auto request = fileRequest(testData(name), format);
+      request.startOffsetMs = 500;
+      request.lengthMs = 1000;
+      request.approximateStart = approximate;
+      request.output.sampleRate = 48000;
+      const auto out = decodeFlac(transcodeAll(request));
+      EXPECT_NEAR(double(out.pcm.size()) / out.info.format.channels /
+                      sampleSize(out.info.format.sampleFormat),
+                  48000, 2);
+      // One that starts only nearby cannot say what is left from there.
+      EXPECT_EQ(Transcode(request, {}).description().durationMs.has_value(),
+                !approximate || format != FormatMpeg);
+    }
+  }
+}
+
 TEST(Transcode, AFragmentPastTheEndIsWhatIsLeft) {
   const auto whole = decodeFlac(testFile("tone440.flac")).info;
   auto request = fileRequest(testFile("tone440.flac"), FormatFlac);

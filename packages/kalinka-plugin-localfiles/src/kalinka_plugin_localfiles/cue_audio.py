@@ -35,6 +35,10 @@ class CueSegment:
         return _WIDTH[self.dtype]
 
     @property
+    def duration_s(self) -> float:
+        return (self.end - self.start) / self.rate
+
+    @property
     def pcm_codec(self) -> str:
         return "pcm_float" if self.dtype.startswith("float") else "pcm"
 

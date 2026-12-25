@@ -139,26 +139,33 @@ public:
   virtual void seek(uint64_t frame) = 0;
 };
 
-/// minimp3's extended API, which indexes the whole source as it opens.
+/// minimp3's extended API, which indexes the whole source, to seek exactly.
 class Mp3StreamDecoder::FileCodec final : public Codec {
 public:
   explicit FileCodec(Mp3StreamDecoder &owner) : owner(owner) {}
   ~FileCodec() override { mp3dec_ex_close(&mp3); }
 
   StreamInfo open() override {
-    const int result = mp3dec_ex_open_cb(&mp3, &io, MP3D_SEEK_TO_SAMPLE);
+    const int result =
+        mp3dec_ex_open_cb(&mp3, &io,
+                          estimates() ? MP3D_SEEK_TO_BYTE | MP3D_DO_NOT_SCAN
+                                      : MP3D_SEEK_TO_SAMPLE);
     owner.rethrowCallbackFailure();
     if (result != 0)
       throw std::runtime_error("Failed to open MP3 decoder");
     if (!mp3.info.channels || !mp3.info.hz)
       throw std::runtime_error("No MP3 audio found");
+    length = mp3.samples / mp3.info.channels;
+    if (estimates() && !length)
+      length = lengthAtFirstBitrate();
     owner.setSeekable(true);
     return {.format = {.sampleRate = unsigned(mp3.info.hz),
                        .channels = unsigned(mp3.info.channels),
                        .bitsPerSample = 16,
                        .sampleFormat = AudioSampleFormat::PCM16_LE},
             .streamType = StreamType::FRAMES,
-            .streamSize = mp3.samples / mp3.info.channels};
+            .streamSize = length,
+            .sizeEstimated = estimates()};
   }
 
   bool decodeNext() override {
@@ -181,17 +188,32 @@ public:
     // minimp3 reads its way to the target, which a stalled source can hold
     // up: the seek is answered now, and a later one can cut it short.
     owner.answerSeek();
-    atEnd = frame >= mp3.samples / mp3.info.channels;
+    atEnd = frame >= length;
     if (atEnd)
       return;
     // minimp3 counts every channel's sample.
-    const int result = mp3dec_ex_seek(&mp3, frame * mp3.info.channels);
+    const int result = mp3dec_ex_seek(
+        &mp3, estimates() ? mp3.start_offset + audioBytes() * frame / length
+                          : frame * mp3.info.channels);
     owner.rethrowCallbackFailure();
     if (result != 0)
       throw std::runtime_error("MP3 decoder seek failure");
   }
 
 private:
+  bool estimates() const { return owner.seeking == Mp3Seek::Estimated; }
+
+  uint64_t audioBytes() const {
+    return owner.sourceLength() -
+           std::min(owner.sourceLength(), mp3.start_offset);
+  }
+
+  /// In frames; 0 for a free-format file, whose header states no bitrate.
+  uint64_t lengthAtFirstBitrate() const {
+    const uint64_t bytesPerSecond = mp3.info.bitrate_kbps * 125;
+    return bytesPerSecond ? audioBytes() * mp3.info.hz / bytesPerSecond : 0;
+  }
+
   // minimp3 also reports E_DECODE when the source ends in something other than
   // whole frames: a tag, or a last frame cut short. Its sample estimate can't
   // tell (the scan may omit frames near tags), so judge the bytes it searched.
@@ -215,6 +237,7 @@ private:
 
   Mp3StreamDecoder &owner;
   mp3dec_ex_t mp3{};
+  uint64_t length = 0; ///< In frames.
   /// Where in the source minimp3's input buffer starts.
   uint64_t bufferStart = 0;
   bool atEnd = false;
@@ -382,9 +405,10 @@ private:
 };
 
 Mp3StreamDecoder::Mp3StreamDecoder(std::optional<StreamId> streamId,
-                                   size_t bufferSize, size_t startOffsetMs)
-    : AudioGraphNode(streamId), SourceStreamDecoder(bufferSize, startOffsetMs) {
-}
+                                   size_t bufferSize, size_t startOffsetMs,
+                                   Mp3Seek seeking)
+    : AudioGraphNode(streamId), SourceStreamDecoder(bufferSize, startOffsetMs),
+      seeking(seeking) {}
 
 Mp3StreamDecoder::~Mp3StreamDecoder() { stop(); }
 

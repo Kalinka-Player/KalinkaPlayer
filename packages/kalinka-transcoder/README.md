@@ -25,9 +25,7 @@ after a given length, and can be one stretch of a longer FLAC or WAV file. DSD
 is converted with the same rate, filter and level choices as in the renderer.
 All of this is asked for per track, and nothing is kept between tracks.
 
-To take a few fragments of a track, for analysis, the server opens a stream for
-each, with an offset and a length. They decode side by side, and none reads much
-more of the source than its own part.
+To take a few fragments of a track, for analysis, the server opens a stream for each, with an offset and a length. They decode side by side, and none reads much more of the source than its own part. An MP3 or Musepack file does not say where an offset is, so it is read up to there, an MP3 all the way through. For an MP3 the server can accept a start near the offset instead (`approximate_start`), and then only that part is read.
 
 ## How a stream works
 
