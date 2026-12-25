@@ -509,16 +509,20 @@ std::vector<uint8_t> repeated(const std::vector<uint8_t> &audio, size_t times) {
   return file;
 }
 
-/// The fixture's Info frame, stating @p frames, for other audio to follow.
-std::vector<uint8_t> infoFrame(uint32_t frames) {
+/// The fixture's Info frame, stating @p frames in @p bytes, for other audio to
+/// follow.
+std::vector<uint8_t> infoFrame(uint32_t frames, uint32_t bytes) {
   const auto file = mp3Fixture();
   std::vector<uint8_t> info(file.begin(),
                             file.end() - long(withoutInfoFrame().size()));
   const std::string_view name = "Info";
   const auto tag = std::ranges::search(info, name).begin();
   EXPECT_NE(tag, info.end());
-  for (int i = 0; i < 4; ++i)
+  EXPECT_EQ(tag[7] & 3, 3); // It states both.
+  for (int i = 0; i < 4; ++i) {
     tag[8 + i] = uint8_t(frames >> (24 - 8 * i));
+    tag[12 + i] = uint8_t(bytes >> (24 - 8 * i));
+  }
   return info;
 }
 } // namespace
@@ -527,7 +531,8 @@ TEST_F(Mp3StreamDecoderTest, AnEstimatedSeekReadsNothingBeforeItsPlace) {
   constexpr size_t kTimes = 60, kRate = 44100, kFrame = 4;
   const auto once = withoutInfoFrame();
   const auto audio = repeated(once, kTimes);
-  auto tagged = infoFrame(uint32_t(frameOffsets(once).size() * kTimes));
+  auto tagged = infoFrame(uint32_t(frameOffsets(once).size() * kTimes),
+                          uint32_t(audio.size()));
   tagged.insert(tagged.end(), audio.begin(), audio.end());
 
   for (const auto &file : {audio, tagged}) {
@@ -549,4 +554,39 @@ TEST_F(Mp3StreamDecoderTest, AnEstimatedSeekReadsNothingBeforeItsPlace) {
     EXPECT_NEAR(double(info.streamSize), double(whole), kRate / 5);
     decoder.disconnect(source);
   }
+}
+
+TEST_F(Mp3StreamDecoderTest, AnEstimatedSeekLeavesOutWhatFollowsTheAudio) {
+  constexpr size_t kTimes = 60, kFrame = 4;
+  const auto once = withoutInfoFrame();
+  const auto audio = repeated(once, kTimes);
+  auto file = infoFrame(uint32_t(frameOffsets(once).size() * kTimes),
+                        uint32_t(audio.size()));
+  file.insert(file.end(), audio.begin(), audio.end());
+  const auto whole = codecPcm(file).size() / kFrame;
+  file.insert(file.end(), audio.size(), 'x'); // A tag with a large picture.
+
+  Mp3StreamDecoder decoder(1, 16384, whole / 2 * 1000 / 44100,
+                           Mp3Seek::Estimated);
+  auto source = std::make_shared<container_test::BytesInput>(file);
+  decoder.connectTo(source);
+  const auto left = container_test::drain(decoder).size() / kFrame;
+  EXPECT_NEAR(double(left), double(whole) / 2, 44100 / 5);
+  decoder.disconnect(source);
+}
+
+TEST_F(Mp3StreamDecoderTest, IndexesAFileWhoseLengthCannotBeEstimated) {
+  constexpr size_t kFrame = 4;
+  auto freeFormat = repeated(withoutInfoFrame(), 10);
+  for (const auto offset : frameOffsets(freeFormat))
+    freeFormat[offset + 2] &= 0x0f; // It states no bitrate.
+  const auto whole = codecPcm(freeFormat).size() / kFrame;
+  ASSERT_GT(whole, 44100u);
+
+  Mp3StreamDecoder decoder(1, 16384, 1000, Mp3Seek::Estimated);
+  auto source = std::make_shared<container_test::BytesInput>(freeFormat);
+  decoder.connectTo(source);
+  EXPECT_EQ(container_test::drain(decoder).size() / kFrame, whole - 44100);
+  EXPECT_FALSE(decoder.getState().streamInfo->sizeEstimated);
+  decoder.disconnect(source);
 }

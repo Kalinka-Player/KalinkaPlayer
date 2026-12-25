@@ -115,6 +115,41 @@ TEST_F(SmbShare, HoldsNoMoreThanItsReadAhead) {
   EXPECT_EQ(drain(node).pcm, content);
 }
 
+TEST_F(SmbShare, BringsPiecesInTheOrderTheyWereAskedFor) {
+  WakeSignal wake;
+  SmbFile file(*parseSmbUri(uri("music", "dir with ü%20.bin")), account, wake,
+               [] {});
+  const auto last = content.size() - 5;
+  for (const size_t offset : {size_t(1'000'000), size_t(0), last})
+    file.ask(offset);
+  EXPECT_EQ(file.asked(), 2 * SmbFile::kPieceBytes + 5);
+  for (const size_t offset : {size_t(1'000'000), size_t(0), last}) {
+    const auto piece = file.next();
+    ASSERT_EQ(piece.size(), std::min(SmbFile::kPieceBytes, last + 5 - offset));
+    EXPECT_TRUE(std::ranges::equal(
+        piece, std::span(content).subspan(offset, piece.size())));
+  }
+  EXPECT_EQ(file.asked(), 0u);
+}
+
+TEST_F(SmbShare, ForgetsWhatWasAskedForEvenWhileWaitingForIt) {
+  WakeSignal wake;
+  std::unique_ptr<SmbFile> file;
+  file = std::make_unique<SmbFile>(
+      *parseSmbUri(uri("music", "dir with ü%20.bin")), account, wake, [&] {
+        if (file)
+          file->forget();
+      });
+  file->ask(0);
+  file->ask(SmbFile::kPieceBytes);
+  wake.raise();
+  EXPECT_TRUE(file->next().empty());
+  EXPECT_EQ(file->asked(), 0u);
+  file->ask(7);
+  EXPECT_TRUE(std::ranges::equal(
+      file->next(), std::span(content).subspan(7, SmbFile::kPieceBytes)));
+}
+
 TEST_F(SmbShare, AWrongPasswordOrPathIsAnErrorThatKeepsThePassword) {
   const SmbCredentials wrong{"kalinka", "not-the-password", ""};
   SmbInputNode refused(1, uri("music", "dir with ü%20.bin"), wrong);

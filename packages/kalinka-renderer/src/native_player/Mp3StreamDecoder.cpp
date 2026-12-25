@@ -71,6 +71,7 @@ struct GaplessInfo {
   uint64_t remainingFrames = 0;
   unsigned delay = 0;
   unsigned padding = 0;
+  uint64_t encodedBytes = 0; ///< Of the audio; 0 when the tag does not say.
 
   std::pair<size_t, size_t> trim(size_t frames) {
     const auto skip = std::min<size_t>(delay, frames);
@@ -106,11 +107,19 @@ std::optional<GaplessInfo> readGaplessTag(std::span<const uint8_t> frame) {
   at += 8;
   if (frame.size() < at + 4)
     return std::nullopt;
-  const auto count = uint32_t(frame[at]) << 24 | uint32_t(frame[at + 1]) << 16 |
-                     uint32_t(frame[at + 2]) << 8 | frame[at + 3];
-  GaplessInfo info{uint64_t(count) * hdr_frame_samples(header)};
-  at += 4 + (flags & BYTES_FLAG ? 4 : 0) + (flags & TOC_FLAG ? 100 : 0) +
-        (flags & VBR_SCALE_FLAG ? 4 : 0);
+  const auto number = [&](size_t from) {
+    return uint32_t(frame[from]) << 24 | uint32_t(frame[from + 1]) << 16 |
+           uint32_t(frame[from + 2]) << 8 | frame[from + 3];
+  };
+  GaplessInfo info{uint64_t(number(at)) * hdr_frame_samples(header)};
+  at += 4;
+  if (flags & BYTES_FLAG) {
+    if (frame.size() < at + 4)
+      return std::nullopt;
+    info.encodedBytes = number(at);
+    at += 4;
+  }
+  at += (flags & TOC_FLAG ? 100 : 0) + (flags & VBR_SCALE_FLAG ? 4 : 0);
   if (at >= frame.size())
     return std::nullopt;
   if (frame[at]) {
@@ -146,18 +155,14 @@ public:
   ~FileCodec() override { mp3dec_ex_close(&mp3); }
 
   StreamInfo open() override {
-    const int result =
-        mp3dec_ex_open_cb(&mp3, &io,
-                          estimates() ? MP3D_SEEK_TO_BYTE | MP3D_DO_NOT_SCAN
-                                      : MP3D_SEEK_TO_SAMPLE);
-    owner.rethrowCallbackFailure();
-    if (result != 0)
-      throw std::runtime_error("Failed to open MP3 decoder");
-    if (!mp3.info.channels || !mp3.info.hz)
-      throw std::runtime_error("No MP3 audio found");
-    length = mp3.samples / mp3.info.channels;
-    if (estimates() && !length)
-      length = lengthAtFirstBitrate();
+    if (estimates && !openEstimating()) {
+      estimates = false;
+      mp3dec_ex_close(&mp3);
+    }
+    if (!estimates) {
+      openWith(MP3D_SEEK_TO_SAMPLE);
+      length = mp3.samples / mp3.info.channels;
+    }
     owner.setSeekable(true);
     return {.format = {.sampleRate = unsigned(mp3.info.hz),
                        .channels = unsigned(mp3.info.channels),
@@ -165,7 +170,7 @@ public:
                        .sampleFormat = AudioSampleFormat::PCM16_LE},
             .streamType = StreamType::FRAMES,
             .streamSize = length,
-            .sizeEstimated = estimates()};
+            .sizeEstimated = estimates};
   }
 
   bool decodeNext() override {
@@ -193,25 +198,46 @@ public:
       return;
     // minimp3 counts every channel's sample.
     const int result = mp3dec_ex_seek(
-        &mp3, estimates() ? mp3.start_offset + audioBytes() * frame / length
-                          : frame * mp3.info.channels);
+        &mp3, estimates ? mp3.start_offset + encodedBytes * frame / length
+                        : frame * mp3.info.channels);
     owner.rethrowCallbackFailure();
     if (result != 0)
       throw std::runtime_error("MP3 decoder seek failure");
   }
 
 private:
-  bool estimates() const { return owner.seeking == Mp3Seek::Estimated; }
-
-  uint64_t audioBytes() const {
-    return owner.sourceLength() -
-           std::min(owner.sourceLength(), mp3.start_offset);
+  void openWith(int flags) {
+    const int result = mp3dec_ex_open_cb(&mp3, &io, flags);
+    owner.rethrowCallbackFailure();
+    if (result != 0)
+      throw std::runtime_error("Failed to open MP3 decoder");
+    if (!mp3.info.channels || !mp3.info.hz)
+      throw std::runtime_error("No MP3 audio found");
   }
 
-  /// In frames; 0 for a free-format file, whose header states no bitrate.
-  uint64_t lengthAtFirstBitrate() const {
-    const uint64_t bytesPerSecond = mp3.info.bitrate_kbps * 125;
-    return bytesPerSecond ? audioBytes() * mp3.info.hz / bytesPerSecond : 0;
+  /// @return False when nothing gives the length: a free-format file, whose
+  /// header states no bitrate, without a tag.
+  bool openEstimating() {
+    openWith(MP3D_SEEK_TO_BYTE | MP3D_DO_NOT_SCAN);
+    encodedBytes =
+        owner.sourceLength() - std::min(owner.sourceLength(), mp3.start_offset);
+    if (mp3.vbr_tag_found) {
+      length = mp3.samples / mp3.info.channels;
+      // What follows the audio may be a tag with pictures.
+      if (const auto tag = readGaplessTag(tagFrame()); tag && tag->encodedBytes)
+        encodedBytes = std::min(encodedBytes, tag->encodedBytes);
+    } else if (const uint64_t bytesPerSecond = mp3.info.bitrate_kbps * 125) {
+      length = encodedBytes * mp3.info.hz / bytesPerSecond;
+    }
+    return length;
+  }
+
+  /// The frame before the audio, still in minimp3's buffer after opening.
+  std::span<const uint8_t> tagFrame() const {
+    const auto size = size_t(mp3.info.frame_bytes);
+    const auto at = mp3.start_offset - size - bufferStart;
+    return at + size <= mp3.file.size ? std::span(mp3.file.buffer + at, size)
+                                      : std::span<const uint8_t>{};
   }
 
   // minimp3 also reports E_DECODE when the source ends in something other than
@@ -236,8 +262,10 @@ private:
   }
 
   Mp3StreamDecoder &owner;
+  bool estimates = owner.seeking == Mp3Seek::Estimated;
   mp3dec_ex_t mp3{};
-  uint64_t length = 0; ///< In frames.
+  uint64_t length = 0;       ///< In frames.
+  uint64_t encodedBytes = 0; ///< From start_offset on, when it estimates.
   /// Where in the source minimp3's input buffer starts.
   uint64_t bufferStart = 0;
   bool atEnd = false;
@@ -248,8 +276,13 @@ private:
                    auto &codec = *static_cast<FileCodec *>(self);
                    auto &owner = codec.owner;
                    // Decoding moves its unread input to the buffer's front
-                   // before each read, and that input begins at its offset.
-                   codec.bufferStart = codec.mp3.offset;
+                   // before each read, and that input begins at its offset,
+                   // which is not set until the file is open.
+                   const auto held =
+                       static_cast<uint8_t *>(buffer) - codec.mp3.file.buffer;
+                   codec.bufferStart = codec.mp3.offset
+                                           ? codec.mp3.offset
+                                           : owner.inputPosition() - held;
                    try {
                      return owner.readInput(buffer, size, false);
                    } catch (...) {

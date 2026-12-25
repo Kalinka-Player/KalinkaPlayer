@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 
 /// Where a file sits: `server` is the host with its port, if one was given.
@@ -47,13 +48,19 @@ private:
  * @brief One file on an SMB share, open for reading over a connection of its
  * own.
  *
- * Calls block, but a raise of the wake signal runs `onWake` on the waiting
- * thread, which may throw to abandon the call. A file one of whose calls threw
- * is good only for destroying.
+ * Several pieces can be asked for at once, so that the link does not stand idle
+ * for a round trip between them.
+ *
+ * Opening and next() block, but a raise of the wake signal runs `onWake` on the
+ * waiting thread, which may throw to abandon the call, or call forget(). A file
+ * one of whose calls threw is good only for destroying.
  * @note Not thread-safe.
  */
 class SmbFile {
 public:
+  /// The most one ask() brings, which every server sends in one reply.
+  static constexpr size_t kPieceBytes = 64 * 1024;
+
   /// @throws std::runtime_error when the file cannot be opened.
   SmbFile(const SmbLocation &location, const SmbCredentials &credentials,
           WakeSignal &wake, std::function<void()> onWake);
@@ -62,13 +69,19 @@ public:
   SmbFile &operator=(const SmbFile &) = delete;
 
   uint64_t size() const;
+  /// Asks for the piece at @p offset, which is before the end, without waiting
+  /// for it.
+  void ask(uint64_t offset);
+  /// The bytes asked for that next() is yet to bring.
+  size_t asked() const;
   /**
-   * @brief Reads up to @p bytes from @p offset into @p dest, which must
-   * outlive this file: a read abandoned midway may still be filling it.
-   * @return The bytes read; 0 at the end.
+   * @brief Waits for the piece asked for first, and brings all of it.
+   * @return Valid until the next call; empty when forget() ended the wait.
    * @throws std::runtime_error when the server fails or stops answering.
    */
-  size_t read(uint8_t *dest, size_t bytes, uint64_t offset);
+  std::span<const uint8_t> next();
+  /// Has next() bring nothing of what has been asked for so far.
+  void forget();
 
 private:
   struct Connection;

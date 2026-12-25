@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <deque>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
@@ -61,7 +62,21 @@ struct SmbFile::Connection {
   using Context =
       std::unique_ptr<smb2_context, decltype(&smb2_destroy_context)>;
 
+  /// A piece of the file, which one request usually brings whole.
+  struct Piece {
+    uint64_t offset;
+    std::vector<uint8_t> data;
+    size_t filled = 0;
+    bool waiting = false;
+    /// Whether no other request was waiting when its last one was made.
+    bool alone = false;
+    int status = 0;
+  };
+  using Pieces = std::deque<std::unique_ptr<Piece>>;
+
   // libsmb2 writes these until the context is gone, so it goes first.
+  Pieces asked, forgotten;
+  std::unique_ptr<Piece> brought;
   bool answered = false;
   int status = 0;
   smb2fh *file = nullptr;
@@ -89,21 +104,48 @@ struct SmbFile::Connection {
                              " failed: " + smb2_get_error(context.get()));
   }
 
+  static void fill(smb2_context *, int status, void *, void *self) {
+    auto *piece = static_cast<Piece *>(self);
+    piece->waiting = false;
+    piece->status = status;
+    if (status > 0)
+      piece->filled += size_t(status);
+  }
+
+  /// Requests what @p piece still lacks.
+  void request(Piece &piece) {
+    const auto waits = [](const auto &other) { return other->waiting; };
+    piece.alone = std::ranges::none_of(asked, waits) &&
+                  std::ranges::none_of(forgotten, waits);
+    piece.waiting = true; // The reply may come before the call returns.
+    if (smb2_pread_async(context.get(), file, piece.data.data() + piece.filled,
+                         uint32_t(piece.data.size() - piece.filled),
+                         piece.offset + piece.filled, fill, &piece) < 0) {
+      piece.waiting = false;
+      fail("read");
+    }
+  }
+
   /// Runs @p begin, which starts one request, and waits for its reply.
   /// @return What the reply came with, never negative.
   template <typename Begin> int call(const char *action, Begin &&begin) {
     answered = false;
     if (begin() < 0)
       fail(action);
-    const auto deadline = std::chrono::steady_clock::now() + kReplyTimeout;
-    while (!answered)
-      serve(action, deadline);
+    waitUntil([this] { return answered; }, action);
     if (status < 0)
       fail(action);
     return status;
   }
 
-  void serve(const char *action,
+  template <typename Done> void waitUntil(Done &&done, const char *action) {
+    const auto deadline = std::chrono::steady_clock::now() + kReplyTimeout;
+    while (!done())
+      serve(done, action, deadline);
+  }
+
+  template <typename Done>
+  void serve(Done &done, const char *action,
              std::chrono::steady_clock::time_point deadline) {
     const auto left = std::chrono::ceil<std::chrono::milliseconds>(
         deadline - std::chrono::steady_clock::now());
@@ -126,7 +168,7 @@ struct SmbFile::Connection {
     }
     if (ready == 0 && triesNext && smb2_service_fd(context.get(), -1, 0) < 0)
       fail(action);
-    for (size_t i = 1; i < waits.size() && !answered; ++i)
+    for (size_t i = 1; i < waits.size() && !done(); ++i)
       if (waits[i].revents &&
           smb2_service_fd(context.get(), waits[i].fd, waits[i].revents) < 0)
         fail(action);
@@ -168,11 +210,51 @@ SmbFile::~SmbFile() = default;
 
 uint64_t SmbFile::size() const { return connection->stat.smb2_size; }
 
-size_t SmbFile::read(uint8_t *dest, size_t bytes, uint64_t offset) {
-  auto *context = connection->context.get();
-  const auto count = std::min<size_t>(bytes, smb2_get_max_read_size(context));
-  return connection->call("read", [&] {
-    return smb2_pread_async(context, connection->file, dest, uint32_t(count),
-                            offset, Connection::reply, connection.get());
-  });
+void SmbFile::ask(uint64_t offset) {
+  const auto bytes = std::min<uint64_t>(kPieceBytes, size() - offset);
+  // Kept before libsmb2 is given its address.
+  connection->asked.push_back(std::make_unique<Connection::Piece>(
+      Connection::Piece{offset, std::vector<uint8_t>(bytes)}));
+  connection->request(*connection->asked.back());
+}
+
+size_t SmbFile::asked() const {
+  size_t bytes = 0;
+  for (const auto &piece : connection->asked)
+    bytes += piece->data.size();
+  return bytes;
+}
+
+std::span<const uint8_t> SmbFile::next() {
+  auto &asked = connection->asked;
+  while (!asked.empty()) {
+    auto &piece = *asked.front();
+    if (!piece.waiting) {
+      if (piece.status < 0)
+        connection->fail("read");
+      // libsmb2 does not check the length of a reply to an empty request.
+      if (piece.filled > piece.data.size())
+        throw std::runtime_error("SMB read failed: more came than was asked");
+      if (piece.filled == piece.data.size()) {
+        connection->brought = std::move(asked.front());
+        asked.pop_front();
+        return connection->brought->data;
+      }
+      // libsmb2 may send an empty request while others use up what the server
+      // allows at once.
+      if (piece.status == 0 && piece.alone)
+        throw std::runtime_error("SMB read failed: the file ended early");
+      connection->request(piece);
+    }
+    connection->waitUntil(
+        [&] { return asked.empty() || !asked.front()->waiting; }, "read");
+  }
+  return {};
+}
+
+void SmbFile::forget() {
+  auto &forgotten = connection->forgotten;
+  std::erase_if(forgotten, [](const auto &piece) { return !piece->waiting; });
+  std::ranges::move(connection->asked, std::back_inserter(forgotten));
+  connection->asked.clear();
 }

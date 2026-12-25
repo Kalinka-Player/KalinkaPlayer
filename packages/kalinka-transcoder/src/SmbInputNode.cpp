@@ -6,7 +6,8 @@
 #include <stdexcept>
 
 namespace {
-constexpr size_t kChunksHeld = 4;
+/// The most that is asked for at once. A seek waits for what is on its way.
+constexpr uint64_t kMaxAsked = 256 * 1024;
 constexpr unsigned kMaxFailures = 3;
 constexpr auto kRetryDelay = std::chrono::milliseconds(500);
 
@@ -21,8 +22,8 @@ SmbLocation locate(const std::string &uri) {
 SmbInputNode::SmbInputNode(std::optional<StreamId> id, const std::string &uri,
                            SmbCredentials credentials, size_t readAhead)
     : AudioGraphNode(id), location(locate(uri)),
-      credentials(std::move(credentials)), ring(readAhead),
-      chunk(readAhead / kChunksHeld) {
+      credentials(std::move(credentials)),
+      ring(std::max(readAhead, SmbFile::kPieceBytes)) {
   setState(StreamState(AudioGraphNodeState::PREPARING));
   worker = std::jthread([this](std::stop_token token) { run(token); });
 }
@@ -60,7 +61,7 @@ size_t SmbInputNode::seekTo(size_t offset) {
 
 void SmbInputNode::run(std::stop_token token) {
   try {
-    auto file = open(token);
+    open(token);
     size = file->size();
     setState({AudioGraphNodeState::STREAMING, 0, info()});
     unsigned failures = 0;
@@ -72,12 +73,15 @@ void SmbInputNode::run(std::stop_token token) {
         seekSignal.waitValue(token);
         continue;
       }
-      auto interrupted = combineStopTokens(token, seekSignal.getStopToken());
-      ring.waitForSpace(interrupted.get_token(), chunk.size());
-      if (interrupted.get_token().stop_requested())
-        continue;
+      // What has been asked for has its place already.
+      if (!file || !file->asked()) {
+        auto interrupted = combineStopTokens(token, seekSignal.getStopToken());
+        ring.waitForSpace(interrupted.get_token(), SmbFile::kPieceBytes);
+        if (interrupted.get_token().stop_requested())
+          continue;
+      }
       try {
-        readNext(file, token);
+        readNext(token);
         failures = 0;
       } catch (const std::runtime_error &error) {
         if (++failures > kMaxFailures)
@@ -92,30 +96,40 @@ void SmbInputNode::run(std::stop_token token) {
     setState({AudioGraphNodeState::ERROR,
               StreamError{StreamErrorSource::HTTP_STREAM, error.what()}});
   }
+  file.reset();
   seekSignal.close(size_t(-1));
   ring.setEof();
 }
 
-std::unique_ptr<SmbFile> SmbInputNode::open(std::stop_token token) {
-  return std::make_unique<SmbFile>(location, credentials, wake,
+void SmbInputNode::open(std::stop_token token) {
+  file = std::make_unique<SmbFile>(location, credentials, wake,
                                    [this, token] { onWake(token); });
+  begunAt = position;
 }
 
-void SmbInputNode::readNext(std::unique_ptr<SmbFile> &file,
-                            std::stop_token token) {
+void SmbInputNode::readNext(std::stop_token token) {
   if (!file) {
-    file = open(token);
+    open(token);
     if (file->size() != *size)
       throw std::runtime_error("The file on the share has changed");
   }
-  moved = false;
-  const auto count = file->read(chunk.data(), chunk.size(), position);
-  if (moved)
-    return;
-  if (!count)
-    throw std::runtime_error("The file on the share ended early");
-  ring.write(chunk.data(), count);
-  position += count;
+  askAhead();
+  const auto piece = file->next();
+  ring.write(piece.data(), piece.size());
+  position += piece.size();
+}
+
+void SmbInputNode::askAhead() {
+  // One piece first, then as much as has come: a decoder looking for its place
+  // seeks again after the first, and the rest would only hold up the next.
+  const auto wanted =
+      std::clamp<uint64_t>(position - begunAt, SmbFile::kPieceBytes, kMaxAsked);
+  const auto room = std::min<uint64_t>(wanted, ring.capacity() - ring.size());
+  auto asked = file->asked();
+  while (asked + SmbFile::kPieceBytes <= room && position + asked < *size) {
+    file->ask(position + asked);
+    asked = file->asked();
+  }
 }
 
 void SmbInputNode::onWake(std::stop_token token) {
@@ -129,7 +143,9 @@ void SmbInputNode::answerSeek() {
   ring.discard();
   ring.resetEof();
   position = std::min<uint64_t>(*seekSignal.getValue(), *size);
-  moved = true;
+  begunAt = position;
+  if (file)
+    file->forget();
   setState({AudioGraphNodeState::STREAMING, long(position), info()});
   seekSignal.respond(position);
 }
