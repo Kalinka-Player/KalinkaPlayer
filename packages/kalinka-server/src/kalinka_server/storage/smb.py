@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import re
+import socket
 from dataclasses import dataclass, field
 from typing import Literal, Optional, Protocol, runtime_checkable
 
@@ -90,9 +92,46 @@ class ShareRequest(BaseModel):
         port = "" if self.port == 445 else f":{self.port}"
         return f"smb://{self.server}{port}/{self.path}"
 
+
+async def _server_ip(host: str, port: int) -> str:
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        pass
+
+    try:
+        answers = await asyncio.wait_for(
+            asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM), 5.0
+        )
+    except UnicodeError:
+        raise OSError("Invalid SMB server name") from None
+    # My Library's host picker prefers IPv4 on a dual-stack NAS.
+    for family in (socket.AF_INET, socket.AF_INET6):
+        for kind, _, _, _, address in answers:
+            if kind == family and (len(address) == 2 or not address[3]):
+                return str(ipaddress.ip_address(address[0]))
+    raise OSError("No usable address for the SMB server")
+
+
+@dataclass(frozen=True)
+class SmbSession:
+    """Pin the mount and native library to the same server for this sign-in."""
+
+    endpoint: ShareRequest = field(repr=False)
+    hostname: str
+
+    @classmethod
+    async def resolve(cls, login: ShareRequest, announced_name: str = "") -> SmbSession:
+        ip = await _server_ip(login.host, login.port)
+        name = login.host if login.host != ip else announced_name
+        return cls(login.model_copy(update={"host": ip}), name)
+
     def for_library(self, library: SmbLibrary, location: StorageLocation) -> LibraryAdopter:
-        path = "/".join(filter(None, (self.path, location.subpath)))
-        return _MountedFolder(library.smb_folder(self.host, self.port, path), self)
+        path = "/".join(filter(None, (self.endpoint.path, location.subpath)))
+        folder = library.smb_folder(self.endpoint.host, self.endpoint.port, path)
+        # A source saved by name must remain recognizable without rewriting its track paths.
+        named = library.smb_folder(self.hostname, self.endpoint.port, path) if self.hostname else None
+        return _MountedFolder(folder, self.endpoint, named)
 
 
 @dataclass(frozen=True)
@@ -101,12 +140,21 @@ class _MountedFolder:
 
     folder: SmbSelection
     login: ShareRequest = field(repr=False)
+    named: Optional[SmbSelection]
 
     async def location_status(self, location: StorageLocation) -> LocationStatus:
-        return await self.folder.location_status(location)
+        status = await self.folder.location_status(location)
+        if self.named is not None and not status.removable:
+            previous = await self.named.location_status(location)
+            if previous.removable or not status.holds:
+                return previous
+        return status
 
     async def release_location(self, location: StorageLocation) -> Optional[SourcesChange]:
-        return await self.folder.release_location(location)
+        change = await self.folder.release_location(location)
+        if change is None and self.named is not None:
+            return await self.named.release_location(location)
+        return change
 
     async def adopt_location(self, location: StorageLocation) -> Optional[SourcesChange]:
         return await self.folder.adopt_smb(self.login.username, self.login.password.get_secret_value())
