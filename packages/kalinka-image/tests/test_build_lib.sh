@@ -102,6 +102,23 @@ ln -s /etc/systemd/system/kalinka-test-absent.service \
   || fail "refused a unit that is not enabled"
 ROOTFS="$WORK/rootfs"
 
+echo "  -- the server image plays converted audio on first boot"
+(
+  ROOTFS="$WORK/units"
+  mkdir -p "$ROOTFS/opt/kalinka/venv/bin"
+  touch "$ROOTFS/opt/kalinka/venv/bin/kalinka-server"
+  chmod 755 "$ROOTFS/opt/kalinka/venv/bin/kalinka-server"
+  in_chroot() { echo "FINGERPRINT=fixture"; }
+  for unit in kalinka kalinka-renderer; do
+    ln -s "/usr/lib/systemd/system/$unit.service" \
+      "$ROOTFS/etc/systemd/system/multi-user.target.wants/$unit.service"
+  done
+  ( verify_kalinka ) >/dev/null 2>&1 && exit 1
+  ln -s /usr/lib/systemd/system/kalinka-transcoder.service \
+    "$ROOTFS/etc/systemd/system/multi-user.target.wants/kalinka-transcoder.service"
+  verify_kalinka >/dev/null
+) || fail "the server image must require all three services"
+
 echo "  -- no compiler came in"
 ROOTFS="$WORK/clean"
 mkdir -p "$ROOTFS/usr/bin" "$ROOTFS/usr/lib/x86_64-linux-gnu"

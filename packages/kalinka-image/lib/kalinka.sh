@@ -61,6 +61,5 @@ w.close()"
     *) die "fpcalc cannot fingerprint audio in this image" ;;
   esac
 
-  # install-release.sh installs the renderer best-effort; without it nothing plays.
-  require_enabled multi-user.target kalinka.service kalinka-renderer.service
+  require_enabled multi-user.target kalinka.service kalinka-renderer.service kalinka-transcoder.service
 }

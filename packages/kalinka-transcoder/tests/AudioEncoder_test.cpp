@@ -49,6 +49,25 @@ TEST(FlacEncoder, CanBeAbandonedMidway) {
   EXPECT_FALSE(out.empty());
 }
 
+TEST(FlacEncoder, EachPullCanSupplyFreshStorage) {
+  auto encoder = makeEncoder(OutputCodec::Flac, {48000, 2, 16}, {});
+  const auto samples = ramp(65536, 16);
+  Bytes stream;
+  for (size_t at = 0; at < samples.size(); at += 2048) {
+    Bytes block;
+    encoder->encode(std::span(samples).subspan(at, 2048), block);
+    stream.insert(stream.end(), block.begin(), block.end());
+  }
+  encoder->finish(stream);
+  const auto decoded = decodeFlac(stream);
+  ASSERT_EQ(decoded.pcm.size(), samples.size() * 2);
+  for (size_t i = 0; i < samples.size(); ++i) {
+    int16_t sample;
+    std::memcpy(&sample, decoded.pcm.data() + i * 2, sizeof(sample));
+    ASSERT_EQ(sample, samples[i] >> 16) << i;
+  }
+}
+
 TEST(FlacEncoder, RefusesARateFlacCannotCarry) {
   EXPECT_THROW(makeEncoder(OutputCodec::Flac, {1411200, 2, 24}, {}),
                std::runtime_error);
@@ -101,6 +120,30 @@ TEST(VorbisEncoder, KeepsTheSoundAndTheLength) {
     error += std::pow((sample * 65536.0 - samples[i]) / 1e9, 2);
   }
   EXPECT_LT(std::sqrt(error / double(samples.size())), 0.02);
+}
+
+TEST(VorbisEncoder, TrackSplitsDoNotChangeTheEncodedStream) {
+  const auto input = ramp(48007 * 2, 24);
+  const auto make = [] {
+    return makeEncoder(OutputCodec::Vorbis, {48000, 2, 24}, {});
+  };
+  auto encoder = make();
+  Bytes bytes;
+  for (size_t at = 0; at < input.size(); at += 202)
+    encoder->encode(std::span(input).subspan(at, std::min<size_t>(202, input.size() - at)), bytes);
+  encoder->finish(bytes);
+  EXPECT_EQ(bytes, encode(*make(), input));
+  EXPECT_EQ(decodeVorbis(bytes).pcm.size(), input.size() * 2);
+}
+
+TEST(VorbisEncoder, QuietInputEmitsAudioBeforeTheRunEnds) {
+  auto encoder = makeEncoder(OutputCodec::Vorbis, {48000, 2, 24}, {});
+  Bytes headers, audio;
+  encoder->encode({}, headers);
+  std::vector<int32_t> silence(9600 * 2);
+  encoder->encode(silence, audio);
+  EXPECT_FALSE(audio.empty());
+  EXPECT_LT(audio.size(), 4096u);
 }
 
 TEST(VorbisEncoder, CanBeAbandonedMidway) {

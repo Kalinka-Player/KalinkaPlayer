@@ -28,10 +28,10 @@ class SambaShare:
     USERNAME = "kalinka"
     PASSWORD = "kalinka-pass"
 
-    def __init__(self, share_dir: Path, port: int) -> None:
+    def __init__(self, share_dir: Path, port: int, *, name: str = "kalinka-system-test-smb") -> None:
         self.share_dir = share_dir
         self.port = port
-        self._name = "kalinka-system-test-smb"
+        self._name = name
 
     @property
     def url(self) -> str:

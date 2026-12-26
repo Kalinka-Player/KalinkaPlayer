@@ -242,3 +242,75 @@ TEST(LivePcm, ClockCorrectionDoesNotIntroduceASecondStartupTransient) {
   }
   EXPECT_LE(largestError, 3);
 }
+
+TEST(MusicPcm, PreservesEveryFrameAtUnityWithoutLiveClockDelay) {
+  const uint64_t origin = (1ull << 34) + 3;
+  auto wire = header(5);
+  wire.resize(16);
+  wire[6] = '2';
+  number(wire, 37, 8);
+  number(wire, origin, 8);
+  Bytes reference;
+  for (size_t i = 0; i < 100; ++i) {
+    Bytes block(480 * 8, uint8_t(i));
+    reference.insert(reference.end(), block.begin(), block.end());
+    record(wire, origin + i * 480, 480, block);
+  }
+  record(wire, origin + 48000, 0, {});
+  LivePcmStreamDecoder decoder(1, 37);
+  decoder.connectTo(std::make_shared<BytesInput>(wire, false, false));
+  EXPECT_EQ(drain(decoder), reference);
+  ASSERT_TRUE(decoder.getState().streamInfo);
+  EXPECT_FALSE(decoder.getState().streamInfo->live);
+  EXPECT_EQ(decoder.streamReadPosition(), 48000);
+}
+
+TEST(MusicPcm, RejectsStaleEpochGapsTruncationAndDataPastEnd) {
+  for (unsigned i = 0; i < 6; ++i) {
+    auto wire = header();
+    wire[6] = '2';
+    wire.resize(16);
+    number(wire, i ? 9 : 8, 8);
+    number(wire, i == 5 ? UINT64_MAX : 0, 8);
+    record(wire, i == 5 ? UINT64_MAX : uint64_t(i == 1), 1, Bytes(6));
+    if (i != 2)
+      record(wire, 1, 0, {});
+    if (i == 3)
+      wire.pop_back();
+    if (i == 4)
+      wire.push_back(1);
+    LivePcmStreamDecoder decoder(1, 9);
+    decoder.connectTo(std::make_shared<BytesInput>(wire, false, false));
+    drain(decoder);
+    EXPECT_EQ(decoder.getState().state, AudioGraphNodeState::ERROR) << i;
+  }
+}
+
+TEST(LivePcm, VariableClockHasPendingSamplesEvenAtUnity) {
+  LivePcmClock clock({48000, 2, 32, PCM_FLOAT32_LE});
+  Bytes silence(480 * 8);
+  size_t produced = 0;
+  for (unsigned i = 0; i < 100; ++i)
+    produced += clock.process(silence, 720).size() / 8;
+  EXPECT_LT(produced, 48000u);
+  EXPECT_GT(clock.pendingInputFrames(), 0);
+  RecordProperty("produced", int(produced));
+  RecordProperty("reported_pending", int(clock.pendingInputFrames()));
+
+  auto io = soxr_io_spec(SOXR_FLOAT32_I, SOXR_FLOAT32_I);
+  auto quality = soxr_quality_spec(SOXR_HQ, SOXR_VR);
+  auto runtime = soxr_runtime_spec(1);
+  std::unique_ptr<soxr, decltype(&soxr_delete)> probe(
+      soxr_create(1.001, 1, 2, nullptr, &io, &quality, &runtime), soxr_delete);
+  ASSERT_TRUE(probe);
+  ASSERT_EQ(soxr_set_io_ratio(probe.get(), 1, 0), nullptr);
+  std::vector<float> input(48000 * 2), output(input.size());
+  size_t made = 0, tail = 0;
+  ASSERT_EQ(soxr_process(probe.get(), input.data(), 48000, nullptr,
+                         output.data(), 48000, &made), nullptr);
+  ASSERT_EQ(made, produced);
+  ASSERT_EQ(soxr_process(probe.get(), nullptr, 0, nullptr, output.data(), 48000,
+                         &tail), nullptr);
+  EXPECT_EQ(made + tail, 48000u);
+  RecordProperty("drained", int(tail));
+}

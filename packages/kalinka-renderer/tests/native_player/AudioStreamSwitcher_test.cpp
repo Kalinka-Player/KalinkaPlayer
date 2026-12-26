@@ -305,6 +305,45 @@ private:
   std::map<int, std::shared_ptr<std::atomic<bool>>> hooks;
 };
 
+TEST(AudioStreamSwitcherTestCase, UnwindingDetachesCurrentAndRetiredInputs) {
+  auto first = std::make_shared<HookCountingNode>(1, 0, 3);
+  auto second = std::make_shared<HookCountingNode>(2, 3, 2);
+  auto attach = [&] {
+    AudioStreamSwitcher inputs;
+    EXPECT_FALSE(inputs.canSeek());
+    inputs.connectTo(first);
+    inputs.acceptSourceChange();
+    EXPECT_EQ(readLeft(inputs, 3).size(), 3u);
+    inputs.connectTo(second);
+    inputs.acceptSourceChange();
+    EXPECT_TRUE(inputs.canSeek());
+    EXPECT_EQ(inputs.seekTo(1), 1u);
+    throw std::runtime_error("Cancelled open");
+  };
+  EXPECT_THROW(attach(), std::runtime_error);
+  EXPECT_EQ(first->hooked(), 0u);
+  EXPECT_EQ(second->hooked(), 0u);
+}
+
+TEST(AudioStreamSwitcherTestCase, CommittedSuccessorReleasesTheRetiredDecoder) {
+  AudioStreamSwitcher inputs;
+  auto first = std::make_shared<HookCountingNode>(1, 0, 3);
+  auto next = std::make_shared<HookCountingNode>(2, 3, 2);
+  inputs.connectTo(first);
+  inputs.acceptSourceChange();
+  EXPECT_EQ(readLeft(inputs, 8), (std::vector<int32_t>{1, 2, 3}));
+  ASSERT_EQ(inputs.getState().state, AudioGraphNodeState::FINISHED);
+  inputs.connectTo(next);
+  inputs.disconnect(first);
+  EXPECT_EQ(first->hooked(), 0u);
+  EXPECT_EQ(inputs.getState().state, AudioGraphNodeState::SOURCE_CHANGED);
+  EXPECT_EQ(inputs.getState().streamId, 2u);
+  inputs.acceptSourceChange();
+  EXPECT_EQ(readLeft(inputs, 8), (std::vector<int32_t>{4, 5}));
+  inputs.disconnect(next);
+  EXPECT_EQ(next->hooked(), 0u);
+}
+
 /// Two queued streams, the first played out and the second begun.
 class AudioStreamSwitcherSeekTest : public ::testing::Test {
 protected:
@@ -342,6 +381,30 @@ TEST_F(AudioStreamSwitcherSeekTest,
   EXPECT_EQ(switcher->getState().streamId, std::optional<StreamId>(2));
   switcher->acceptSourceChange();
   EXPECT_EQ(readLeft(*switcher, 1000), second->values(0, 1000));
+}
+
+TEST_F(AudioStreamSwitcherSeekTest, CannotReplayAPartlyConsumedOneShotReader) {
+  class OneShot final : public CountingNode {
+  public:
+    OneShot() : AudioGraphNode(2), CountingNode(2, 0, 1000) {}
+    bool canSeek() const override { return false; }
+    size_t seekTo(size_t) override { return size_t(-1); }
+  };
+  auto next = std::make_shared<OneShot>();
+  switcher->connectTo(first);
+  switcher->connectTo(next);
+  switcher->acceptSourceChange();
+  ASSERT_EQ(readLeft(*switcher, 1000).size(), 1000u);
+  switcher->acceptSourceChange();
+  ASSERT_EQ(readLeft(*switcher, 3).size(), 3u);
+  ASSERT_EQ(switcher->seekStream(1, 990), 990u);
+  EXPECT_EQ(readLeft(*switcher, 10), first->values(990, 1000));
+  EXPECT_EQ(switcher->getState().state, AudioGraphNodeState::FINISHED);
+
+  auto fresh = std::make_shared<OneShot>();
+  switcher->connectTo(fresh);
+  switcher->acceptSourceChange();
+  EXPECT_EQ(readLeft(*switcher, 10), fresh->values(0, 10));
 }
 
 TEST_F(AudioStreamSwitcherSeekTest, TheNextStartsOverWhereItFirstBegan) {

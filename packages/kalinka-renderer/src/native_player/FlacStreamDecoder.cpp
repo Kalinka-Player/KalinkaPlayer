@@ -50,13 +50,14 @@ StreamInfo FlacStreamDecoder::open() {
   // Probe without moving: libFLAC has read exactly up to here. Without a
   // length, every seek would be clamped to the start.
   setSeekable(flacInfo->total_samples && reposition(sourcePosition()));
-  return {.format = {.sampleRate = flacInfo->sample_rate,
-                     .channels = flacInfo->channels,
-                     .bitsPerSample = flacInfo->bits_per_sample,
-                     .sampleFormat = format},
-          .streamType = StreamType::FRAMES,
-          .streamSize = flacInfo->total_samples,
-          .prebufferMs = sourcePrebufferMs()};
+  StreamInfo info{.format = {.sampleRate = flacInfo->sample_rate,
+                             .channels = flacInfo->channels,
+                             .bitsPerSample = flacInfo->bits_per_sample,
+                             .sampleFormat = format},
+                  .streamType = StreamType::FRAMES,
+                  .streamSize = flacInfo->total_samples};
+  applyTransport(info);
+  return info;
 }
 
 bool FlacStreamDecoder::decodeNext() {

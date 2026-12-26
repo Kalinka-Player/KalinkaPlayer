@@ -78,8 +78,9 @@ def enum_name(enum_type, value: int, prefix: str) -> str:
 
 
 def source_to_dict(source) -> dict:
+    private = re.search(r"/stream/(?:[A-Za-z0-9_-]{16,}|[^?]+[?]epoch=)", source.uri)
     return {
-        "uri": source.uri,
+        "uri": None if private else source.uri,
         "mime_type": source.mime_type,
         "source_token": source.source_token,
     }
@@ -227,6 +228,7 @@ def snapshot_to_dict(snapshot) -> dict:
         ),
         "position_ms": snapshot.position_ms,
         "position_valid": snapshot.position_valid,
+        "playout_frame": snapshot.playout.frame if snapshot.HasField("playout") else None,
         "interrupted": False,
         "volume": volume_to_dict(snapshot.volume),
         "selected_device_id": (
@@ -251,6 +253,7 @@ def apply(state: dict, change: StateChange, message) -> dict:
         )
         state["position_ms"] = message.position_ms
         state["position_valid"] = message.position_valid
+        state["playout_frame"] = message.playout.frame if message.HasField("playout") else None
         state["interrupted"] = message.interrupted
         state["live_ready"] = message.live_ready
         state["live_source_frame"] = (

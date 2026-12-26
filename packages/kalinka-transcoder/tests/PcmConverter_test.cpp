@@ -73,7 +73,7 @@ TEST(PcmConverter, GivesTheSameBytesHoweverTheInputIsCut) {
   PcmConverter second(source, {48000, 2, 16});
 
   EXPECT_EQ(convert(first, bytesOf(pcm), 4 * 100),
-            convert(second, bytesOf(pcm), 4 * 100));
+            convert(second, bytesOf(pcm), 4 * 777));
 }
 
 TEST(PcmConverter, MixesDownAndDuplicates) {

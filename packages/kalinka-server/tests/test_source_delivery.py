@@ -219,11 +219,41 @@ def test_a_renderer_that_may_refuse_an_open_ended_wav_gets_flac():
     assert _format(_source("flac"), older, _enabled(format=TranscodeFormat.wav)) == FLAC
 
 
-def test_enabled_converts_even_what_the_renderer_plays():
+def test_enabled_applies_the_chosen_transport_even_to_playable_tracks():
     both = _renderer(LOSSLESS, output_rates=ANY)
     assert _format(_source("flac"), both, _enabled()) == WAV
     assert _format(_source("flac"), both, _enabled(format=TranscodeFormat.flac)) == FLAC
     assert _format(_source(DASH, "flac"), _renderer(), _enabled()) == FLAC
+
+
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("rate, expected", [
+    (TranscodeRate.source, None),
+    (TranscodeRate.r96000, None),
+    (TranscodeRate.output, FLAC),
+    (TranscodeRate.r44100, FLAC),
+])
+def test_matching_flac_uses_original_bytes_unless_joining(shared, rate, expected):
+    source = _source(FLAC, rate=96000)
+    if shared:
+        source = source.model_copy(update={"source": SHARED.source})
+    settings = _enabled(format=TranscodeFormat.flac, sample_rate=rate)
+    browser = _renderer(LOSSLESS, output_rates=(48000,), music_pcm=2)
+    assert _format(source, browser, settings) == expected
+    assert transcode_output(source, browser, settings, continuing_pcm=True).media_type == FLAC
+    assert _format(source, browser, AUTOMATIC) == WAV
+
+
+def test_matching_flac_still_respects_the_renderer_and_unknown_input_rate():
+    settings = _enabled(format=TranscodeFormat.flac, sample_rate=TranscodeRate.source)
+    limited = _renderer(LOSSLESS, accepted_rates=(48000,))
+    assert _format(_source(FLAC, rate=96000), limited, settings) == FLAC
+    assert _format(_source(FLAC), limited, settings) == FLAC
+    browser = _renderer(LOSSLESS, output_rates=(48000,))
+    assert _format(_source(FLAC), browser, settings) is None
+    assert _format(_source(FLAC, rate=44100), browser, replace(settings, sample_rate=TranscodeRate.output)) is None
+    assert _format(_source(FLAC), browser, replace(settings, sample_rate=TranscodeRate.output)) == FLAC
+    assert _format(_source(WAV, rate=96000), browser, settings) == FLAC
 
 
 def test_disabled_converts_nothing():
@@ -261,9 +291,12 @@ def test_automatic_repackages_before_it_transcodes():
     assert _format(_source(DASH, "flac"), flac_only) == FLAC
 
 
-def test_a_network_share_takes_the_transcoder_whatever_the_renderer_plays():
-    assert _format(SHARED, _renderer()) == FLAC
-    assert _format(SHARED, _renderer(capable=False)) == FLAC
+def test_a_network_share_requires_the_service_but_only_converts_when_needed():
+    assert _format(SHARED, _renderer()) is None
+    assert _format(SHARED, _renderer(capable=False)) is None
+    assert _format(SHARED, _renderer(PlayableFormats((MediaFormat(WAV),)))) == WAV
+    assert _format(SHARED, _renderer(), _enabled()) == FLAC
+    assert unplayable_reason(SHARED, _renderer(), smb_available=True) is None
     assert (
         unplayable_reason(SHARED, _renderer(capable=False))
         == "This browser needs the transcoder to play from a network share, "
@@ -370,6 +403,15 @@ def _plays_dsd(*rates, **stated):
     return _renderer(DSD_READER, dsd_rates=rates, accepted_rates=ANY, **stated)
 
 
+def test_a_shared_dsd_track_keeps_native_output_or_converts_for_pcm():
+    track = TrackSource(
+        source=SmbUrl(url="smb://nas/music/a.dsf"), format="audio/dsf", sample_rate=DSD64
+    )
+    assert _format(track, _plays_dsd(DSD64)) is None
+    assert _format(track, _plays_dsd()) == WAV
+    assert _format(track, _plays_dsd(DSD64), _enabled(format=TranscodeFormat.flac)) == FLAC
+
+
 def test_dsd_the_dac_takes_is_sent_as_it_is():
     dac = _plays_dsd(DSD64)
     assert _format(_source("audio/x-dsf", rate=DSD64), dac) is None
@@ -401,10 +443,14 @@ def test_direct_output_gets_what_it_cannot_read_with_every_sample_as_it_was():
     chosen = _enabled(
         format=TranscodeFormat.vorbis, sample_rate=TranscodeRate.r44100
     )
-    for source in (SHARED, _source("audio/mp4", "alac", rate=192000)):
-        assert transcode_output(source, dac, chosen) == TranscodeOutput(WAV)
+    assert transcode_output(SHARED, dac, chosen) is None
+    source = _source("audio/mp4", "alac", rate=192000)
+    assert transcode_output(source, dac, chosen) == TranscodeOutput(WAV)
+    shared_alac = source.model_copy(update={"source": SmbUrl(url="smb://nas/music/a.m4a")})
+    assert transcode_output(shared_alac, dac, chosen) == TranscodeOutput(WAV)
     older = _renderer(LOSSLESS, dsp=DIRECT)
-    assert transcode_output(SHARED, older, AUTOMATIC) == TranscodeOutput(FLAC)
+    assert transcode_output(shared_alac, older, AUTOMATIC) == TranscodeOutput(FLAC)
+    assert transcode_output(SHARED, older, AUTOMATIC) is None
     assert _format(SHARED, dac, DISABLED) is None
 
 
@@ -431,3 +477,23 @@ def test_only_what_touches_the_source_makes_conversions_differ(source, changed, 
     assert converts_alike(source, base, replace(base, **changed)) is alike
     assert converts_alike(source, base, base)
     assert not converts_alike(source, None, base)
+
+
+def test_no_vorbis_rate_in_common_uses_lossless_transport():
+    renderer = _renderer(
+        PlayableFormats((MediaFormat(OGG, ("vorbis",)), MediaFormat(FLAC))),
+        accepted_rates=(96000,), output_rates=(96000,), music_pcm=2,
+    )
+    result = transcode_output(
+        _source("audio/flac", rate=96000), renderer, _enabled(format=TranscodeFormat.vorbis)
+    )
+    assert result.media_type == FLAC
+    assert result.sample_rates_hz == (96000,)
+
+
+def test_vorbis_only_without_an_accepted_rate_cannot_convert_dsd():
+    renderer = _renderer(
+        PlayableFormats((MediaFormat(OGG, ("vorbis",)),)),
+        accepted_rates=(96000,), output_rates=(96000,), music_pcm=2,
+    )
+    assert transcode_output(_source(DSD), renderer, _enabled(format=TranscodeFormat.vorbis)) is None

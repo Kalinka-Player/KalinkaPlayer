@@ -1,16 +1,20 @@
-#ifndef AUDIO_GRAPH_CONTROLLER_H
-#define AUDIO_GRAPH_CONTROLLER_H
+#pragma once
 
 #include "AudioGraphNode.h"
 
 #include <list>
 #include <utility>
 
+/**
+ * @brief Presents decoded sources in order to one downstream reader.
+ * A successor can arrive before or after EOF. Accept the change to read it
+ * and disconnect retired inputs once they are no longer needed for seeking.
+ */
 class AudioStreamSwitcher : public AudioGraphOutputNode,
                             public AudioGraphInputNode {
 public:
   AudioStreamSwitcher();
-  virtual ~AudioStreamSwitcher() = default;
+  ~AudioStreamSwitcher() override;
 
   virtual void
   connectTo(std::shared_ptr<AudioGraphOutputNode> inputNode) override;
@@ -26,14 +30,13 @@ public:
   virtual size_t waitForDataFor(std::stop_token stopToken,
                                 std::chrono::milliseconds timeout,
                                 size_t size) override;
-  virtual size_t seekTo(size_t absolutePosition) override;
+  bool canSeek() const override;
+  size_t seekTo(size_t absolutePosition) override;
 
   /**
    * @brief Seeks @p stream, which may have finished here while it is still
-   * heard downstream.
-   *
-   * A finished stream becomes current again, and every stream that followed it
-   * goes back to the front of the queue, wound back to where it began.
+   * heard downstream. Later inputs return to the queue only if they can
+   * start again at their first frame.
    * @return the frame reached, or size_t(-1) for a stream this switcher does
    * not hold.
    * @note A finished stream is held until it is disconnected.
@@ -89,5 +92,3 @@ private:
   /// Moves the current source to the finished ones; the lock must be held.
   void retireCurrent(bool callbackUnhooked);
 };
-
-#endif

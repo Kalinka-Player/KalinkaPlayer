@@ -1,6 +1,6 @@
 # Architecture
 
-The core, the plugins and the renderer each live in their own package. A renderer discovers the server over mDNS and connects out to it, then fetches media over HTTP itself, from a URL the server gives it for each track. What a renderer must do to be one is written down in [`native-renderer-design.md`](native-renderer-design.md), so the bundled ALSA renderer is an implementation of that contract rather than the only possible one.
+The core, the plugins and the renderer each live in their own package. A renderer discovers the server over mDNS and connects out to it, then fetches media over HTTP from a URL the server supplies. One URL can span several compatible tracks. See the [playback diagram and examples](continuous-playback.md#playback-paths). What a renderer must do to be one is written down in [`native-renderer-design.md`](native-renderer-design.md), so the bundled ALSA renderer is an implementation of that contract rather than the only possible one.
 
 ```
 packages/
@@ -16,34 +16,38 @@ packages/
 
 Plugins are ordinary Python packages discovered at runtime via package metadata. You can add or remove functionality without touching the server core. To create your own, start from the cookiecutter template under [`template/cookiecutter-kalinka-plugin/`](../template/cookiecutter-kalinka-plugin/) and read its README. Plugin Debian packaging conventions are documented in [`plugin-deb-packaging.md`](plugin-deb-packaging.md).
 
-The transcoder runs beside the server, converts tracks and serves them over HTTP. The server controls it over a Unix socket, `/run/kalinka-transcoder/control.sock` ([protocol](../packages/kalinka-transcoder/proto/kalinka/transcoder/v1/transcoder.proto)), so both must run as the same user. Renderers read the audio from port 8010. It is optional. Plugins use it through `context.transcoder`. See its [README](../packages/kalinka-transcoder/README.md).
+The transcoder runs beside the server, converts tracks and serves them over HTTP. The server controls it over a Unix socket, `/run/kalinka-transcoder/control.sock` ([protocol](../packages/kalinka-transcoder/proto/kalinka/transcoder/v1/transcoder.proto)), so both must run as the same user. Renderers read the audio from port 8010. Supported server installations include it by default. A renderer-only machine needs no transcoder. Direct playback remains available while the service is offline. Plugins use it through `context.transcoder`. See its [README](../packages/kalinka-transcoder/README.md).
 
 ## Where the audio comes from
 
 The URL a renderer is given points either at the source or at the server. The plugin that owns the track chooses which, with the [`TrackSource`](../packages/kalinka-plugin-sdk/src/kalinka_plugin_sdk/inputmodule.py) it returns:
 
 - A `DirectUrl` is the source's own address. The renderer fetches straight from it, and no audio passes through the server. Jamendo and UPnP use it.
-- An `SmbUrl` is a file on a network share. It plays only through the transcoder.
-- A `ModuleAsset` names content the plugin holds, which the server serves at `/content/<module>/<asset>`, on the server address the renderer dialed to register. The renderer then only ever has to reach the server it already talks to, and the plugin never has to know which of the server's network interfaces that is. A live stream a plugin produces as it plays (`ContentInfo.live`) is served this way too.
+- An `SmbUrl` is a file on a network share. The C++ transcoder serves the original bytes over HTTP or converts the audio when requested.
+- A `ModuleAsset` names content the plugin holds. The server can serve it at `/content/<module>/<asset>`, on the server address the renderer dialed to register. The renderer then only ever has to reach the server it already talks to, and the plugin never has to know which of the server's network interfaces that is. A live stream a plugin produces as it plays (`ContentInfo.live`) is served this way too.
 
 Either way the source goes out in the container the plugin named, unless the renderer says it does not decode that one. A renderer lists the containers it decodes when it registers (`Capabilities.formats`), and a track in one it does not list is passed over, with the reason shown on the track. The exception is a DASH presentation for a renderer that plays MP4, a browser being one: the server serves it at `/repackaged/<id>` as the one MP4 file it amounts to. The file's header is written from the sample tables of every segment, read once when the track is queued up, and its audio is still each segment's own bytes, fetched as the renderer asks for them, so nothing is decoded and nothing is kept ([`dash_remux.py`](../packages/kalinka-server/src/kalinka_server/dash_remux.py)).
 
 Anything else goes through the transcoder, if it is running. Each renderer has its own **Audio conversion** settings, kept by the server:
 
 - **Automatic** transcodes to PCM what the renderer cannot decode, a sample rate its output does not accept (`Capabilities.accepted_rates_hz`), and lossless audio above the rates its output plays without resampling (`Capabilities.output_rates_hz`). A browser states only the second, and a renderer behind PipeWire or PulseAudio only the first. DSD is converted too, with the DSD settings chosen there, unless the renderer says it sends that rate to the DAC as native DSD or DoP (`Capabilities.dsd_output`).
-- **Enabled** transcodes every track except live audio, with the format, rate and DSD settings chosen there.
-- **Disabled** never transcodes.
+- **Enabled** applies the chosen transport and rate to each track except live audio. Readable FLAC that already matches both plays directly, unless it joins an active continuous conversion.
+- **Disabled** keeps the original audio. The C++ service can still read SMB files for the renderer.
 
 While **Direct output** is on, only a source the renderer cannot read is transcoded: losslessly, at its own rate, and never DSD to PCM.
 
+Core uses the selected stream’s rate when the source supplies one. For files with a fixed format it can also use the library index. A missing rate alone never forces resampling.
+
+Changing the settings prepares a replacement while the current stream plays. A newer selection cancels that work. If the replacement falls more than 250 ms behind playback, Core tries once at the current position. If it still lags, the current stream continues.
+
 If a conversion fails to start and the renderer can play the source, it gets the source unchanged. A renderer then converts DSD itself.
 
-Seeking in a transcoded track starts a new stream at that position. The choice is made in [`source_delivery.py`](../packages/kalinka-server/src/kalinka_server/source_delivery.py) and the streams are managed in [`transcoded_sources.py`](../packages/kalinka-server/src/kalinka_server/transcoded_sources.py).
+The native renderer and transcoder use the same `AudioStreamSwitcher` to join decoded sources before processing. Renderer capability `music_pcm` level 1 enables continuous PCM and FLAC responses. Level 2 adds Ogg Vorbis. Core supplies successors before the producer drains. The renderer’s playout cursor determines the current item. A seek keeps the play ID and replaces the reader with one starting at the requested frame. See [continuous playback](continuous-playback.md). The choice is made in [`source_delivery.py`](../packages/kalinka-server/src/kalinka_server/source_delivery.py) and the streams are managed in [`transcoded_sources.py`](../packages/kalinka-server/src/kalinka_server/transcoded_sources.py).
 
-My Library always uses `ModuleAsset`, so every library track is fetched from the server, even by the renderer on the server's own machine:
+My Library supplies a `ModuleAsset`. For conversion, Core resolves the asset to a local path, SMB source or HTTP URL. The C++ transcoder reads it and serves the converted audio. Direct playback of a local file uses the library content endpoint, even on a renderer running on the server itself.
 
 - A **Folder on this streamer** is read from disk by the server process. A share the operating system mounts counts as one. Only the first range of a track, and one every couple of minutes after it, waits for the folder to be checked and the track looked up; the ranges between check only that the file is still the one checked, by device and inode, so a lost mount is still a 503 ([`vouched_tracks.py`](../packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/vouched_tracks.py)). The server reads a range in one 1 MiB read.
-- A **Network share** in My Library uses the native SMB client independently of any browsing mount. The server relays each range the renderer asks for, copying it from the share in reads of up to 1 MiB ([`ranged_content.py`](../packages/kalinka-server/src/kalinka_server/ranged_content.py)). The plugin keeps the track open on the share between ranges, so only the first range of a track, and one every couple of minutes after it, waits for the share to be checked and the file measured ([`reader_pool.py`](../packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/storage/reader_pool.py)). The server reads the first bytes of each range before it answers, so a share that went away mid-track is still a 503 the renderer retries.
+- A **Network share** in My Library exposes its SMB location in `ContentInfo.smb`. For direct playback the C++ service opens one SMB file and serves the renderer’s HTTP byte ranges unchanged. The renderer decodes, seeks and joins tracks. Python resolves the source and owns the route lifetime. If the service is offline or refuses the reservation, the module’s [reader pool](../packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles/storage/reader_pool.py) can still supply the original file through the [content endpoint](../packages/kalinka-server/src/kalinka_server/ranged_content.py).
 
 So when sizing a server for a library, count the renderers: each one playing a library track is a stream the server sends, and with a share also a stream it receives, since every byte travels NAS → server → renderer. How much a renderer asks for in each request is its *Network request size* setting (`buffers.network_request`), or for DSD half its *DSD network buffer* (`buffers.network_dsd`), 2 MB by default.
 

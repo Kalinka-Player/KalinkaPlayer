@@ -79,6 +79,8 @@ std::vector<unsigned> resampledRates(const std::string &device) {
 
 } // namespace
 
+std::span<const unsigned> pcmProbeRates() { return kProbedRates; }
+
 std::vector<unsigned> pcmRates(std::span<const StreamAudioFormat> formats) {
   std::set<unsigned> rates;
   for (const auto &format : formats)

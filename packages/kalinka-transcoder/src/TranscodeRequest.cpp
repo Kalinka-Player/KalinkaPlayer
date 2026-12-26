@@ -18,7 +18,8 @@ std::optional<unsigned> stated(uint32_t value) {
 }
 
 std::optional<OutputCodec> codecOf(std::string_view mediaType) {
-  for (const auto codec : {OutputCodec::Flac, OutputCodec::Wav, OutputCodec::Vorbis})
+  for (const auto codec : {OutputCodec::Flac, OutputCodec::Wav,
+                           OutputCodec::Vorbis, OutputCodec::Music})
     if (mediaType == mediaTypeOf(codec))
       return codec;
   return std::nullopt;
@@ -50,6 +51,8 @@ const std::vector<std::string> &sourceSchemes() {
 
 const char *mediaTypeOf(OutputCodec codec) {
   switch (codec) {
+  case OutputCodec::Music:
+    return "application/vnd.kalinka.music-pcm";
   case OutputCodec::Flac:
     return "audio/flac";
   case OutputCodec::Vorbis:
@@ -60,12 +63,16 @@ const char *mediaTypeOf(OutputCodec codec) {
   return "audio/wav";
 }
 
+namespace {
 std::expected<TranscodeRequest, std::string>
-parseTranscode(const kalinka::transcoder::v1::Open &open) {
-  const auto &source = open.source();
-  const auto &wanted = open.output();
+parseInput(const kalinka::transcoder::v1::Source &source, bool passthrough) {
   TranscodeRequest request;
   request.uri = source.uri();
+  if (source.has_output_frame()) {
+    if (source.start_offset_ms() || source.approximate_start())
+      return std::unexpected("Conflicting start positions");
+    request.outputFrame = source.output_frame();
+  }
   request.startOffsetMs = source.start_offset_ms();
   request.approximateStart = source.approximate_start();
   if (source.has_length_ms()) {
@@ -82,10 +89,26 @@ parseTranscode(const kalinka::transcoder::v1::Open &open) {
     return std::unexpected("A source URI must not carry credentials");
   if (scheme == "smb" && !parseSmbUri(request.uri))
     return std::unexpected("An SMB source must name a file on a share");
+  request.smb = {source.smb().username(), source.smb().password(),
+                 source.smb().domain()};
+  if (passthrough) {
+    if (scheme != "smb" || source.has_frame_range() || request.startOffsetMs ||
+        request.outputFrame || request.lengthMs || request.approximateStart)
+      return std::unexpected("SMB passthrough requires a whole file");
+    const auto &type = source.mime_type();
+    if (!type.starts_with("audio/") || type.size() <= 6 || type.size() > 128 ||
+        type.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTU"
+                               "VWXYZ0123456789.+-_",
+                               6) != std::string::npos)
+      return std::unexpected("Invalid SMB media type");
+    request.passthrough = type;
+    return request;
+  }
   request.format = audioFormatOf(source.mime_type(), source.uri());
   // Live PCM is paced by whoever plays it, which this never does.
   if (request.format == AudioFormat::FormatUnsupported ||
-      request.format == AudioFormat::FormatLivePcm)
+      request.format == AudioFormat::FormatLivePcm ||
+      request.format == FormatMusicPcm)
     return std::unexpected("Unsupported source format");
   // The DASH reader fetches the manifest and every segment by HTTP itself.
   if (request.format == AudioFormat::FormatDash && !scheme.starts_with("http"))
@@ -94,11 +117,61 @@ parseTranscode(const kalinka::transcoder::v1::Open &open) {
     request.range = FrameRange{source.frame_range().start_frame(),
                                source.frame_range().end_frame(),
                                source.frame_range().sample_rate_hz()};
-  request.smb = {source.smb().username(), source.smb().password(),
-                 source.smb().domain()};
+  return request;
+}
+} // namespace
 
+std::expected<TranscodeRequest, std::string>
+parseWholeInput(const kalinka::transcoder::v1::Source &source) {
+  if (source.start_offset_ms() || source.has_output_frame() ||
+      source.has_length_ms() || source.approximate_start())
+    return std::unexpected("Expected a whole input");
+  return parseInput(source, false);
+}
+
+std::expected<TranscodeRequest, std::string>
+parseTranscode(const kalinka::transcoder::v1::Open &open) {
+  const auto &source = open.source();
+  const auto &wanted = open.output();
+  if (open.smb_passthrough() && (open.has_output() || open.has_playback()))
+    return std::unexpected("SMB passthrough requires a whole file");
+  auto parsedInput = parseInput(source, open.smb_passthrough());
+  if (!parsedInput || open.smb_passthrough())
+    return parsedInput;
+  auto request = std::move(*parsedInput);
+  if (open.has_playback()) {
+    request.generation = open.playback().generation();
+    request.occurrence = open.playback().occurrence();
+    request.inputFrame = open.playback().input_frame();
+    const auto &history = open.playback().history_by_rate();
+    if (history.size() > 64)
+      return std::unexpected("Too many history rates");
+    for (const auto &[rate, frames] : history) {
+      if (rate < kMinRate || rate > kMaxRate || !frames ||
+          frames > kMaxMusicHistoryFrames)
+        return std::unexpected("Invalid music history");
+      request.historyByRate.emplace(rate, frames);
+    }
+    if (open.playback().history_size() > 256)
+      return std::unexpected("Too many predecessors");
+    for (const auto &item : open.playback().history()) {
+      if (item.begin() >= request.inputFrame ||
+          (!request.history.empty() &&
+           request.history.back().inputFrame >= item.begin()))
+        return std::unexpected("Invalid predecessor interval");
+      auto parsed = parseWholeInput(item.source());
+      if (!parsed)
+        return std::unexpected("Invalid predecessor source");
+      parsed->inputFrame = item.begin();
+      request.history.push_back(std::move(*parsed));
+    }
+    if (!open.playback().session() || !request.generation ||
+        !request.occurrence || source.approximate_start() ||
+        source.has_length_ms())
+      return std::unexpected("Invalid playback generation");
+  }
   const auto codec = codecOf(wanted.media_type());
-  if (!codec)
+  if (!codec || (*codec == OutputCodec::Music && !request.generation))
     return std::unexpected("Unsupported output media type");
   request.output = {*codec,
                     stated(wanted.sample_rate_hz()),
@@ -126,7 +199,8 @@ parseTranscode(const kalinka::transcoder::v1::Open &open) {
   if (output.channels && *output.channels > 2)
     return std::unexpected("Unsupported output channel count");
   if (output.bits && *output.bits != 16 && *output.bits != 24 &&
-      !(*output.bits == 32 && *codec == OutputCodec::Wav))
+      !(*output.bits == 32 &&
+        (*codec == OutputCodec::Wav || *codec == OutputCodec::Music)))
     return std::unexpected("Unsupported output bit depth");
   return request;
 }

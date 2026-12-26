@@ -8,13 +8,15 @@ with the :class:`Delivery` until it is released.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Callable, Optional
 
 from kalinka_plugin_sdk.inputmodule import DirectUrl, DiscImage, SmbUrl, TrackSource
 from kalinka_plugin_sdk.transcoder import TranscodeOutput
 
 from .content_urls import content_url
+from .media_formats import FLAC, MUSIC_PCM, WAV, canonical_media_type
+from .music_run import Item, MusicRun
 from .live_audio import LiveAudioRegistry, LiveRoute, route_url
 from .renderer_registry import RendererRecord, RendererRegistry, RendererUnavailable
 from .repackaged_sources import RepackagedSources, repackaged_url
@@ -35,14 +37,14 @@ _OPEN_WAIT_S = 5.0
 class Delivery:
     """What a renderer is told to fetch, and from where in it to play."""
 
-    uri: str
+    uri: str = field(repr=False)
     mime_type: str
     start_offset_ms: int = 0
     #: The disc fetched for the track, when the renderer took that option.
     image: Optional[DiscImage] = None
     #: What it was made of, and the conversion its renderer's settings called
     #: for, carried out or not. None for a live source.
-    source: Optional[TrackSource] = None
+    source: Optional[TrackSource] = field(default=None, repr=False)
     wanted: Optional[TranscodeOutput] = None
     #: Where in the track it was asked to start.
     begun_at_ms: int = 0
@@ -50,12 +52,27 @@ class Delivery:
     #: again once released.
     live: Optional[LiveRoute] = None
     transcoded: Optional[TranscodedRoute] = None
+    passthrough: Optional[TranscodedRoute] = None
     on_release: Optional[Callable[[], None]] = None
+    on_activate: Optional[Callable[[], None]] = None
+
+    async def ready(self) -> bool:
+        """Wait for a staged reader without displacing a working stream on failure."""
+        if self.wanted and not self.transcoded:
+            return False
+        reader = self.transcoded or self.passthrough
+        return reader is None or await reader.opened() is not None
+
+    def activate(self) -> None:
+        """Start requesting successors once the queue owns this occurrence."""
+        start, self.on_activate = self.on_activate, None
+        if start:
+            start()
 
     def release(self) -> None:
         """Stop serving what was bound for it. Safe to repeat."""
         on_release, self.on_release = self.on_release, None
-        self.live = self.transcoded = None
+        self.live = self.transcoded = self.passthrough = self.on_activate = None
         if on_release is not None:
             on_release()
 
@@ -78,6 +95,8 @@ class SourceRoutes:
         self._live_audio = live_audio
         self._repackaged = repackaged
         self._transcoded = transcoded
+        self.successor = None
+        self.changed = None
 
     def unplayable_reason(
         self, source: TrackSource, renderer_id: Optional[str]
@@ -88,10 +107,16 @@ class SourceRoutes:
         if (
             record is None
             or self._repackaged_format(source, record)
-            or self._transcode_output(source, renderer_id, record)
+            or self._transcode_output(source, record)
         ):
             return None
-        return unplayable_reason(source, record)
+        return unplayable_reason(
+            source,
+            record,
+            smb_available=bool(
+                record.server_addr and self._transcoded and self._transcoded.available
+            ),
+        )
 
     def delivers_live(self, renderer_id: str) -> bool:
         record = self._registry.get(renderer_id)
@@ -118,60 +143,72 @@ class SourceRoutes:
         )
 
     async def deliver(
-        self, source: TrackSource, renderer_id: str, start_offset_ms: int = 0
+        self,
+        source: TrackSource,
+        renderer_id: str,
+        start_offset_ms: int = 0,
+        stream_id: Optional[int] = None,
+        run: Optional[MusicRun] = None,
+        *,
+        staged: bool = False,
     ) -> Delivery:
         """The source in its own container, unless the renderer needs it in
         another or its settings have every track transcoded.
 
         Raises :class:`RendererUnavailable` when there is no address to give.
         """
-        wanted = self._conversion_for(source, renderer_id)
-        delivery = await self._deliver(source, wanted, renderer_id, start_offset_ms)
+        record = self._registry.get(renderer_id)
+        wanted = self._transcode_output(
+            source, record, continuing_pcm=bool(run and run.current.input_frame)
+        )
+        if (
+            wanted
+            and self.successor
+            and stream_id is not None
+            and record
+            and record.capabilities
+            and record.capabilities.supports_continuous(wanted.media_type)
+        ):
+            if run is None:
+                run = MusicRun(Item(stream_id, source), start_offset_ms, stream_id + 1, stream_id)
+        else:
+            run = None
+        delivery = await self._deliver(source, wanted, record, start_offset_ms, run)
         delivery.source, delivery.wanted = source, wanted
         delivery.begun_at_ms = start_offset_ms
+        if not staged:
+            delivery.activate()
         return delivery
 
     def outdated(self, delivery: Delivery, renderer_id: str) -> bool:
         """Whether the renderer's settings now call for another conversion."""
         source = delivery.source
-        return source is not None and not converts_alike(
-            source, self._conversion_for(source, renderer_id), delivery.wanted
+        if source is None:
+            return False
+        run = delivery.transcoded.music if delivery.transcoded else None
+        wanted = self._transcode_output(
+            source, self._registry.get(renderer_id), continuing_pcm=bool(run and run.current.input_frame)
         )
-
-    def _conversion_for(
-        self, source: TrackSource, renderer_id: str
-    ) -> Optional[TranscodeOutput]:
-        record = self._registry.get(renderer_id)
-        return self._transcode_output(source, renderer_id, record) if record else None
+        return not converts_alike(source, wanted, delivery.wanted)
 
     async def _deliver(
         self,
         source: TrackSource,
         output: Optional[TranscodeOutput],
-        renderer_id: str,
+        record: Optional[RendererRecord],
         start_offset_ms: int,
+        run: Optional[MusicRun],
     ) -> Delivery:
-        record = self._registry.get(renderer_id)
         if record is None or record.server_addr is None:
             return Delivery(
                 _own_address(source, record), source.format or "", start_offset_ms
             )
         if output:
-            delivery = await self._deliver_transcoded(
-                source, output, record, start_offset_ms
-            )
+            delivery = await self._deliver_transcoded(source, output, record, start_offset_ms, run)
             if delivery is not None:
                 return delivery
-        if image := playable_image(source, record):
-            return Delivery(
-                content_url(
-                    record.server_addr, image.asset.module, image.asset.asset_id
-                ),
-                image.format,
-                start_offset_ms,
-                image,
-            )
-        if container := self._repackaged_format(source, record):
+        image = playable_image(source, record)
+        if not image and (container := self._repackaged_format(source, record)):
             repackaged = self._repackaged
             # By id alone: the registry drops a route nobody retired, and all
             # that it kept of the track goes with it.
@@ -182,8 +219,20 @@ class SourceRoutes:
                 start_offset_ms,
                 on_release=lambda: repackaged.retire(route_id),
             )
+        direct = TrackSource(source=image.asset, format=image.format) if image else source
+        if self._transcoded:
+            route = await self._transcoded.passthrough(direct, record.server_addr)
+            if route:
+                return Delivery(
+                    route.url,
+                    direct.format,
+                    start_offset_ms,
+                    image,
+                    passthrough=route,
+                    on_release=lambda: self._transcoded.retire(route),
+                )
         return Delivery(
-            _own_address(source, record), source.format or "", start_offset_ms
+            _own_address(direct, record), direct.format or "", start_offset_ms, image
         )
 
     async def _deliver_transcoded(
@@ -192,17 +241,34 @@ class SourceRoutes:
         output: TranscodeOutput,
         record: RendererRecord,
         start_offset_ms: int,
+        run: Optional[MusicRun],
     ) -> Optional[Delivery]:
         """None when it failed and the renderer can play the source without."""
         transcoded = self._transcoded
+        transport = (
+            replace(output, media_type=MUSIC_PCM) if run and output.media_type == WAV else output
+        )
+        capabilities = record.capabilities
+        if (
+            run
+            and record.kind == "native"
+            and capabilities
+            and not capabilities.direct
+        ):
+            run.descriptor.history_by_rate.update(dict(capabilities.music_history_by_rate))
         route = await transcoded.bind(
-            source, output, record.server_addr, start_offset_ms
+            source,
+            transport,
+            record.server_addr,
+            start_offset_ms,
+            playback=run.descriptor if run else None,
+            located=run.current.located if run else None,
         )
         playable = (
             unplayable_reason(source, record) is None
             or self._repackaged_format(source, record) is not None
         )
-        if playable:
+        if playable and (not run or run.current.located is None):
             try:
                 failed = await route.failed_within(_OPEN_WAIT_S)
             except asyncio.CancelledError:
@@ -211,13 +277,36 @@ class SourceRoutes:
             if failed:
                 transcoded.retire(route)
                 return None
-        # The stream itself starts at the offset.
-        return Delivery(
+        if run:
+
+            async def following(previous):
+                item = await self.successor(previous)
+                if not item:
+                    return None
+                wanted = self._transcode_output(
+                    item.source,
+                    self._registry.get(record.renderer_id),
+                    continuing_pcm=canonical_media_type(previous.source.format) in (FLAC, WAV),
+                )
+                if wanted != output or (
+                    previous.source.sample_rate
+                    and item.source.sample_rate
+                    and previous.source.sample_rate != item.source.sample_rate
+                ):
+                    return None
+                item.located = await transcoded.locate(item.source, record.server_addr)
+                return item
+
+            route.music = run
+        delivery = Delivery(
             route.url,
-            output.media_type,
+            transport.media_type,
             transcoded=route,
             on_release=lambda: transcoded.retire(route),
         )
+        if run:
+            delivery.on_activate = lambda: run.start(route, following, lambda: self.changed(run))
+        return delivery
 
     def _repackaged_format(
         self, source: TrackSource, record: RendererRecord
@@ -227,16 +316,22 @@ class SourceRoutes:
         return repackaged_format(source, record)
 
     def _transcode_output(
-        self, source: TrackSource, renderer_id: str, record: RendererRecord
+        self,
+        source: TrackSource,
+        record: Optional[RendererRecord],
+        *,
+        continuing_pcm: bool = False,
     ) -> Optional[TranscodeOutput]:
         if (
-            self._transcoded is None
+            record is None
+            or self._transcoded is None
             or not self._transcoded.available
             or record.server_addr is None
         ):
             return None
         return transcode_output(
-            source, record, self._transcoded.settings_for(renderer_id)
+            source, record, self._transcoded.settings_for(record.renderer_id),
+            continuing_pcm=continuing_pcm,
         )
 
 

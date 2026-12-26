@@ -7,12 +7,14 @@
 
 #include <cstdint>
 #include <expected>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace kalinka::transcoder::v1 {
 class Open;
+class Source;
 }
 
 /// Who a share is read as; an empty username is a guest.
@@ -22,7 +24,7 @@ struct SmbCredentials {
   std::string domain;
 };
 
-enum class OutputCodec { Flac, Wav, Vorbis };
+enum class OutputCodec { Flac, Wav, Vorbis, Music };
 
 /// How DSD becomes PCM; what is unset is chosen for the track.
 struct DsdConversion {
@@ -52,7 +54,20 @@ struct TranscodeRequest {
   std::optional<FrameRange> range;
   SmbCredentials smb;
   TranscodeOutput output;
+  std::optional<uint64_t> outputFrame;
+  uint64_t generation = 0;
+  uint64_t occurrence = 0;
+  uint64_t inputFrame = 0;
+  std::vector<TranscodeRequest> history;
+  /// Local FIR history in PCM frames at each possible presentation rate.
+  std::map<unsigned, uint32_t> historyByRate;
+  /// The original media type for a byte-range relay without a decoder.
+  std::optional<std::string> passthrough;
 };
+
+/// Validate a predecessor or successor independently of the transport.
+std::expected<TranscodeRequest, std::string>
+parseWholeInput(const kalinka::transcoder::v1::Source &source);
 
 /// The URI schemes a source may have.
 const std::vector<std::string> &sourceSchemes();

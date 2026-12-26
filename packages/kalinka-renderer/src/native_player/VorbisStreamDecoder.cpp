@@ -53,18 +53,19 @@ StreamInfo VorbisStreamDecoder::open() {
     }
   }
   setSeekable(seekable);
-  return {.format = format,
-          .streamType = StreamType::FRAMES,
-          .streamSize = static_cast<unsigned long>(totalFrames)};
+  StreamInfo stream{.format = format,
+                    .streamType = StreamType::FRAMES,
+                    .streamSize = static_cast<unsigned long>(totalFrames)};
+  applyTransport(stream);
+  return stream;
 }
 
 bool VorbisStreamDecoder::decodeNext() {
   std::array<char, 8192> pcm;
   int section = 0;
   const auto bytes = ov_read(&file, pcm.data(), pcm.size(), 0, 2, 1, &section);
-  // A missing or corrupt page is recoverable: libvorbisfile has moved on to
-  // the next one.
-  if (bytes == OV_HOLE && !callbackFailed()) {
+  // Skipping a damaged page would shift every subsequent music boundary.
+  if (bytes == OV_HOLE && !callbackFailed() && !streamInfo().music) {
     return true;
   }
   check(bytes, "decode");

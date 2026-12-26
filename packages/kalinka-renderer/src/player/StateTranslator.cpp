@@ -139,6 +139,12 @@ void fillPlaybackStateChanged(const StreamState &state,
                               int64_t atUnixMs,
                               renderer_pb::PlaybackStateChanged &out) {
   out.set_state(toProto(state.state));
+  if (state.playoutFrame) {
+    auto &playout = *out.mutable_playout();
+    playout.set_frame(*state.playoutFrame);
+    playout.set_monotonic_ns(state.timestamp);
+    playout.set_queued_frames(state.queuedFrames);
+  }
   out.set_position_ms(state.position < 0 ? 0 : state.position);
   // The graph reports a live position only while a stream is on the clock.
   out.set_position_valid(state.state == AudioGraphNodeState::STREAMING ||

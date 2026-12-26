@@ -332,3 +332,23 @@ async def test_bits_are_kept_only_if_transcoder_and_renderer_both_keep_them(
         ),
     )
     assert route.seen_from_track(state).stream_info.lossless_path is bit_perfect
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+async def test_optional_share_discovery_falls_back_promptly(sources, modules, blocked, caplog):
+    cancelled = asyncio.Event()
+
+    class Unavailable:
+        async def get_content_info(self, asset_id):
+            if not blocked:
+                raise OSError("private-query-value")
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+    modules["library"] = Unavailable()
+    source = TrackSource(source=ModuleAsset(module="library", asset_id="file"), format="audio/flac")
+    assert await asyncio.wait_for(sources.passthrough(source, SERVER), 1) is None
+    assert cancelled.is_set() == blocked
+    assert "private-query-value" not in caplog.text

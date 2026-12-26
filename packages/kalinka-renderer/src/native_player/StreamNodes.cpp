@@ -14,6 +14,7 @@
 #include "SineWaveNode.h"
 #include "VorbisStreamDecoder.h"
 #include "WavContainer.h"
+#include <charconv>
 
 #include <algorithm>
 #include <cstdlib>
@@ -134,8 +135,22 @@ public:
       : id(id), config(config), startOffsetMs(startOffsetMs) {}
 
   std::expected<DecoderFactory, std::string>
-  forFormat(AudioFormat format, const DsdOutput &dsd) const {
+  forFormat(AudioFormat format, const DsdOutput &dsd,
+            std::string_view url) const {
     switch (format) {
+    case AudioFormat::FormatMusicPcm: {
+      const auto at = url.find("?epoch=");
+      if (startOffsetMs || at == url.npos)
+        return std::unexpected("Missing music epoch or invalid offset");
+      uint64_t epoch = 0;
+      const auto end = url.data() + url.size();
+      const auto parsed = std::from_chars(url.data() + at + 7, end, epoch);
+      if (parsed.ec != std::errc{} || parsed.ptr != end || !epoch)
+        return std::unexpected("Invalid music epoch");
+      return [id = id, epoch] {
+        return std::make_shared<LivePcmStreamDecoder>(id, epoch);
+      };
+    }
     case AudioFormat::FormatLivePcm:
       if (startOffsetMs)
         return std::unexpected("Live PCM cannot start at an offset");
@@ -200,6 +215,8 @@ private:
 
 HttpBuffering httpBuffering(const Config &config, AudioFormat format) {
   switch (format) {
+  case FormatMusicPcm:
+    return {512 * 1024, 0};
   case FormatLivePcm:
     // Paced by its producer: one open-ended request, and little held back.
     return {16384, 0};
@@ -262,7 +279,7 @@ StreamNodes::StreamNodes(StreamId id, const std::string &url,
   }
 
   const auto decoder =
-      DecoderChoice(id, config, startOffsetMs).forFormat(format, dsd);
+      DecoderChoice(id, config, startOffsetMs).forFormat(format, dsd, url);
   if (!decoder) {
     nodeChain.emplace_back(
         std::make_shared<UnsupportedStreamNode>(id, decoder.error()));

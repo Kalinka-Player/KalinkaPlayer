@@ -242,6 +242,7 @@ message StateSnapshot {
   // See PlaybackStateChanged.signal_path.
   optional kalinka.audio.v1.SignalPath signal_path = 15;
 
+  optional Playout playout = 16;
   reserved 8;   // output_devices; the list is configuration
   reserved 12;  // ownership; superseded by playback sessions (design §3.3)
 }
@@ -301,6 +302,10 @@ message Capabilities {
   repeated uint32 accepted_rates_hz = 9;
   // Absent from a renderer that predates it.
   DsdOutput dsd_output = 10;
+  // Continuous playback with frame reports. Level 1 supports PCM and FLAC, 2 adds Vorbis.
+  uint32 music_pcm = 11;
+  // Prior PCM consumed by room correction before the first presented frame.
+  map<uint32, uint32> music_history_by_rate = 12;
 }
 
 // The DSD that reaches the sound card as DSD, native or DoP, as the output and
@@ -561,6 +566,14 @@ message PlaybackStateChanged {
   // when they reach the device as decoded, the volume aside. Restated, as
   // `format` is, whenever it changes.
   optional kalinka.audio.v1.SignalPath signal_path = 13;
+  optional Playout playout = 14;
+}
+
+// Valid only with position_valid and the matching generation's source_token.
+message Playout {
+  uint64 frame = 1; // next frame due, relative to the start of this response
+  uint64 monotonic_ns = 2;
+  uint64 queued_frames = 3;
 }
 
 // Emitted on AudioGraphNodeState::SOURCE_CHANGED — the gapless crossover.

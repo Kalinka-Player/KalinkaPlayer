@@ -48,6 +48,8 @@ protected:
   uint64_t sourceLength() const;
   /// Reserve requested by a broadcast transport, in milliseconds of audio.
   unsigned sourcePrebufferMs() const;
+  /// Transport properties persist even if the first read drained the source.
+  void applyTransport(StreamInfo &info) const;
   /// Whether playback may seek; reported by canSeek().
   void setSeekable(bool value) { seekable = value; }
   /// Keeps @p failure, the exception being handled unless given, for a

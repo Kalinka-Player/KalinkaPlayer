@@ -1,11 +1,16 @@
 """How each source reaches the renderer that is to play it."""
 
+import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from kalinka_plugin_sdk.direct_playback import OutputCapabilities
-from kalinka_plugin_sdk.inputmodule import DirectUrl, ModuleAsset, SmbUrl, TrackSource
-from kalinka_plugin_sdk.transcoder import TranscodeRefused
+from kalinka_plugin_sdk.inputmodule import (
+    ContentInfo, DirectUrl, DiscImage, ModuleAsset, SmbUrl, TrackSource,
+)
+from kalinka_plugin_sdk.transcoder import SmbAccount, TranscodeRefused
 from kalinka_server.media_formats import MediaFormat, PlayableFormats
 from kalinka_server.renderer_capabilities import RendererCapabilities
 from kalinka_server.renderer_registry import RendererUnavailable
@@ -22,6 +27,7 @@ SHARED = TrackSource(source=SmbUrl(url="smb://nas/m/a.flac"), format="audio/flac
 
 def registry(server_addr=("10.0.0.1", 8000)):
     record = SimpleNamespace(
+        renderer_id="r",
         friendly_name="Kitchen",
         server_addr=server_addr,
         capabilities=RendererCapabilities(
@@ -36,6 +42,52 @@ async def test_what_the_renderer_plays_goes_out_as_it_is():
     delivery = await SourceRoutes(registry()).deliver(ASSET, "r", 1500)
     assert delivery.uri == "http://10.0.0.1:8000/content/m/1"
     assert (delivery.mime_type, delivery.start_offset_ms) == ("audio/flac", 1500)
+
+
+@pytest.mark.parametrize("disc", [False, True])
+async def test_library_passthrough_preserves_the_renderer_offset_and_image(disc):
+    library = AsyncMock()
+    share = SmbUrl(url="smb://nas/music/album.flac", account=SmbAccount("listener", "test"))
+    library.get_content_info.return_value = ContentInfo(
+        mime_type="audio/flac", reader=lambda: pytest.fail("Python read audio"), size=1000,
+        smb=share,
+    )
+    transcoder = FakeTranscoder()
+    sources = TranscodedSources(transcoder, lambda _: TranscodingSettings(), {"m": library}.get)
+    outputs = registry()
+    image = None
+    if disc:
+        image = DiscImage(
+            asset=ModuleAsset(module="m", asset_id="image"), format="audio/flac",
+            start_frame=4410, end_frame=441000, sample_rate_hz=44100,
+        )
+        outputs["r"].capabilities = replace(
+            outputs["r"].capabilities,
+            formats=PlayableFormats((MediaFormat("audio/flac", frame_ranges=True),)),
+        )
+    routes = SourceRoutes(outputs, transcoded=sources)
+    track = ASSET.model_copy(update={"disc_image": image})
+    delivery = await routes.deliver(track, "r", 1500)
+    library.get_content_info.assert_awaited_once_with("image" if disc else "1")
+    assert delivery.passthrough and delivery.transcoded is None
+    assert delivery.uri == "http://10.0.0.1:8010/stream/0"
+    assert delivery.start_offset_ms == 1500 and delivery.image == image
+    ((source, output),) = transcoder.opened
+    assert source.uri == share.url and source.account == share.account
+    assert source.frame_range is None and source.start_offset_ms == 0
+    assert output is None
+    await asyncio.sleep(0)
+    delivery.release()
+    await asyncio.sleep(0)
+    assert transcoder.streams[0].closed
+    transcoder.refusal = TranscodeRefused("busy", "No free slot")
+    busy = await routes.deliver(track, "r")
+    assert "/content/m/" in busy.uri and busy.image == image
+    transcoder.become(False)
+    fallback = await routes.deliver(track, "r")
+    assert "/content/m/" in fallback.uri
+    assert fallback.image == image
+    await sources.close()
 
 
 async def test_a_transcoded_stream_starts_at_the_offset_itself():

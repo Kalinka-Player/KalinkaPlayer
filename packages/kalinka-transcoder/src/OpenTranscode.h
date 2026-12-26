@@ -1,34 +1,41 @@
 #pragma once
 
+#include "SmbRelay.h"
 #include "Transcode.h"
 #include "TranscodeRequest.h"
 
-#include <atomic>
+#include <boost/asio/thread_pool.hpp>
+
 #include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <semaphore>
 #include <stop_token>
 #include <string>
 
 /// How many graphs may exist at once. Thread-safe; outlives its slots.
 class RunLimit {
   struct GiveBack {
-    void operator()(RunLimit *limit) const { --limit->running; }
+    void operator()(RunLimit *limit) const { limit->available.release(); }
   };
 
 public:
   /// The right to run one graph, given back when it goes.
   using Slot = std::unique_ptr<RunLimit, GiveBack>;
 
-  explicit RunLimit(unsigned most) : most(most) {}
+  explicit RunLimit(unsigned most) : available(most) {}
   /// Null when none is left.
   Slot take();
+  /// Reserve before queueing work so the resource limit bounds the queue too.
+  PreparedInput prefetch(const TranscodeRequest &request);
+  /// Tear down the decoder off the control thread.
+  void retire(PreparedInput input);
 
 private:
-  const unsigned most;
-  std::atomic<unsigned> running{0};
+  std::counting_semaphore<> available;
+  boost::asio::thread_pool background{1};
 };
 
 /// A graph and the slot it occupies.
@@ -37,12 +44,7 @@ struct TranscodeRun {
   Transcode transcode;
 };
 
-/**
- * @brief One track the Core has open, shared by every reader of it.
- *
- * The run that prepare() opened ahead goes to the first reader, and each later
- * one gets a run of its own. Thread-safe.
- */
+/// @brief A reserved conversion with one reader per playback generation.
 class OpenTranscode {
 public:
   using OnFailed = std::function<void(const std::string &detail)>;
@@ -52,6 +54,15 @@ public:
   OpenTranscode(TranscodeRequest request, RunLimit &limit, RunLimit::Slot slot,
                 OnFailed onFailed);
 
+  /// Bind the control connection before preparing the first decoder.
+  void startPlayback(Playback::Publish publish);
+  /// Prefetch only if an additional decoder slot is free.
+  void offer(uint64_t after, Successor next);
+  /// Reclaim one decoder slot without cancelling playback.
+  bool releasePrefetch();
+  /// Hold the producer without discarding previously buffered music.
+  void pause(bool paused);
+
   /// Has readers wait for the prepare() that is to follow.
   void willPrepare();
   /**
@@ -59,8 +70,13 @@ public:
    * @throws As Transcode's constructor does; Cancelled once ended.
    */
   TranscodeDescription prepare();
+  /// Open the original file instead of preparing a decoding graph.
+  void prepareRelay();
+  /// Wait for the shared file. Its slot remains held through the last request.
+  SmbRelay &relay(std::stop_token stop, bool reading);
   /**
-   * @brief A run from the start of the track; null when too many are running.
+   * @brief Claim the prepared graph. Only independent jobs allow a fresh run.
+   * @return Null for a duplicate playback reader or a job at capacity.
    * @throws As Transcode's constructor does; Cancelled when @p stop is
    * requested as it waits for prepare().
    */
@@ -71,7 +87,7 @@ public:
    * @p timeout, what was prepared is let go.
    */
   bool awaitReader(std::chrono::milliseconds timeout);
-  void failed(const std::string &detail) const { onFailed(detail); }
+  void failed(const std::string &detail);
   /// Cuts off every reader and lets go of what was prepared.
   void end();
 
@@ -84,7 +100,10 @@ private:
   std::stop_source ending;
   std::mutex mutex;
   RunLimit::Slot reserved;
+  std::unique_ptr<SmbRelay> sharedFile;
+  bool fileRead = false;
   std::unique_ptr<TranscodeRun> prepared;
+  std::shared_ptr<Playback> playback;
   bool preparing = false;
   /// Notified as `prepared` and `preparing` change.
   std::condition_variable_any changed;

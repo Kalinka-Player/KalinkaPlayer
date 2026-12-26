@@ -50,10 +50,10 @@ std::vector<uint8_t> decode(AudioGraphOutputNode &decoder) {
 // A sequential source that fragments every request, with no length metadata.
 class SequentialInput : public AudioGraphOutputNode {
 public:
-  explicit SequentialInput(std::vector<uint8_t> bytes)
+  explicit SequentialInput(std::vector<uint8_t> bytes, StreamInfo info = {})
       : bytes(std::move(bytes)) {
-    setState({AudioGraphNodeState::STREAMING, 0,
-              StreamInfo{.streamType = StreamType::BYTES}});
+    info.streamType = StreamType::BYTES;
+    setState({AudioGraphNodeState::STREAMING, 0, info});
   }
   size_t read(void *out, size_t size) override {
     const auto count = std::min({size, bytes.size() - position, size_t{13}});
@@ -77,6 +77,53 @@ private:
   size_t position = 0;
 };
 
+size_t firstAudioPageEnd(const std::vector<uint8_t> &ogg) {
+  size_t prefix = 0;
+  for (int page = 0; page < 3; ++page) {
+    const auto segments = ogg.at(prefix + 26);
+    size_t length = 27 + segments;
+    for (size_t i = 0; i < segments; ++i) {
+      length += ogg.at(prefix + 27 + i);
+    }
+    prefix += length;
+  }
+  return prefix;
+}
+
+TEST(VorbisStreamDecoderTest, MissingPagesCannotMoveMusicBoundaries) {
+  auto ogg = encoded();
+  ogg.at(firstAudioPageEnd(ogg) + 22) ^= 1;
+  for (bool music : {false, true}) {
+    StreamInfo transport{};
+    transport.music = music;
+    auto input = std::make_shared<SequentialInput>(ogg, transport);
+    VorbisStreamDecoder decoder(7, 1024);
+    decoder.connectTo(input);
+    const auto pcm = decode(decoder);
+    EXPECT_LT(pcm.size(), kFrames * kFrameBytes);
+    EXPECT_EQ(decoder.getState().state, music ? AudioGraphNodeState::ERROR
+                                              : AudioGraphNodeState::FINISHED);
+    decoder.disconnect(input);
+  }
+}
+
+TEST(VorbisStreamDecoderTest,
+     PreservesMusicClockAndDspHistoryOverSequentialInput) {
+  StreamInfo transport{};
+  transport.music = true;
+  transport.musicHistoryFrames = 137;
+  transport.prebufferMs = 40;
+  auto input = std::make_shared<SequentialInput>(encoded(), transport);
+  VorbisStreamDecoder decoder(7, 1024);
+  decoder.connectTo(input);
+  const auto state = waitForStatus(decoder, AudioGraphNodeState::STREAMING, 5s);
+  ASSERT_TRUE(state.streamInfo);
+  EXPECT_TRUE(state.streamInfo->music);
+  EXPECT_EQ(state.streamInfo->musicHistoryFrames, 137u);
+  EXPECT_EQ(state.streamInfo->prebufferMs, 40u);
+  EXPECT_FALSE(decoder.canSeek());
+  decoder.disconnect(input);
+}
 
 TEST(VorbisStreamDecoderTest, DecodesExactFrameCountAndHandsOutWholeFrames) {
   auto source = std::make_shared<FileInputNode>(7, fixture());
@@ -362,15 +409,7 @@ TEST(VorbisStreamDecoderTest, PlaysChunkedOggWithUnknownLength) {
 TEST(VorbisStreamDecoderTest, StartsBeforeTheNextLivePageOrEndOfStream) {
   const auto ogg = encoded();
   // Identification, remaining headers, and about one second of audio.
-  size_t prefix = 0;
-  for (int page = 0; page < 3; ++page) {
-    const auto segments = ogg.at(prefix + 26);
-    size_t length = 27 + segments;
-    for (size_t i = 0; i < segments; ++i) {
-      length += ogg.at(prefix + 27 + i);
-    }
-    prefix += length;
-  }
+  const auto prefix = firstAudioPageEnd(ogg);
   auto source = std::make_shared<LiveInputNode>();
   ASSERT_EQ(source->bytes.write(ogg.data(), prefix), prefix);
   VorbisStreamDecoder decoder(1, 16384);

@@ -21,6 +21,8 @@ public:
 
 private:
   const unsigned channels;
+  std::vector<int32_t> pending;
+  ogg_int64_t pageEnd = 0;
   bool started = false;
   vorbis_info info{};
   vorbis_comment comment{};
@@ -29,5 +31,6 @@ private:
   ogg_stream_state stream{};
 
   void begin(std::vector<uint8_t> &out);
+  void submit(std::vector<uint8_t> &out);
   void drain(std::vector<uint8_t> &out);
 };

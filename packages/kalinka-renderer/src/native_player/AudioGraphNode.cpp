@@ -55,11 +55,11 @@ void AudioGraphNode::apply(const StreamState &newState) {
   if (!stamped.streamId.has_value()) {
     stamped.streamId = boundStreamId;
   }
-  // Live readiness releases Core's PCM gate, and frame reports bound backlog.
-  // Both can change without a playback-state or source transition.
+  // Clocks and readiness advance without changing the playback state.
   if (state.state == stamped.state && state.streamId == stamped.streamId &&
       state.liveReady == stamped.liveReady &&
-      state.liveSourceFrame == stamped.liveSourceFrame) {
+      state.liveSourceFrame == stamped.liveSourceFrame &&
+      state.playoutFrame == stamped.playoutFrame) {
     return;
   }
   if (stamped.streamId != state.streamId ||

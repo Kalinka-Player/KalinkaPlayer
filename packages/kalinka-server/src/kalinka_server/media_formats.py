@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
+MUSIC_PCM = "application/vnd.kalinka.music-pcm"
 FLAC = "audio/flac"
 MPEG = "audio/mpeg"
 WAV = "audio/wav"

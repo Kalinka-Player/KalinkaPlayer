@@ -12,8 +12,8 @@
  * @brief Serves the open streams over HTTP, on every address of the machine:
  * whoever knows a stream's id can read it, and there is nothing else here.
  *
- * Every GET of a stream runs its own Transcode on its connection's thread. A
- * connection answers one request and closes.
+ * A playback generation has one reader. Independent jobs allow fresh reads.
+ * A connection answers one request and closes.
  * @note Its own calls belong to the io_context's thread. It must outlive that
  * io_context's last run.
  */

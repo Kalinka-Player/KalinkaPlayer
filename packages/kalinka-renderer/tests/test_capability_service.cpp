@@ -142,3 +142,25 @@ TEST(CapabilityServiceSources, AChangeFromAnySourceIsTold) {
 
   EXPECT_EQ(listener->told.size(), 1u);
 }
+
+TEST(CapabilityServiceSources, UnchangedFirHistoryIsNotAChange) {
+  class Filter final : public CapabilitySource {
+  public:
+    uint32_t taps = 33;
+    void fillCapabilities(renderer_pb::Capabilities &out) const override {
+      for (uint32_t rate = 44100; rate <= 44100 * 16; rate *= 2)
+        (*out.mutable_music_history_by_rate())[rate] = taps - 1;
+    }
+  };
+  auto filter = std::make_shared<Filter>();
+  CapabilityService service{{filter}};
+  auto listener = std::make_shared<RecordingListener>();
+  service.addListener(listener);
+  for (int i = 0; i < 10; ++i)
+    service.refresh();
+  EXPECT_TRUE(listener->told.empty());
+  ++filter->taps;
+  service.refresh();
+  service.refresh();
+  EXPECT_EQ(listener->told.size(), 1u);
+}

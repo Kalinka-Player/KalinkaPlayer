@@ -57,8 +57,8 @@ _SETTINGS = {
         "- The format and rate are chosen for you. The DSD settings below "
         "apply.\n\n"
         "**Enabled**\n"
-        "- Every track is converted with the settings below, even one the "
-        "output could play itself.\n"
+        "- The settings below apply to every track. A matching FLAC file "
+        "can play directly unless it joins a continuous conversion.\n"
         "- Use it to save network traffic, or to give a DAC one fixed rate.\n"
         "- Bluetooth and AirPlay are never converted.\n\n"
         "**Disabled**\n"
@@ -73,7 +73,7 @@ _SETTINGS = {
             ),
             TranscodeMode.enabled: (
                 "Enabled",
-                "Converts every track, with the settings below.",
+                "Applies the settings below to every track.",
             ),
             TranscodeMode.disabled: ("Disabled", "Never converts."),
         },
@@ -87,11 +87,12 @@ _SETTINGS = {
         "traffic. The best choice on a home network.\n\n"
         "**FLAC**\n"
         "- Lossless, at about half the traffic of PCM.\n"
-        "- The server compresses each track and the output unpacks it "
+        "- The server compresses the audio and the output unpacks it "
         "again.\n\n"
         "**Ogg Vorbis**\n"
         "- Lossy, at about 256 kbit/s and no more than 48 kHz.\n"
         "- The least traffic, for a slow or metered connection.\n\n"
+        "Compatible outputs receive a continuous stream across matching tracks in all three formats. "
         "If the output cannot play the chosen format, or runs an older version "
         "that cannot take every PCM stream, FLAC or PCM is used instead. "
         + _AT_ONCE,
