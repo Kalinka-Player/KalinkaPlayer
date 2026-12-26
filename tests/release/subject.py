@@ -51,7 +51,7 @@ class Subject:
     stage: str
     machine: Machine
     streamer: Streamer
-    #: None where nothing records what the sound card plays, as on a Raspberry Pi.
+    #: None where nothing records what the box plays.
     sound: Optional[SoundCard]
     host: ReleaseHost
     server_version: str

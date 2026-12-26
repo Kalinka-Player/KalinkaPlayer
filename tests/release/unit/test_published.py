@@ -34,14 +34,22 @@ def test_a_broken_download_is_not_kept(tmp_path: Path, release: Path):
     whole = release.read_bytes()
     release.write_bytes(whole[:-10])
     with pytest.raises(Exception, match="sha256sum"):
-        published_image("v1", tmp_path / "cache")
+        published_image("v1", tmp_path / "cache", "amd64")
     release.write_bytes(whole)
-    image = published_image("v1", tmp_path / "cache")
+    image = published_image("v1", tmp_path / "cache", "amd64")
     assert image.read_bytes() == b"image" * 1000
     assert [file.name for file in image.parent.iterdir()] == [_NAME]
 
 
 def test_an_image_is_downloaded_once(tmp_path: Path, release: Path):
-    image = published_image("v1", tmp_path / "cache")
+    image = published_image("v1", tmp_path / "cache", "amd64")
     release.unlink()
-    assert published_image("v1", tmp_path / "cache") == image
+    assert published_image("v1", tmp_path / "cache", "amd64") == image
+
+
+def test_an_image_is_for_the_box_that_asked(tmp_path: Path, release: Path):
+    kept = published_image("v1", tmp_path / "cache", "amd64")
+    other = kept.with_name("kalinka-5.27.0-rpi5-arm64.img")
+    other.write_bytes(b"another image")
+    assert published_image("v1", tmp_path / "cache", "rpi5-arm64") == other
+    assert published_image("v1", tmp_path / "cache", "amd64") == kept

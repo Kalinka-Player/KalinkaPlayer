@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from image import run_logged
-from machine import CommandFailed, Login, VirtualMachine
+from machine import CommandFailed, Login, Machine, VirtualMachine
 
 
 def test_a_machine_that_never_started_is_not_waited_for(tmp_path: Path):
@@ -19,6 +19,14 @@ def test_a_machine_that_never_started_is_not_waited_for(tmp_path: Path):
     for wait in (machine.wait_for_login, machine.wait_for_server):
         with pytest.raises(RuntimeError, match="KVM kernel module"):
             wait(timeout=30)
+
+
+def test_a_box_that_stops_answering_has_not_succeeded(tmp_path: Path, monkeypatch):
+    def hang(*_, timeout: float, **__):
+        raise subprocess.TimeoutExpired("ssh", timeout)
+
+    monkeypatch.setattr("machine.subprocess.run", hang)
+    assert not Machine("box", Login(tmp_path / "key", "secret")).succeeds("true")
 
 
 class _FailingBuilder:

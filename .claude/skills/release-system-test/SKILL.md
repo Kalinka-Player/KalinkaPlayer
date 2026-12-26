@@ -1,6 +1,6 @@
 ---
 name: release-system-test
-description: Run the pre-release system test. It builds every changed component (server bundle, renderer, transcoder, supervisor, web player) as the next release, upgrades a used streamer to it through Kalinka's own update, builds a fresh image from it, and runs the regression protocol on both (database consistency, settings migration, search, Smart Search, filters, browsing, playback, renderer switching). Use when the user asks to "test the release", "run the system test before the release", "test the upgrade", "check that updating works", "sign off a release", "test the new image", or asks what is left to test before tagging. Publishes nothing. Not for the localfiles full-stack test (make system-test) or the end-to-end tests (make e2e-test).
+description: Run the pre-release system test. It builds every changed component (server bundle, renderer, transcoder, supervisor, web player) as the next release, upgrades a used streamer to it through Kalinka's own update, builds a fresh image from it, and runs the regression protocol on both (database consistency, settings migration, search, Smart Search, filters, browsing, playback, renderer switching). Use when the user asks to "test the release", "run the system test before the release", "test the upgrade", "check that updating works", "sign off a release", "test the new image", "test the Pi", "test the release on a Raspberry Pi", or asks what is left to test before tagging. Publishes nothing. Not for the localfiles full-stack test (make system-test) or the end-to-end tests (make e2e-test).
 ---
 
 # release-system-test
@@ -41,11 +41,22 @@ If `scripts/install-*.sh` changed, plan to run the upgrade stage twice, the seco
 
 Run it in the background with its output in a file. Add `--acoustid-app-key <file>` if the user gave one. If a stage stops with an error, fix the cause and run that stage and the ones after it by name; the earlier ones are kept.
 
-For a Raspberry Pi, follow the README's section. The user has to write the cards, so tell them exactly which file goes where.
+### On a Raspberry Pi
+
+```bash
+.venv/bin/python tests/release/run.py all --box --ref <commit> --app ~/Source/KalinkaAI
+```
+
+It needs no one at the Pi: the board is recognised, writes its own card and is listened to over the network. Don't hand the user steps the tool does.
+
+- **It erases the Pi's card.** Name the address and the board, and get a yes for that Pi before the first run in a conversation. A box that lacks the test's login is refused; never work around that.
+- **If it says the Pi does not answer to the test's login**, the Pi has not been introduced. Run `run.py card` and tell the user to copy the one file it names onto the card's boot partition and start the Pi. That is needed once.
+- **There is no baseline on a Pi.** Look for a failure in the report of a run on virtual machines before calling it a regression.
+- **If it stopped while the card was being written**, the Pi still answers from memory. Tell the user to leave it switched on, and run `seed` or `fresh` again, whichever it was. Only a Pi that lost its power meanwhile needs a card written by hand.
 
 ## 3. Read the result
 
-Open `tmp/release-test/REPORT.md`. For every failure, compare with the baseline column first, then work out which of these it is, with evidence from the work folder:
+Open `tmp/release-test/REPORT.md`, or `tmp/release-test-pi/REPORT.md` for a Pi. For every failure, compare with the baseline column first, then work out which of these it is, with evidence from the work folder:
 
 | Kind | How to tell | What to do |
 |---|---|---|

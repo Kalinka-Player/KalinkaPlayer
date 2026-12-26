@@ -15,6 +15,8 @@ What has to hold before a release goes out. `run.py` checks everything in the au
 
 When the upgrade is run a second time with the installer the website serves today, the report has that box as **upgraded-published-installer**.
 
+On a Raspberry Pi there is no **baseline**: it has one card, and the checks change it.
+
 The old box is not empty. Its owner has 35 tracks in eight formats, on the streamer and on a network share with a password. They have changed settings in every section, set up the renderer and an equaliser curve, marked favourites, made two collections and left a queue half played. `owner.py` and `library.py` hold the details.
 
 ## Automated checks

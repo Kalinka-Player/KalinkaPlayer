@@ -27,15 +27,16 @@ def download_release(repo: str, tag: str, target: Path, *patterns: str) -> None:
             file.rename(target / file.name)
 
 
-def published_image(tag: str, cache: Path) -> Path:
-    """The PC image of a published image release, unpacked, downloaded once."""
+def published_image(tag: str, cache: Path, target: str) -> Path:
+    """An image of a published image release, unpacked, downloaded once.
+    ``target`` is what its file is named after, such as ``rpi5-arm64``."""
     directory = cache / tag
-    unpacked = next(directory.glob("*-amd64.img"), None)
+    unpacked = next(directory.glob(f"*-{target}.img"), None)
     if unpacked is not None:
         return unpacked
-    logger.info("downloading %s", tag)
-    download_release(PLAYER_REPO, tag, directory, "*-amd64.img.xz")
-    archive = next(directory.glob("*-amd64.img.xz"))
+    logger.info("downloading %s for %s", tag, target)
+    download_release(PLAYER_REPO, tag, directory, f"*-{target}.img.xz")
+    archive = next(directory.glob(f"*-{target}.img.xz"))
     image = unpack(archive)
     archive.unlink()
     return image

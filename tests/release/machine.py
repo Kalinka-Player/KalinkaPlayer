@@ -2,8 +2,7 @@
 network, with an SSH login set up through the card's own settings files.
 
 :class:`Machine` is any box running a Kalinka image. :class:`VirtualMachine`
-is one this computer starts from a PC image; a Raspberry Pi is a plain
-:class:`Machine` at an address.
+is one this computer starts from a PC image; ``board.Board`` is a Raspberry Pi.
 """
 
 from __future__ import annotations
@@ -20,11 +19,12 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Mapping, Optional
+from typing import IO, Callable, Mapping, Optional
 
 import httpx
 
 from server_instance import free_port
+from sound import SoundCard
 from waiting import wait_until
 
 logger = logging.getLogger(__name__)
@@ -40,8 +40,8 @@ SERVICES = ("kalinka.service", "kalinka-renderer.service", "kalinka-supervisor.s
 _ERROR = 3
 _BOOT_TIMEOUT_S = 600.0
 _SHUTDOWN_TIMEOUT_S = 180.0
-#: Where a PC image's EFI partition starts: sector 4096, as targets/amd64.sh lays it out.
-_ESP_OFFSET = 4096 * 512
+#: What a partition table calls the partition a box starts from: FAT32 on a Raspberry Pi's card, EFI on a PC.
+_BOOT_PARTITION_TYPES = {"c", "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"}
 
 
 class CommandFailed(RuntimeError):
@@ -90,6 +90,11 @@ class Login:
 class Machine:
     """A box running Kalinka, as root over SSH and as a client of its API."""
 
+    #: What it plays, where something records that.
+    sound: Optional[SoundCard] = None
+    #: The output to choose in the renderer's settings, if not the one it comes with.
+    output_device: Optional[str] = None
+
     def __init__(self, host: str, login: Login, *, ssh_port: int = 22,
                  server_port: int = SERVER_PORT, control_port: int = CONTROL_PORT) -> None:
         self.host = host
@@ -127,11 +132,31 @@ class Machine:
             )
         return output
 
+    def feed(self, command: str, source: IO[bytes], *, timeout: float) -> None:
+        """Run a shell command as root with ``source`` as its input, however long that is."""
+        result = subprocess.run([*self._ssh("root"), command], stdin=source, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, timeout=timeout)
+        if result.returncode:
+            raise CommandFailed(f"{command!r} exited {result.returncode} on {self.host}:\n"
+                                f"{result.stderr.decode(errors='replace')[-3000:]}")
+
+    def spawn(self, command: str, output: IO[bytes]) -> subprocess.Popen:
+        """Start a shell command as root that goes on until it is stopped, or its connection is."""
+        return subprocess.Popen([*self._ssh("root"), command], stdin=subprocess.DEVNULL, stdout=output,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def await_success(self, command: str, *, timeout: float, what: str) -> None:
+        self._await(lambda: self.succeeds(command), timeout=timeout, what=what)
+
     def succeeds(self, command: str) -> bool:
-        return subprocess.run(
-            [*self._ssh("root"), command], stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
-        ).returncode == 0
+        """Whether a shell command run as root succeeds; not if the box does not answer."""
+        try:
+            return subprocess.run(
+                [*self._ssh("root"), command], stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+            ).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
 
     def write(self, path: str, content: bytes, mode: str = "644") -> None:
         quoted = shlex.quote(path)
@@ -190,6 +215,9 @@ class Machine:
 
     def start(self) -> None:
         """Switch the box on. One that stands on a table already is."""
+
+    def listen(self) -> None:
+        """Have :attr:`sound` hear what the box plays from here on, if anything can."""
 
     def stop(self) -> None:
         """Leave the box as someone's to use again, or switched off if this started it."""
@@ -289,7 +317,8 @@ class VirtualMachine(Machine):
         super().__init__("127.0.0.1", login, ssh_port=free_port(),
                          server_port=free_port(), control_port=free_port())
         self.disk = disk
-        self.sound = runtime / "sound.wav"
+        self._sound_file = runtime / "sound.wav"
+        self.sound = SoundCard(self._sound_file)
         self._runtime = runtime
         self._hardware = hardware
         self._qemu: Optional[subprocess.Popen] = None
@@ -309,7 +338,7 @@ class VirtualMachine(Machine):
              "-drive", f"if=pflash,format=raw,unit=1,file={self._runtime / 'vars.fd'}",
              "-drive", f"file={self.disk},format={_disk_format(self.disk)},if=virtio,discard=unmap",
              "-nic", f"user,model=virtio-net-pci,{forwards}",
-             "-audiodev", f"wav,id=sound,path={self.sound}",
+             "-audiodev", f"wav,id=sound,path={self._sound_file}",
              "-device", "intel-hda", "-device", "hda-output,audiodev=sound",
              "-serial", f"file:{self._runtime / 'serial.log'}", "-monitor", "none",
              "-qmp", f"unix:{self._qmp_path},server=on,wait=off"],
@@ -390,15 +419,27 @@ def _firmware() -> tuple[Path, Path]:
     raise RuntimeError("no OVMF firmware found: install ovmf (Debian) or edk2-ovmf (Fedora)")
 
 
-def write_card(image: Path, disk: Path, size_gb: int, files: Mapping[str, bytes]) -> None:
+def write_card(image: Path, disk: Path, files: Mapping[str, bytes], *, size_gb: Optional[int] = None) -> None:
     """Write ``image`` to ``disk`` with ``files`` on its boot partition, as
-    someone preparing a card does."""
+    someone preparing a card does. ``size_gb`` leaves room to grow into, as a
+    card has; without it the disk is as large as the image."""
     disk.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["cp", "--reflink=auto", "--sparse=always", str(image), str(disk)], check=True)
-    # Larger than the image, so the first boot has a disk to grow into.
-    os.truncate(disk, size_gb * 1024**3)
+    if size_gb is not None:
+        os.truncate(disk, size_gb * 1024**3)
+    offset = boot_partition_offset(disk)
     for name, content in files.items():
-        subprocess.run(["mcopy", "-i", f"{disk}@@{_ESP_OFFSET}", "-", f"::{name}"], input=content, check=True)
+        subprocess.run(["mcopy", "-o", "-i", f"{disk}@@{offset}", "-", f"::{name}"], input=content, check=True)
+
+
+def boot_partition_offset(image: Path) -> int:
+    """Where the partition a box starts from, and a person can write to, begins in ``image``, in bytes."""
+    table = json.loads(subprocess.run(["sfdisk", "--json", str(image)], check=True, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL).stdout)["partitiontable"]
+    for partition in table["partitions"]:
+        if partition["type"] in _BOOT_PARTITION_TYPES:
+            return partition["start"] * table.get("sectorsize", 512)
+    raise RuntimeError(f"{image} has no boot partition")
 
 
 def overlay(backing: Path, disk: Path) -> Path:
