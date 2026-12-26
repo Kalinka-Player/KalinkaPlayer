@@ -122,9 +122,11 @@ class LocalCopyKeeper:
             await self._report(status)
         elif self._download.published - _made(self._copy) < _WORTH_REPLACING:
             return status
-        failure = await _in_daemon_thread(self._download.fetch)
-        if failure is not None:
-            return failure
+        while (status := await _in_daemon_thread(self._download.fetch)) is not None:
+            if status.state is not CopyState.DOWNLOADING:
+                return status
+            if self._copy is None:
+                await self._report(status)
         if await self._open():
             self._changed()
         return CopyStatus(CopyState.UNAVAILABLE)

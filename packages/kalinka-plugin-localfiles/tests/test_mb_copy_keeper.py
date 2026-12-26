@@ -30,6 +30,7 @@ from kalinka_plugin_localfiles.enricher.musicbrainz_plugin import MusicBrainzPlu
 from kalinka_plugin_localfiles.enricher.service_backoff import ServiceBackoff
 from kalinka_plugin_localfiles.input_module_db import LocalFilesInputModuleDb
 from mb_copy import CopyBuilder
+from mb_published import PART
 
 Usage = namedtuple("Usage", "total used free")
 
@@ -69,10 +70,12 @@ class _Kept:
         self.backoff = ServiceBackoff()
         self.changed = Mock()
         self.states = []
+        self.statuses = []
         record = db.set_musicbrainz_copy
 
         async def recorded(status):
             await record(status)
+            self.statuses.append(status)
             self.states.append(status and status.state)
 
         db.set_musicbrainz_copy = recorded
@@ -270,6 +273,20 @@ class TestGettingACopy:
             await kept.until(CopyState.UNAVAILABLE)
 
     @pytest.mark.asyncio
+    async def test_the_settings_follow_the_download(
+        self, library, copy_bytes, monkeypatch, published
+    ):
+        published.publish(copy_bytes)
+        library.enricher.plugins.musicbrainz_database.source = MusicBrainzSource.LOCAL
+        async with _Kept(library, monkeypatch, published.url) as kept:
+            await kept.until(CopyState.IN_USE)
+        size = len(copy_bytes)
+        assert [s.received for s in kept.statuses if s and s.size] == [
+            *range(0, size, PART),
+            size,
+        ]
+
+    @pytest.mark.asyncio
     async def test_a_web_service_failing_after_its_arrival_is_not_held_against_it(
         self, library, monkeypatch, copy_path
     ):
@@ -352,7 +369,20 @@ class TestTheStatusLine:
         [
             (None, "musicbrainz.org."),
             (CopyStatus(CopyState.IN_USE, version="2026-12-16"), "2026-12-16"),
-            (CopyStatus(CopyState.DOWNLOADING, size=2231304192), "2.2 GB"),
+            (
+                CopyStatus(CopyState.DOWNLOADING, "", 2243035136, 1207959552, 290),
+                "1.2 of 2.2 GB (53%), about 5 minutes left. Matching uses",
+            ),
+            (
+                CopyStatus(CopyState.DOWNLOADING, "", 2243035136, 67108864, 7000),
+                "0.1 of 2.2 GB (2%), about 2 hours left.",
+            ),
+            (
+                CopyStatus(CopyState.DOWNLOADING, "", 2243035136, 2176000000, 20),
+                "2.2 of 2.2 GB (97%), about 1 minute left.",
+            ),
+            (CopyStatus(CopyState.DOWNLOADING, size=2243035136), "2.2 GB (0%). Match"),
+            (CopyStatus(CopyState.DOWNLOADING, "", 9, 9), "**Checking**"),
             (CopyStatus(CopyState.NO_ROOM, size=6298000000), "6.3 GB free and 1.0 GB"),
             (CopyStatus(CopyState.UNAVAILABLE), "cannot be downloaded"),
             (CopyStatus(CopyState.WRONG_PATH), "another kind of file"),

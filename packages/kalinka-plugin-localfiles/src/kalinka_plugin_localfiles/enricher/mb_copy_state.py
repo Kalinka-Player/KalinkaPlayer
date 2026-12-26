@@ -5,6 +5,7 @@ settings page, which says whether it is used.
 """
 
 import json
+import math
 from enum import Enum
 from typing import NamedTuple, Optional
 
@@ -27,6 +28,23 @@ class CopyStatus(NamedTuple):
     version: str = ""
     #: What the download takes, or needs to have free when there is no room.
     size: int = 0
+    #: Of a download: how much of ``size`` is here.
+    received: int = 0
+    #: How long the rest may take, 0 while that is not known.
+    left_s: int = 0
+
+    @property
+    def progress(self) -> str:
+        """How far a download is, for people."""
+        share = 100 * self.received // self.size if self.size else 0
+        text = f"{self.received / 1e9:.1f} of {self.size / 1e9:.1f} GB ({share}%)"
+        minutes = math.ceil(self.left_s / 60)
+        if not minutes:
+            return text
+        left, unit = (
+            (minutes, "minute") if minutes < 90 else (round(minutes / 60), "hour")
+        )
+        return f"{text}, about {left} {unit}{'' if left == 1 else 's'} left"
 
     def to_record(self) -> str:
         return json.dumps(self._asdict())
@@ -38,7 +56,11 @@ def status_on_record(value: Optional[str]) -> Optional[CopyStatus]:
     try:
         fields = json.loads(value or "")
         return CopyStatus(
-            CopyState(fields["state"]), str(fields["version"]), int(fields["size"])
+            CopyState(fields["state"]),
+            str(fields["version"]),
+            int(fields["size"]),
+            int(fields["received"]),
+            int(fields["left_s"]),
         )
     except (ValueError, KeyError, TypeError):
         return None

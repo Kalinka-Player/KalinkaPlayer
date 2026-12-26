@@ -173,10 +173,9 @@ def _format_musicbrainz_status(copy: Optional[CopyStatus], path: Path) -> str:
     if copy.state is CopyState.IN_USE:
         return f"**Ready** — matching uses the local copy of {copy.version}."
     if copy.state is CopyState.DOWNLOADING:
-        return (
-            f"**Downloading** — the local copy takes {copy.size / 1e9:.1f} GB. "
-            f"{web} until it is complete."
-        )
+        if copy.received == copy.size:
+            return f"**Checking** — the local copy has arrived. {web} until it is checked."
+        return f"**Downloading** — {copy.progress}. {web} until it is complete."
     if copy.state is CopyState.NO_ROOM:
         try:
             free = f" and {shutil.disk_usage(path.parent).free / 1e9:.1f} GB are"

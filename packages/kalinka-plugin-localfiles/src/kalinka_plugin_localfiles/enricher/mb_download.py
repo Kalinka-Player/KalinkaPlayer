@@ -12,6 +12,7 @@ import hashlib
 import logging
 import os
 import shutil
+import time
 from datetime import date
 from pathlib import Path
 from typing import List, Optional
@@ -71,6 +72,8 @@ class CopyDownload:
         self._manifest: Optional[_Manifest] = None
         # Not fetched again: its parts were as announced, and the sum was not.
         self._refused = ""
+        self._since = 0.0
+        self._fetched = 0
 
     def check(self) -> CopyStatus:
         """Whether there is a copy to get and room for it: ``DOWNLOADING``
@@ -79,9 +82,9 @@ class CopyDownload:
         if self._manifest is None:
             return CopyStatus(CopyState.UNAVAILABLE)
         self.discard(but=self._partial)
-        return self._no_room() or CopyStatus(
-            CopyState.DOWNLOADING, size=self._manifest.size
-        )
+        self._since = time.monotonic()
+        self._fetched = 0
+        return self._no_room() or self._progress()
 
     @property
     def published(self) -> date:
@@ -89,8 +92,9 @@ class CopyDownload:
         return self._manifest.version
 
     def fetch(self) -> Optional[CopyStatus]:
-        """Get what is still missing. None once the copy is in place, else
-        what kept it: another call goes on from there."""
+        """Get the next part still missing or, once all are here, put the copy
+        in place. None when it is; ``DOWNLOADING``, with how far it is, when
+        another call has more to do; else what kept it."""
         start = 0
         for part in self._manifest.parts:
             end = start + part.size
@@ -100,6 +104,10 @@ class CopyDownload:
                     return no_room
                 if not self._append(part, start):
                     return CopyStatus(CopyState.UNAVAILABLE)
+                self._fetched += part.size
+                progress = self._progress()
+                logger.info("Local MusicBrainz copy: %s", progress.progress)
+                return progress
             start = end
         with open(self._partial, "rb") as f:
             digest = hashlib.file_digest(f, "sha256").hexdigest()
@@ -187,6 +195,16 @@ class CopyDownload:
     def _partial(self) -> Path:
         """Named by the digest, so another publication starts afresh."""
         return self._beside(f"{self._manifest.sha256[:12]}.partial")
+
+    def _progress(self) -> CopyStatus:
+        size, received = self._manifest.size, self.received()
+        pace = (time.monotonic() - self._since) / self._fetched if self._fetched else 0
+        return CopyStatus(
+            CopyState.DOWNLOADING,
+            size=size,
+            received=received,
+            left_s=round((size - received) * pace),
+        )
 
     def _no_room(self) -> Optional[CopyStatus]:
         """The status without room for the rest. What had arrived is given
