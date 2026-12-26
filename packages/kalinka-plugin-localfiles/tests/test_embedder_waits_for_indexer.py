@@ -60,10 +60,10 @@ async def test_a_scan_starting_mid_backlog_pauses_it_between_batches(tmp_path):
     scan = contextlib.ExitStack()
     started = []
 
-    def scan_starts_during_the_first(audio):
+    def scan_starts_during_the_first(*audio):
         if not started:
             started.append(scan.enter_context(busy.hold()))
-        return embed(audio)
+        return embed(*audio)
 
     clap.get_audio_embedding = scan_starts_during_the_first
     with scan:
@@ -90,10 +90,10 @@ async def test_the_audio_model_idles_out_while_the_indexer_is_busy(tmp_path):
     scan = contextlib.ExitStack()
     started = []
 
-    def scan_starts_during_the_first(audio):
+    def scan_starts_during_the_first(*audio):
         if not started:
             started.append(scan.enter_context(busy.hold()))
-        return embed(audio)
+        return embed(*audio)
 
     clap.get_audio_embedding = scan_starts_during_the_first
     with scan:

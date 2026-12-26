@@ -263,13 +263,7 @@ def _read_fragment(
     return _pad_or_crop(chunk)
 
 
-def _describe(audio: BinaryIO) -> str:
-    """What to call a stream in a log line. File-backed streams carry the
-    name they were opened with; the rest have only their type."""
-    return getattr(audio, "name", None) or type(audio).__name__
-
-
-def _load_audio_fragments(audio: BinaryIO):
+def _load_audio_fragments(audio: BinaryIO, name: str):
     """Yield 10 s mono/48 kHz fragments from an open audio stream.
 
     Generator — never holds more than one fragment in memory at once,
@@ -279,6 +273,7 @@ def _load_audio_fragments(audio: BinaryIO):
 
     @param audio A seekable binary stream, which is what lets a track on a
         share cost the fragments sampled rather than the whole file.
+    @param name What to call the track in a log line.
     """
     try:
         import soundfile as sf
@@ -292,7 +287,7 @@ def _load_audio_fragments(audio: BinaryIO):
             n_frames = len(f)
             duration_s = n_frames / src_sr if src_sr else 0.0
             if duration_s <= 0.0:
-                logger.warning("Audio %s has zero duration", _describe(audio))
+                logger.warning("%s has zero duration", name)
                 return
 
             starts = _fragment_starts_s(duration_s)
@@ -309,10 +304,9 @@ def _load_audio_fragments(audio: BinaryIO):
                     # per file × N retry attempts.
                     if i == 0:
                         logger.warning(
-                            "Skipping %s: libsndfile cannot read first "
-                            "fragment (file may be malformed or use a "
-                            "FLAC/MP3 variant libsndfile doesn't support)",
-                            _describe(audio),
+                            "libsndfile cannot decode %s at %.0f s; skipping it",
+                            name,
+                            start_s,
                         )
                         return
                     continue
@@ -327,7 +321,7 @@ def _load_audio_fragments(audio: BinaryIO):
             # partial embeddings still get produced from the fragments
             # that did work, so this isn't a track-level failure.
     except Exception as e:
-        logger.warning("Failed to open audio %s: %s", _describe(audio), e)
+        logger.warning("Failed to open %s: %s", name, e)
         return
 
 
@@ -569,13 +563,16 @@ class ClapOnnxModel:
         self._va_head_session = None
         release_freed_memory()
 
-    def get_audio_embedding(self, audio: BinaryIO) -> Optional[np.ndarray]:
+    def get_audio_embedding(
+        self, audio: BinaryIO, name: str = "audio"
+    ) -> Optional[np.ndarray]:
         """Compute 512-dim audio embedding. Returns None on failure.
 
         @param audio A seekable binary stream of the track, opened by
             whichever storage holds it.
+        @param name What to call the track in a log line.
         """
-        return self.embed_fragments(_load_audio_fragments(audio), _describe(audio))
+        return self.embed_fragments(_load_audio_fragments(audio, name), name)
 
     def embed_fragments(
         self, fragments: Iterable[np.ndarray], name: str

@@ -41,7 +41,7 @@ class FakeClap:
     def get_text_embedding(self, _text):
         return np.ones(512, dtype="float32")
 
-    def get_audio_embedding(self, audio):
+    def get_audio_embedding(self, audio, _name):
         audio.read()
         return np.ones(512, dtype="float32")
 

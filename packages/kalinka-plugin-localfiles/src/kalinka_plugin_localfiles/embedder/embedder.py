@@ -263,8 +263,10 @@ class EmbeddingWorker:
 
         The transcoder decodes it if there is one, and for a file nothing
         here can decode it is the only way. For any other file libsndfile
-        stands in, which also takes the tracks of a raw disc image and those of
-        unknown length, whose fragments could not be placed.
+        stands in, even for one the transcoder finds unreadable: it says so of
+        a share or a sample format it cannot take, too. libsndfile also takes
+        the tracks of a raw disc image and those of unknown length, whose
+        fragments could not be placed.
 
         The file is opened through its storage and the stream handed to the
         encoder, which seeks to the fragments it samples — so a track on a
@@ -285,15 +287,21 @@ class EmbeddingWorker:
             duration_s = cue.duration_s if takes_disc_image(file_path) else 0.0
         if only_transcoded or duration_s > 0:
             if self._transcoded is not None:
+                # Opened by our own login first: it does not send again one the
+                # server refused, and the transcoder would.
+                self.storage.for_path(file_path).stat(file_path)
                 try:
-                    # Opened by our own login first: it does not send again one
-                    # the server refused, and the transcoder would.
-                    self.storage.for_path(file_path).stat(file_path)
                     return self._embed_transcoded(file_path, cue, duration_s)
                 except (FragmentsUnavailable, FragmentsUnsupported, OSError) as e:
                     if only_transcoded:
                         raise
-                    logger.debug("Decoding %s here instead: %s", file_path, e)
+                    logger.log(
+                        # Without a transcoder it would be every track.
+                        logging.INFO if isinstance(e, OSError) else logging.DEBUG,
+                        "The transcoder could not decode %s (%s); trying libsndfile",
+                        file_path,
+                        e,
+                    )
         if only_transcoded:
             return None
         try:
@@ -304,7 +312,7 @@ class EmbeddingWorker:
                 if cue else storage.open(file_path)
             )
             with stream as audio:
-                vec = self._clap.get_audio_embedding(audio)
+                vec = self._clap.get_audio_embedding(audio, file_path)
             return self._finished(vec, t0)
         except Exception as e:
             failure = storage_failure(e)
@@ -423,6 +431,7 @@ class EmbeddingWorker:
                     await self.db.defer_jobs([job["id"]])
                     deferred += 1
                     continue
+                logger.warning("Cannot read %s: %s", file_path, e)
                 await self.db.fail_job(
                     job["id"], f"unreadable: {e}", cfg.max_job_attempts
                 )
