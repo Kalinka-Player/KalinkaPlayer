@@ -33,7 +33,7 @@ from .content_urls import content_url
 from .media_formats import DASH, FLAC, MUSIC_PCM, OGG, WAV, canonical_media_type
 from .transcoder_proto import transcoder_pb2 as pb
 from .netutils import server_base_url
-from .stream_state import AudioFormatInfo, SignalPath, StreamInfo, StreamState
+from .stream_state import AudioFormatInfo, SignalPath, SignalStep, StreamInfo, StreamState
 from .transcoder_client import OpeningStream, TranscodedStream, TranscoderClient
 from .transcoding_settings import TranscodingSettings
 
@@ -51,6 +51,24 @@ _CODECS = {
     WAV: ("pcm", True),
     OGG: ("vorbis", False),
 }
+
+
+def _renderer_decode(media_type: str, decoded: AudioFormatInfo) -> Optional[SignalStep]:
+    codec = {FLAC: "FLAC", OGG: "Ogg Vorbis"}.get(media_type)
+    if not codec:
+        return None
+    details = [f"{codec} to PCM"]
+    if decoded.sample_rate:
+        details.append(f"{decoded.sample_rate / 1000:g} kHz")
+    if decoded.bits_per_sample:
+        depth = f"{decoded.bits_per_sample}-bit"
+        if "FLOAT" in decoded.sample_format:
+            depth += " float"
+        details.append(depth)
+    if decoded.channels:
+        channels = {1: "Mono", 2: "Stereo"}
+        details.append(channels.get(decoded.channels, f"{decoded.channels} channels"))
+    return SignalStep("decode", "Decoded by renderer", " · ".join(details), media_type == FLAC)
 
 
 class TranscodedRoute:
@@ -175,18 +193,22 @@ class TranscodedRoute:
         duration = None if length is None else length + self._start_offset_ms
         if self.music:
             duration = self.music.current.duration
-        paths = [p for p in (stream.signal_path, info.signal_path) if p is not None]
-        steps = [step for path in paths for step in path.steps]
+        converted, rendered = stream.signal_path, info.signal_path
+        steps = list(converted.steps) if converted else []
+        if steps and steps[-1].kind == "sent":
+            steps[-1] = replace(steps[-1], name="Sent to renderer")
+            if not rendered or not any(step.kind == "decode" for step in rendered.steps):
+                if decode := _renderer_decode(stream.media_type, info.format):
+                    steps.append(decode)
+        if rendered:
+            steps.extend(rendered.steps)
+        latency = sum(path.latency_ms for path in (converted, rendered) if path)
         return replace(
             info,
             as_received=info,
             format=stream.source_format or info.format,
             duration_ms=duration,
-            signal_path=(
-                SignalPath(steps, sum(path.latency_ms for path in paths))
-                if steps
-                else None
-            ),
+            signal_path=SignalPath(steps, latency) if steps else None,
         )
 
     def _stream(self) -> Optional[TranscodedStream]:

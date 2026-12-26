@@ -232,8 +232,8 @@ def test_flac_follows_the_browser_rate_setting(kalinka, album, events, tmp_path,
         if rate == "match_output" and device != 44100:
             assert start["transcoded"]["sample_rate"] == device
             steps = info["output"]["signal_path"]["steps"]
-            assert [s["kind"] for s in steps if s["kind"] in ("resample", "encode")] == [
-                "resample", "encode",
+            assert [s["kind"] for s in steps if s["kind"] in ("resample", "encode", "decode")] == [
+                "resample", "encode", "decode",
             ]
         else:
             assert not start["transcoded"]
@@ -272,7 +272,8 @@ def test_processed_browser_seek(kalinka, album, events, tmp_path, transport):
         }[transport]
         assert start["transcoded"]["mime_type"] == expected
         steps = start["audio_info"]["output"]["signal_path"]["steps"]
-        assert steps[-1]["kind"] == "sent"
+        handoff = ["sent"] if transport == "wav" else ["sent", "decode"]
+        assert [step["kind"] for step in steps[-len(handoff):]] == handoff
         encoders = [step for step in steps if step["kind"] == "encode"]
         assert len(encoders) == int(transport != "wav")
         if encoders:

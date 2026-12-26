@@ -347,9 +347,10 @@ TEST(OutputStage, FloatThatNoFilterTouchedGoesBackToTheDecodedIntegers) {
   const auto dry = pcm(PCM_FLOAT64_LE);
   auto padded = pcm(PCM32_LE);
   padded.bitsPerSample = 24;
+  EXPECT_EQ(trace(stage, pcm(PCM16_LE), dry, pcm(PCM24_LE), true),
+            Steps{"1:1 integer: 16-bit samples unchanged in 24-bit output"});
   EXPECT_EQ(trace(stage, pcm(PCM16_LE), dry, padded, true),
-            Steps{"1:1 integer: 16-bit into 32-bit, every sample restored "
-                  "exactly"});
+            Steps{"1:1 integer: 16-bit samples unchanged in 32-bit slots"});
   EXPECT_EQ(trace(stage, pcm(PCM24_LE), dry, pcm(PCM16_LE), true),
             (Steps{"~ dither: TPDF at 16 bits",
                    "~ integer: 64-bit float rounded to 16-bit"}))
