@@ -69,6 +69,7 @@ class TestReleaseRecords:
                 {
                     "number": 11,
                     "date": (1999, 5),
+                    "front": True,
                     "tracks": [
                         (1, 0, 100, "Hidden", 30),
                         (1, 1, 101, "One", 200),
@@ -84,6 +85,7 @@ class TestReleaseRecords:
                     "tracks": [(1, 1, 103, "Three", 215), (1, 2, 101, "One", 200)],
                 },
             ],
+            genres=(300, 200),
         )
         mirror = _mirror(copy)
 
@@ -97,6 +99,9 @@ class TestReleaseRecords:
             "title": "Album",
             "first-release-date": "1998-01-02",
         }
+        assert first["cover-art-archive"] == {"front": "true"}
+        assert second["cover-art-archive"] == {"front": "false"}
+        assert [t["name"] for t in second["tag-list"]] == ["jazz", "rock"]
         assert first["text-representation"] == {"language": "eng"}
         assert [
             (t["medium"], t["track"], t["title"], t["length_s"], t["recording_id"])
@@ -167,8 +172,8 @@ class TestReleaseSearch:
             weezer,
             [
                 _album(11, 100, ["A"], status=2),
-                _album(12, 100, ["A"], date=(2004,)),
-                _album(13, 100, ["A"], date=(1994,)),
+                _album(12, 100, ["A"], front=True, date=(2004,)),
+                _album(13, 100, ["A"], front=True, date=(1994,)),
             ],
         )
         copy.group(20, "Weezer", weezer, [_album(21, 200, ["B"])])
@@ -428,6 +433,7 @@ class TestThePluginOnALocalCopy:
                 *pressings,
                 _album(11, 100, ["One", "Two", "Three"], date=(2005,)),
             ],
+            genres=(300, 200),
         )
         plugin = _plugin(_local(_mirror(copy), _Web()))
 
@@ -437,6 +443,7 @@ class TestThePluginOnALocalCopy:
         claims = {c["field"]: c["value"] for c in result["claims"]}
         assert claims == {
             "title": "Album",
+            "genre": "jazz",
             "year": 2005,
             "original_year": 1990,
             "language": "eng",

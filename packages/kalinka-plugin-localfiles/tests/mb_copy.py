@@ -18,12 +18,14 @@ CREATE INDEX artist_gid ON artist(substr(gid, 1, 6));
 CREATE TABLE credit(id INTEGER PRIMARY KEY, name TEXT, artists TEXT);
 CREATE TABLE area(id INTEGER PRIMARY KEY, name TEXT, code TEXT);
 CREATE TABLE language(id INTEGER PRIMARY KEY, code TEXT);
+CREATE TABLE genre(id INTEGER PRIMARY KEY, name TEXT);
 CREATE VIRTUAL TABLE album_fts USING fts5(title, artist, content='',
     detail=column, columnsize=0, tokenize="unicode61 remove_diacritics 2");
 CREATE VIRTUAL TABLE artist_fts USING fts5(name, content='', detail=none,
     columnsize=0, tokenize="unicode61 remove_diacritics 2");
 INSERT INTO area VALUES (1, 'United Kingdom', 'GB');
 INSERT INTO language VALUES (1, 'eng');
+INSERT INTO genre VALUES (200, 'rock'), (300, 'jazz');
 """
 
 
@@ -102,13 +104,15 @@ class CopyBuilder:
         )
         return number * 2 + 1
 
-    def group(self, number, title, credit, releases):
+    def group(self, number, title, credit, releases, genres=()):
         """Add a release group. A release is a dict: ``number``, ``tracks`` of
         (medium, position, recording number, title, seconds[, credit]), and
-        optionally ``title``, ``status``, ``date``."""
+        optionally ``title``, ``status``, ``date``, ``front``."""
         head, body = bytearray(), bytearray()
         _varint(body, 1)
         _varint(body, 0)
+        for value in (len(genres), *genres):
+            _varint(body, value)
         _text(body, title)
         _varint(body, credit)
         _varint(body, len(releases))
@@ -117,7 +121,10 @@ class CopyBuilder:
             name = release.get("title", title)
             _varint(
                 body,
-                release.get("status", 1) << 3 | (name == title) << 2 | 1 << 1,
+                release.get("status", 1) << 3
+                | (name == title) << 2
+                | 1 << 1
+                | release.get("front", False),
             )
             if name != title:
                 _text(body, name)

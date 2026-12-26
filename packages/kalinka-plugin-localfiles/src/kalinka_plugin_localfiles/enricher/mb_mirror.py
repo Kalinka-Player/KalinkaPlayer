@@ -1,8 +1,8 @@
 """A local copy of MusicBrainz: one read-only SQLite file.
 
 Answers what the web service is asked for matching, in the shapes
-musicbrainzngs parses its replies into. The copy holds artists, releases and
-tracklists; it has no tags or genres, whose licence differs.
+musicbrainzngs parses its replies into. An album's tags are its genres, those
+given to any of its releases included.
 """
 
 from __future__ import annotations
@@ -188,7 +188,7 @@ class MusicBrainzMirror:
             group = self._read_group(row, with_tracks=False)
             pressings = sorted(
                 group.releases,
-                key=lambda r: (r.status != _OFFICIAL, r.date or "9"),
+                key=lambda r: (r.status != _OFFICIAL, not r.has_front, r.date or "9"),
             )
             for turn, release in enumerate(pressings):
                 fit = _fit(wanted_title, release.title)
@@ -301,6 +301,11 @@ class MusicBrainzMirror:
             "SELECT name FROM artist WHERE id = ?", (artist,)
         ).fetchone()[0]
 
+    def _genre(self, genre: int) -> str:
+        return self._db.execute(
+            "SELECT name FROM genre WHERE id = ?", (genre,)
+        ).fetchone()[0]
+
     _ARTIST_COLUMNS = "a.gid, a.name, a.sort, a.aliases, r.name, r.code"
 
     @staticmethod
@@ -351,6 +356,8 @@ class MusicBrainzMirror:
             "id": release.id,
             "title": release.title,
             "artist-credit-phrase": self._credit(release.credit).name,
+            "cover-art-archive": {"front": "true" if release.has_front else "false"},
+            "tag-list": [{"name": self._genre(genre)} for genre in group.genres],
             "release-group": {"id": group.id, "title": group.title},
             "medium-list": [
                 {"position": str(position), "track-list": tracks}

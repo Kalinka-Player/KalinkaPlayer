@@ -70,7 +70,7 @@ Not shipped with the packages. Fetched on first use when the corresponding featu
 |---|---|---|
 | [LAION CLAP](https://github.com/LAION-AI/CLAP) (ONNX conversions) | Smart Search over local audio | Model weights carry their own terms; see the upstream project |
 | Sentence-Transformers MiniLM (ONNX conversion) | Shared text embedder | Apache-2.0 upstream |
-| [MusicBrainz](https://musicbrainz.org/) database, reduced to artists, releases and tracklists | My Library's matching | Core data, CC0 1.0. Tags, genres and cover art data, under CC BY-NC-SA, are left out |
+| [MusicBrainz](https://musicbrainz.org/) database, reduced to artists, releases, tracklists and genres | My Library's matching | [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/), non-commercial use, for its genres and cover art data. The rest is core data, CC0 1.0 |
 | Jamendo caption index | Smart Search over the Jamendo catalog | Derived from the Jamendo API under its terms of use |
 
 ## Services

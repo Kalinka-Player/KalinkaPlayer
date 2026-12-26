@@ -41,6 +41,7 @@ class Release:
     #: ``YYYY``, ``YYYY-MM`` or ``YYYY-MM-DD``; None when undated.
     date: Optional[str]
     country: int
+    has_front: bool
     tracks: List[Track] = field(default_factory=list)
 
 
@@ -49,6 +50,8 @@ class ReleaseGroup:
     id: str
     title: str
     credit: int
+    #: The most voted for first.
+    genres: List[int]
     releases: List[Release]
 
 
@@ -121,6 +124,7 @@ def decode_group(
     body.number()  # primary type
     for _ in range(body.number()):
         body.number()  # secondary type
+    genres = [body.number() for _ in range(body.number())]
     title, credit = body.text(), body.number()
     releases = []
     for release_id in release_ids[: body.number()]:
@@ -134,10 +138,11 @@ def decode_group(
                 language=body.number(),
                 date=_date(body.number(), body.number()),
                 country=body.number(),
+                has_front=bool(flags & 1),
             )
         )
 
-    group = ReleaseGroup(group_id, title, credit, releases)
+    group = ReleaseGroup(group_id, title, credit, genres, releases)
     if not with_tracks:
         return group
 
