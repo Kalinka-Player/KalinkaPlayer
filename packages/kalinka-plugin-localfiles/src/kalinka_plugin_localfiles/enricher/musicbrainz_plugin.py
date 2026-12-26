@@ -2,7 +2,7 @@ import logging
 import musicbrainzngs
 import re
 from difflib import SequenceMatcher
-from typing import Dict, Optional, List, Tuple
+from typing import Awaitable, Callable, Dict, List, Optional, Tuple
 
 from ..config_model import LocalFilesConfig
 from ..utils.name_utils import (
@@ -167,6 +167,20 @@ class MusicBrainzPlugin(EnricherPlugin):
         """Ask ``catalogue`` from the next lookup on, those of a row under way
         included."""
         self._catalogue = catalogue
+
+    async def _ask(
+        self, lookup: Callable[[MusicBrainzCatalogue], Awaitable[Dict]]
+    ) -> Dict:
+        """The catalogue's answer. When it cannot be reached, that of the one
+        which took its place meanwhile: a silent web service is no failure of
+        the local copy that has just arrived."""
+        asked = self._catalogue
+        try:
+            return await lookup(asked)
+        except musicbrainzngs.NetworkError:
+            if asked is self._catalogue:
+                raise
+            return await lookup(self._catalogue)
 
     def config_signature(self) -> Dict:
         # Thresholds and the string-similarity floor decide whether a
@@ -426,7 +440,7 @@ class MusicBrainzPlugin(EnricherPlugin):
             if tagged is not None:
                 return tagged
 
-            result = await self._catalogue.search_artists(search_name)
+            result = await self._ask(lambda c: c.search_artists(search_name))
 
             if not result["artist-list"]:
                 logger.debug(f"No MusicBrainz match found for artist: {artist['name']}")
@@ -499,7 +513,7 @@ class MusicBrainzPlugin(EnricherPlugin):
         if not mbid:
             return None
         try:
-            found = (await self._catalogue.get_artist(mbid))["artist"]
+            found = (await self._ask(lambda c: c.get_artist(mbid)))["artist"]
         except musicbrainzngs.ResponseError as e:
             logger.info(
                 "MusicBrainz has no artist %s that the tags of %r name (%s); "
@@ -612,8 +626,8 @@ class MusicBrainzPlugin(EnricherPlugin):
             if tagged is not None:
                 return tagged
 
-            result = await self._catalogue.search_releases(
-                album["title"], album["artist_name"]
+            result = await self._ask(
+                lambda c: c.search_releases(album["title"], album["artist_name"])
             )
             if not result["release-list"]:
                 logger.debug(
@@ -646,7 +660,7 @@ class MusicBrainzPlugin(EnricherPlugin):
                 : self._catalogue.releases_to_compare
             ]:
                 try:
-                    details = await self._catalogue.get_release(cand["id"])
+                    details = await self._ask(lambda c: c.get_release(cand["id"]))
                 except EntityEnrichmentError:
                     raise
                 except musicbrainzngs.NetworkError as e:
@@ -832,7 +846,7 @@ class MusicBrainzPlugin(EnricherPlugin):
         if not mbid:
             return None
         try:
-            release = (await self._catalogue.get_release(mbid))["release"]
+            release = (await self._ask(lambda c: c.get_release(mbid)))["release"]
         except musicbrainzngs.ResponseError as e:
             logger.info(
                 "MusicBrainz has no release %s that the tags of %r name (%s); "
@@ -907,7 +921,7 @@ class MusicBrainzPlugin(EnricherPlugin):
         if cached is not None:
             return cached
         try:
-            details = await self._catalogue.get_release(release_mbid)
+            details = await self._ask(lambda c: c.get_release(release_mbid))
         except EntityEnrichmentError:
             raise
         except musicbrainzngs.NetworkError as e:
@@ -1178,8 +1192,10 @@ class MusicBrainzPlugin(EnricherPlugin):
             )
 
             # ---- Path 2: fallback global recording search ----
-            result = await self._catalogue.search_recordings(
-                track["title"], track["artist_name"], track["album_title"]
+            result = await self._ask(
+                lambda c: c.search_recordings(
+                    track["title"], track["artist_name"], track["album_title"]
+                )
             )
 
             if not result["recording-list"]:

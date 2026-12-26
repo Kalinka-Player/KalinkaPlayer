@@ -5,6 +5,7 @@ from collections import namedtuple
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import musicbrainzngs
 import pytest
 
 from kalinka_plugin_localfiles import module_setup
@@ -267,6 +268,22 @@ class TestGettingACopy:
         monkeypatch.setattr(mb_copy_keeper, "open_mirror", refuse)
         async with _Kept(library, monkeypatch) as kept:
             await kept.until(CopyState.UNAVAILABLE)
+
+    @pytest.mark.asyncio
+    async def test_a_web_service_failing_after_its_arrival_is_not_held_against_it(
+        self, library, monkeypatch, copy_path
+    ):
+        async with _Kept(library, monkeypatch) as kept:
+            copy = kept.plugin._catalogue
+
+            class Slow(WebCatalogue):
+                async def search_artists(self, _name):
+                    kept.plugin.use_catalogue(copy)
+                    raise musicbrainzngs.NetworkError("503")
+
+            kept.plugin.use_catalogue(Slow())
+            found = await kept.plugin.enrich_artist({"id": "a", "name": "Band"})
+            assert found["updates"]["mbid"]
 
     @pytest.mark.asyncio
     async def test_a_download_that_gets_on_is_soon_continued(
