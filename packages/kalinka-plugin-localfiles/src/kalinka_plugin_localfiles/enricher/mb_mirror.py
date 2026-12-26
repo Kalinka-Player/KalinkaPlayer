@@ -188,7 +188,7 @@ class MusicBrainzMirror:
             group = self._read_group(row, with_tracks=False)
             pressings = sorted(
                 group.releases,
-                key=lambda r: (r.status != _OFFICIAL, not r.has_front, r.date or "9"),
+                key=lambda r: (r.status != _OFFICIAL, r.date or "9"),
             )
             for turn, release in enumerate(pressings):
                 fit = _fit(wanted_title, release.title)
@@ -351,7 +351,6 @@ class MusicBrainzMirror:
             "id": release.id,
             "title": release.title,
             "artist-credit-phrase": self._credit(release.credit).name,
-            "cover-art-archive": {"front": "true" if release.has_front else "false"},
             "release-group": {"id": group.id, "title": group.title},
             "medium-list": [
                 {"position": str(position), "track-list": tracks}

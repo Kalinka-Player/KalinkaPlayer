@@ -26,8 +26,8 @@ from .mb_snapshot import SNAPSHOT_FORMAT
 logger = logging.getLogger(__name__.split(".")[-1])
 
 MANIFEST_URL = (
-    "https://github.com/Kalinka-Player/KalinkaPlayer/releases/download/"
-    f"musicbrainz-v{SNAPSHOT_FORMAT}/manifest.json"
+    "https://github.com/Kalinka-Player/musicbrainz-snapshot/releases/latest/"
+    f"download/manifest-v{SNAPSHOT_FORMAT}.json"
 )
 
 _MANIFEST_MAX_BYTES = 1 << 20

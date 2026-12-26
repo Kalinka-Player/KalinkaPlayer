@@ -41,7 +41,6 @@ class Release:
     #: ``YYYY``, ``YYYY-MM`` or ``YYYY-MM-DD``; None when undated.
     date: Optional[str]
     country: int
-    has_front: bool
     tracks: List[Track] = field(default_factory=list)
 
 
@@ -135,7 +134,6 @@ def decode_group(
                 language=body.number(),
                 date=_date(body.number(), body.number()),
                 country=body.number(),
-                has_front=bool(flags & 1),
             )
         )
 

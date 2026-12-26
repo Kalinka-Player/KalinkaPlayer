@@ -105,7 +105,7 @@ class CopyBuilder:
     def group(self, number, title, credit, releases):
         """Add a release group. A release is a dict: ``number``, ``tracks`` of
         (medium, position, recording number, title, seconds[, credit]), and
-        optionally ``title``, ``status``, ``date``, ``front``."""
+        optionally ``title``, ``status``, ``date``."""
         head, body = bytearray(), bytearray()
         _varint(body, 1)
         _varint(body, 0)
@@ -117,10 +117,7 @@ class CopyBuilder:
             name = release.get("title", title)
             _varint(
                 body,
-                release.get("status", 1) << 3
-                | (name == title) << 2
-                | 1 << 1
-                | release.get("front", False),
+                release.get("status", 1) << 3 | (name == title) << 2 | 1 << 1,
             )
             if name != title:
                 _text(body, name)
