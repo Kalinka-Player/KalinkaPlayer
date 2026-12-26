@@ -176,7 +176,7 @@ async def test_audio_that_will_not_embed_now_stays_given_up_on(tmp_path, caplog)
     config.ai_search.max_job_attempts = 1
     await db.schedule_new_jobs(CLAP_MODEL_VERSION)
     worker = fake_worker(config, db)
-    worker._new_clap().get_audio_embedding = lambda _audio: None
+    worker._new_clap().get_audio_embedding = lambda *_audio: None
     worker._audio_available = True
 
     with caplog.at_level(logging.WARNING):

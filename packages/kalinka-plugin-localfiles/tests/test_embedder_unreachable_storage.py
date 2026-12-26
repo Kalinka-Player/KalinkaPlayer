@@ -102,7 +102,7 @@ class _Encoder:
     def __init__(self, fails_on: bytes = b"") -> None:
         self.fails_on = fails_on
 
-    def get_audio_embedding(self, audio):
+    def get_audio_embedding(self, audio, _name):
         data = audio.read()
         if self.fails_on and data == self.fails_on:
             raise ValueError("not a decodable stream")

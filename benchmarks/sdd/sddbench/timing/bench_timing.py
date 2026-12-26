@@ -123,10 +123,10 @@ def _patch_clap_onnx(module) -> None:
     original_embed = model.get_audio_embedding
 
     @functools.wraps(original_embed)
-    def get_audio_embedding(self, audio):
+    def get_audio_embedding(self, *audio):
         _reset("decode_s", "infer_s")
         start = time.perf_counter()
-        result = original_embed(self, audio)
+        result = original_embed(self, *audio)
         total = time.perf_counter() - start
         decode, infer = _bucket("decode_s"), _bucket("infer_s")
         emit(

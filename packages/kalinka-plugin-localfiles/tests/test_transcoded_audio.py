@@ -2,6 +2,7 @@
 
 import asyncio
 import http.server
+import logging
 import multiprocessing
 import struct
 import threading
@@ -331,7 +332,7 @@ async def embed(tmp_path, fragments, suffix, segment=None):
         list(waves), np.ones(512, dtype="float32")
     )[1]
     decode = clap.get_audio_embedding
-    clap.get_audio_embedding = lambda audio: (here.append(1), decode(audio))[1]
+    clap.get_audio_embedding = lambda *audio: (here.append(1), decode(*audio))[1]
     worker._audio_available = True
     await db.schedule_new_jobs(1)
     await worker._process_clap_batch()
@@ -372,6 +373,19 @@ async def test_a_track_of_a_raw_disc_image_is_read_here(tmp_path):
 async def test_what_can_be_decoded_here_needs_no_transcoder(tmp_path, error):
     _, _, state, here = await embed(tmp_path, Fragments(error), "flac")
     assert (state, here) == ("done", True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix, state", [("flac", "done"), ("dsf", "pending")])
+async def test_a_file_the_transcoder_cannot_read_is_named_in_the_log(
+    tmp_path, caplog, suffix, state
+):
+    caplog.set_level(logging.INFO)
+    fragments = Fragments(OSError("seek failed"))
+    assert (await embed(tmp_path, fragments, suffix))[2:] == (state, suffix == "flac")
+    assert any(
+        f"/t.{suffix}" in line and "seek failed" in line for line in caplog.messages
+    )
 
 
 @pytest.mark.asyncio

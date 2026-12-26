@@ -163,7 +163,7 @@ def _open_bufferings(client) -> list[int]:
 class _FragmentEncoder:
     """Stands in for CLAP, sampling a few fragments as the real one does."""
 
-    def get_audio_embedding(self, audio):
+    def get_audio_embedding(self, audio, _name):
         for offset in (0, 400_000, 800_000):
             audio.seek(offset)
             audio.read(65_536)

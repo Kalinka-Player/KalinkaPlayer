@@ -440,7 +440,7 @@ async def test_album_playback_and_clap_use_identical_track_windows(indexer, suff
             assert response.content == image.read_bytes()
 
     class Encoder:
-        def get_audio_embedding(self, stream):
+        def get_audio_embedding(self, stream, _name):
             with sf.SoundFile(stream) as wav:
                 received.append(wav.read(dtype="int16").tobytes())
             return np.ones(512, dtype="float32")
