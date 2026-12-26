@@ -200,6 +200,8 @@ def test_my_library_reads_sources_then_ai_search_then_metadata_then_library(
     assert [short(f.path) for f in enricher.fields] == [
         "enricher.enabled",
         "enricher.status_view",
+        "enricher.plugins.musicbrainz_database.source",
+        "musicbrainz.status_view",
         *([] if bundled else ["enricher.plugins.acoustid.api_key"]),
         "enricher.plugins.acoustid.account",
         "acoustid.status_view",

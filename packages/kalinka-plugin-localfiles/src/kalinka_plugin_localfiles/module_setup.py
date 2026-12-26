@@ -9,6 +9,7 @@ import shutil
 import threading
 import time
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Callable, ClassVar, Mapping, Optional, cast
 
 from kalinka_plugin_sdk import (
@@ -31,6 +32,7 @@ from .config_model import (
     AccountSignIn,
     AcoustIDAction,
     LocalFilesConfig,
+    MusicBrainzSource,
     LocalLocation,
     LocalSource,
     MusicSource,
@@ -65,6 +67,7 @@ from .localfiles import LocalFilesInputModule
 from .play_history import PlayHistoryRecorder
 from .transcoded_audio import FragmentServer
 from .optional_packages import OPTIONAL_PACKAGES
+from .enricher.mb_copy_state import CopyState, CopyStatus
 from . import librarian
 from . import embedder
 from . import searcher
@@ -159,6 +162,36 @@ _ACOUSTID_REFUSAL_MESSAGES = {
         "(https://acoustid.org/new-application)."
     ),
 }
+
+
+def _format_musicbrainz_status(copy: Optional[CopyStatus], path: Path) -> str:
+    """Say where MusicBrainz matches come from, and why not from a copy at
+    ``path`` when the settings allow one."""
+    web = "Matching uses musicbrainz.org"
+    if copy is None:
+        return f"{web}."
+    if copy.state is CopyState.IN_USE:
+        return f"**Ready** — matching uses the local copy of {copy.version}."
+    if copy.state is CopyState.DOWNLOADING:
+        return (
+            f"**Downloading** — the local copy takes {copy.size / 1e9:.1f} GB. "
+            f"{web} until it is complete."
+        )
+    if copy.state is CopyState.NO_ROOM:
+        try:
+            free = f" and {shutil.disk_usage(path.parent).free / 1e9:.1f} GB are"
+        except OSError:
+            free = ""
+        return (
+            f"**Not enough space** — the local copy needs {copy.size / 1e9:.1f} GB "
+            f"free{free}. {web}."
+        )
+    if copy.state is CopyState.WRONG_PATH:
+        return (
+            f"**Not available** — `{path}` is a folder or another kind of file, so "
+            f"the local copy cannot be kept there. {web}."
+        )
+    return f"**Not available** — the local copy cannot be downloaded or read now. {web}."
 
 
 def _format_subfeature_status(sf: "_SubfeatureBookkeeping") -> str:
@@ -508,6 +541,12 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         ),
         "acoustid.status_view": DynamicFieldDecl(
             section_id="enricher.plugins.acoustid",
+            label="Status",
+            widget="rich_text",
+            value_type="str",
+        ),
+        "musicbrainz.status_view": DynamicFieldDecl(
+            section_id="enricher.plugins.musicbrainz_database",
             label="Status",
             widget="rich_text",
             value_type="str",
@@ -999,6 +1038,20 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         }
         return None if outdated.get(refusal) else refusal
 
+    def _musicbrainz_status(self) -> str:
+        module = self._inputmodule
+        if self._context is None or module is None:
+            return ""
+        config = LocalFilesConfig(**self._context.config.model_dump())
+        plugins = config.enricher.plugins
+        if not (config.enricher.enabled and plugins.musicbrainz.enabled):
+            return "**Disabled** — MusicBrainz is not used."
+        settings = plugins.musicbrainz_database
+        copy = None
+        if settings.source != MusicBrainzSource.WEB and module.db_manager.is_good():
+            copy = module.db_manager.musicbrainz_copy()
+        return _format_musicbrainz_status(copy, settings.copy_path)
+
     def _known_folder_statuses(self) -> list[tuple[RootStatus, Optional[str]]]:
         """The last check of the music folders, without probing any.
 
@@ -1119,6 +1172,8 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
                 for status, stored in statuses
             )
             return "\n\n".join(reports)
+        if path == "musicbrainz.status_view":
+            return self._musicbrainz_status()
         # Strip the "<subfeature>." prefix from a "<subfeature>.status_view" path.
         if path.endswith(".status_view"):
             sf_id = path[: -len(".status_view")]

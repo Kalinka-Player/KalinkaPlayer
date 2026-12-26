@@ -12,6 +12,8 @@ from ..utils.name_utils import (
 )
 from .enricher_plugin import (
     EnricherPlugin,
+    EntityEnrichmentError,
+    TransientEnrichmentError,
     inferred_claims,
     raise_musicbrainz_unreachable,
 )
@@ -26,7 +28,8 @@ from .match_utils import (
     tracklist_coverage_bonus,
 )
 from .keyed_lock import KeyedLock
-from .mb_client import mb_call, set_user_agent
+from .mb_catalogue import MusicBrainzCatalogue, WebCatalogue
+from .mb_client import set_user_agent
 from .tracklist_align import Alignment, align_tracklist
 
 logger = logging.getLogger(__name__.split(".")[-1])
@@ -117,9 +120,15 @@ class MusicBrainzPlugin(EnricherPlugin):
     # differently re-open on this bump.
     ENRICHER_VERSION = 3
 
-    def __init__(self, config: LocalFilesConfig, db_manager):
+    def __init__(
+        self,
+        config: LocalFilesConfig,
+        db_manager,
+        catalogue: Optional[MusicBrainzCatalogue] = None,
+    ):
         self.config = config
         self.db_manager = db_manager
+        self._catalogue = catalogue or WebCatalogue()
 
         # Threshold configurations - can be overridden in config
         self.artist_threshold = config.enricher.plugins.musicbrainz.artist_threshold
@@ -154,6 +163,11 @@ class MusicBrainzPlugin(EnricherPlugin):
 
         set_user_agent(self.user_agent)
 
+    def use_catalogue(self, catalogue: MusicBrainzCatalogue) -> None:
+        """Ask ``catalogue`` from the next lookup on, those of a row under way
+        included."""
+        self._catalogue = catalogue
+
     def config_signature(self) -> Dict:
         # Thresholds and the string-similarity floor decide whether a
         # candidate is accepted, so changing any of them can flip a
@@ -166,6 +180,7 @@ class MusicBrainzPlugin(EnricherPlugin):
             "string_similarity": self.string_similarity_threshold,
             # Changes the search text, so garbled rows re-open when set.
             "legacy_tag_encoding": self.legacy_tag_encoding,
+            **self._catalogue.signature(),
         }
 
     def _normalize_string(self, text: str) -> str:
@@ -411,12 +426,7 @@ class MusicBrainzPlugin(EnricherPlugin):
             if tagged is not None:
                 return tagged
 
-            result = await mb_call(
-                musicbrainzngs.search_artists,
-                search_name,
-                strict=True,  # Use strict search mode
-                limit=20,  # Limit results to top matches
-            )
+            result = await self._catalogue.search_artists(search_name)
 
             if not result["artist-list"]:
                 logger.debug(f"No MusicBrainz match found for artist: {artist['name']}")
@@ -438,10 +448,10 @@ class MusicBrainzPlugin(EnricherPlugin):
 
             return self._identified_artist(best_match, score, similarity)
 
+        except (TransientEnrichmentError, EntityEnrichmentError):
+            raise
         except musicbrainzngs.NetworkError as e:
             raise_musicbrainz_unreachable(e)
-            logger.error(f"Error enriching artist {artist['name']}: {str(e)}")
-            return None
         except Exception as e:
             logger.error(f"Error enriching artist {artist['name']}: {str(e)}")
             return None
@@ -489,11 +499,7 @@ class MusicBrainzPlugin(EnricherPlugin):
         if not mbid:
             return None
         try:
-            found = (
-                await mb_call(
-                    musicbrainzngs.get_artist_by_id, mbid, includes=["aliases"]
-                )
-            )["artist"]
+            found = (await self._catalogue.get_artist(mbid))["artist"]
         except musicbrainzngs.ResponseError as e:
             logger.info(
                 "MusicBrainz has no artist %s that the tags of %r name (%s); "
@@ -606,12 +612,8 @@ class MusicBrainzPlugin(EnricherPlugin):
             if tagged is not None:
                 return tagged
 
-            result = await mb_call(
-                musicbrainzngs.search_releases,
-                album["title"],
-                artistname=album["artist_name"],
-                strict=True,
-                limit=20,
+            result = await self._catalogue.search_releases(
+                album["title"], album["artist_name"]
             )
             if not result["release-list"]:
                 logger.debug(
@@ -634,20 +636,19 @@ class MusicBrainzPlugin(EnricherPlugin):
                 )
                 return None
 
-            # ---- Stage B: fetch top 3, score by tracklist duration ----
+            # ---- Stage B: fetch the top few, score by tracklist duration ----
             # Fetching the winner's recordings is something we'd do anyway
             # below; doing it for two extras costs ~2 additional MB calls
             # per album but lets us tell std/deluxe/reissue apart.
             scored: List[Tuple[Dict, float, float, Dict]] = []
             candidate_rows: List[Dict] = []
-            for cand, base_score, similarity in shortlist[:3]:
+            for cand, base_score, similarity in shortlist[
+                : self._catalogue.releases_to_compare
+            ]:
                 try:
-                    details = await mb_call(
-                        musicbrainzngs.get_release_by_id,
-                        cand["id"],
-                        includes=["recordings", "artist-credits", "tags",
-                                  "release-groups"],
-                    )
+                    details = await self._catalogue.get_release(cand["id"])
+                except EntityEnrichmentError:
+                    raise
                 except musicbrainzngs.NetworkError as e:
                     raise_musicbrainz_unreachable(e)
                 except Exception as e:
@@ -736,10 +737,10 @@ class MusicBrainzPlugin(EnricherPlugin):
 
             return self._identified_release(best, best_similarity, mb_release_data)
 
+        except (TransientEnrichmentError, EntityEnrichmentError):
+            raise
         except musicbrainzngs.NetworkError as e:
             raise_musicbrainz_unreachable(e)
-            logger.error(f"Error enriching album {album['title']}: {str(e)}")
-            return None
         except Exception as e:
             logger.error(f"Error enriching album {album['title']}: {str(e)}")
             return None
@@ -831,13 +832,7 @@ class MusicBrainzPlugin(EnricherPlugin):
         if not mbid:
             return None
         try:
-            release = (
-                await mb_call(
-                    musicbrainzngs.get_release_by_id,
-                    mbid,
-                    includes=["recordings", "artist-credits", "tags", "release-groups"],
-                )
-            )["release"]
+            release = (await self._catalogue.get_release(mbid))["release"]
         except musicbrainzngs.ResponseError as e:
             logger.info(
                 "MusicBrainz has no release %s that the tags of %r name (%s); "
@@ -912,11 +907,9 @@ class MusicBrainzPlugin(EnricherPlugin):
         if cached is not None:
             return cached
         try:
-            details = await mb_call(
-                musicbrainzngs.get_release_by_id,
-                release_mbid,
-                includes=["recordings"],
-            )
+            details = await self._catalogue.get_release(release_mbid)
+        except EntityEnrichmentError:
+            raise
         except musicbrainzngs.NetworkError as e:
             raise_musicbrainz_unreachable(e)
         except Exception as e:
@@ -1185,13 +1178,8 @@ class MusicBrainzPlugin(EnricherPlugin):
             )
 
             # ---- Path 2: fallback global recording search ----
-            result = await mb_call(
-                musicbrainzngs.search_recordings,
-                track["title"],
-                artistname=track["artist_name"],
-                release=track["album_title"],
-                strict=True,  # Use strict search mode
-                limit=20,  # Limit results to top matches
+            result = await self._catalogue.search_recordings(
+                track["title"], track["artist_name"], track["album_title"]
             )
 
             if not result["recording-list"]:
@@ -1230,10 +1218,10 @@ class MusicBrainzPlugin(EnricherPlugin):
             # Return data for further enrichment if needed
             return {"updates": updates, "mbid": recording_mbid}
 
+        except (TransientEnrichmentError, EntityEnrichmentError):
+            raise
         except musicbrainzngs.NetworkError as e:
             raise_musicbrainz_unreachable(e)
-            logger.error(f"Error enriching track {track['title']}: {str(e)}")
-            return None
         except Exception as e:
             logger.error(f"Error enriching track {track['title']}: {str(e)}")
             return None
