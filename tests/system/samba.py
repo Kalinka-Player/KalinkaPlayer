@@ -28,7 +28,8 @@ class SambaShare:
     USERNAME = "kalinka"
     PASSWORD = "kalinka-pass"
 
-    def __init__(self, share_dir: Path, port: int, *, name: str = "kalinka-system-test-smb") -> None:
+    def __init__(self, share_dir: Path, port: int, name: str = "kalinka-system-test-smb") -> None:
+        """``name`` is the container's; starting one removes any other of that name."""
         self.share_dir = share_dir
         self.port = port
         self._name = name
