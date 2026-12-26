@@ -71,8 +71,8 @@ class _Kept:
         record = db.set_musicbrainz_copy
 
         async def recorded(status):
-            self.states.append(status and status.state)
             await record(status)
+            self.states.append(status and status.state)
 
         db.set_musicbrainz_copy = recorded
         self.keeper = LocalCopyKeeper(
