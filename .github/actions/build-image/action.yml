@@ -19,6 +19,10 @@ inputs:
     description: 'Prebuilt supervisor package from the package job'
     required: false
     default: ''
+  test-debs:
+    description: 'Directory of unpublished packages to install over the release'
+    required: false
+    default: ''
   github-token:
     description: Raises the GitHub API rate limit while the build finds the release
     required: false
@@ -63,17 +67,18 @@ runs:
         TARGET: ${{ inputs.target }}
         KALINKA_VERSION: ${{ inputs.kalinka-version }}
         SUPERVISOR_DEB: ${{ inputs.supervisor-deb }}
+        TEST_DEBS_DIR: ${{ inputs.test-debs }}
       run: |
         # As root, as build-image.sh is: rpi-image-gen runs in a privileged container.
         if [ -f "packages/kalinka-image/rpi-image-gen/config/kalinka-$TARGET.yaml" ]; then
           sudo --preserve-env=GITHUB_TOKEN \
             env OUT_DIR="$GITHUB_WORKSPACE/out" SUPERVISOR_DEB="$SUPERVISOR_DEB" \
-            KALINKA_VERSION="$KALINKA_VERSION" \
+            KALINKA_VERSION="$KALINKA_VERSION" TEST_DEBS_DIR="$TEST_DEBS_DIR" \
             packages/kalinka-image/rpi-image-gen/build.sh "config/kalinka-$TARGET.yaml"
         else
           sudo --preserve-env=GITHUB_TOKEN \
             env OUT_DIR="$GITHUB_WORKSPACE/out" GO="$(command -v go)" \
-            SUPERVISOR_DEB="$SUPERVISOR_DEB" IMAGE_SIZE=8GiB \
+            SUPERVISOR_DEB="$SUPERVISOR_DEB" TEST_DEBS_DIR="$TEST_DEBS_DIR" IMAGE_SIZE=8GiB \
             packages/kalinka-image/build-image.sh \
             "$TARGET" ${KALINKA_VERSION:+"$KALINKA_VERSION"}
         fi

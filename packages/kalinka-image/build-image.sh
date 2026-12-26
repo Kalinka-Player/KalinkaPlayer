@@ -26,6 +26,7 @@
 #   IMAGE_KEEP_FAILED   retain scratch files after a failure for diagnosis (default: 0)
 #   IMAGE_WORK_DIR      scratch filesystem with room for the image (default: /var/tmp)
 #   SUPERVISOR_DEB      prebuilt package; otherwise compile from this checkout
+#   TEST_DEBS_DIR       unpublished packages to install over the release
 #   IMAGE_SIZE          image size before first-boot growth (default: 4GiB)
 #   OUT_DIR             where the .img.xz lands (default: ./out)
 #   XZ_LEVEL            xz compression preset (default: -6)
@@ -43,7 +44,7 @@ IMAGE_SIZE="${IMAGE_SIZE:-4GiB}"
 OUT_DIR="${OUT_DIR:-$SCRIPT_DIR/out}"
 XZ_LEVEL="${XZ_LEVEL:--6}"
 
-for lib in common chroot-aids card-settings display kalinka seal supervisor; do
+for lib in common chroot-aids card-settings display kalinka seal supervisor test-packages; do
   # shellcheck source=/dev/null
   . "$SCRIPT_DIR/lib/$lib.sh"
 done
@@ -70,12 +71,18 @@ if [ "${KALINKA_IMAGE_MOUNT_NAMESPACE:-0}" != 1 ]; then
 fi
 require_host_tools sfdisk losetup blkid xz dpkg-deb "${BASE_HOST_TOOLS[@]}"
 base_check_host
-if [ -z "${SUPERVISOR_DEB:-}" ]; then
-  command -v "${GO:-go}" >/dev/null || die 'Go 1.25 or newer is required (or set SUPERVISOR_DEB)'
-fi
 require_foreign_arch_support "$TARGET_ARCH"
 
 start_work
+TEST_DEBS=""
+if [ -n "${TEST_DEBS_DIR:-}" ]; then
+  TEST_DEBS="$WORK/test-debs"
+  stage_test_packages "$TEST_DEBS_DIR" "$TEST_DEBS" "$TARGET_ARCH" "${SUPERVISOR_DEB:-}"
+  SUPERVISOR_DEB="${SUPERVISOR_DEB:-$(staged_supervisor "$TEST_DEBS")}"
+fi
+if [ -z "${SUPERVISOR_DEB:-}" ]; then
+  command -v "${GO:-go}" >/dev/null || die 'Go 1.25 or newer is required (or set SUPERVISOR_DEB)'
+fi
 build_supervisor
 base_create_image
 mount_chroot_filesystems
@@ -89,10 +96,12 @@ in_chroot apt-get update --error-on=any
 base_install_packages
 configure_display_setting "$ROOTFS"
 install_kalinka "$KALINKA_VERSION"
+install_test_packages "$TEST_DEBS"
 verify_kalinka
 base_finish
 install_supervisor
 verify_supervisor
+verify_test_packages "$TEST_DEBS"
 verify_display
 require_no_compiler
 

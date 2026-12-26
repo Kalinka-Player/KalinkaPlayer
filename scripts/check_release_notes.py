@@ -25,6 +25,7 @@ heredoc before a release is published with it. It fails when:
 Exit status 1 when any check fails.
 """
 
+import json
 import os
 import re
 import subprocess
@@ -38,6 +39,7 @@ REPO = Path(__file__).resolve().parents[1]
 GUIDE = "docs/installation.md"
 IMAGE_NOTES = "scripts/image-release-notes.sh"
 IMAGE_WORKFLOW = ".github/workflows/image-build.yml"
+IMAGE_LIST = "packages/kalinka-image/images.json"
 RELEASE_WORKFLOWS = (
     IMAGE_WORKFLOW,
     ".github/workflows/image-release.yml",
@@ -68,7 +70,6 @@ _HEADING_RE = re.compile(r"^#{1,6}\s+(.*?\S)(?:\s+#+)?\s*$")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 _LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _TAG_RE = re.compile(r"<[^>]+>")
-_TARGET_RE = re.compile(r"^\s*-\s*target:\s*(\S+)\s*$", re.MULTILINE)
 
 
 class Problem(NamedTuple):
@@ -179,7 +180,7 @@ def render_notes(script: str, tag: str) -> subprocess.CompletedProcess:
         )
 
 
-def image_notes_problems(script: str, workflow: str) -> Iterator[Problem]:
+def image_notes_problems(script: str, images: str) -> Iterator[Problem]:
     lines = script.splitlines()
     line = next((n for n, text in enumerate(lines, 1) if "<<" in text), 1)
 
@@ -194,9 +195,9 @@ def image_notes_problems(script: str, workflow: str) -> Iterator[Problem]:
 
     if not re.search(r"^\| Image \|", notes, re.MULTILINE):
         yield problem("the notes have no table of images at the start of a line")
-    targets = _TARGET_RE.findall(workflow)
+    targets = [image["target"] for image in json.loads(images)]
     if not targets:
-        yield problem(f"no `target:` in {IMAGE_WORKFLOW} to check the table against")
+        yield problem(f"no image in {IMAGE_LIST} to check the table against")
     for target in targets:
         row = rf"^\|.*-{re.escape(target)}(-[a-z0-9_]+)?\.img\b"
         if not re.search(row, notes, re.MULTILINE):
@@ -236,7 +237,9 @@ def check_repository() -> List[Problem]:
         *broken_guide_links(files[GUIDE], files),
         *broken_installer_doc_links(files),
         *debian_settings_file_problems(files[GUIDE]),
-        *image_notes_problems(files[IMAGE_NOTES], files[IMAGE_WORKFLOW]),
+        *image_notes_problems(
+            files[IMAGE_NOTES], (REPO / IMAGE_LIST).read_text(encoding="utf-8")
+        ),
     ]
 
 

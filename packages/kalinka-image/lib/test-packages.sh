@@ -32,9 +32,14 @@ stage_test_packages() {
     printf '%s\t%s\t%s\t%s\t%s\n' "$package" "$version" "$arch" "$filename" \
       "$(sha256sum "$destination/$filename" | cut -d ' ' -f1)" >> "$destination/packages.tsv"
   done
-  for package in kalinka-server kalinka-plugin-sdk kalinka-renderer kalinka-plugin-bluetooth; do
+  for package in kalinka-server kalinka-plugin-sdk kalinka-plugin-bluetooth; do
     [ -n "${seen[$package]:-}" ] || die "missing test package: $package"
   done
+}
+
+# The supervisor among the staged packages, or nothing.
+staged_supervisor() {
+  awk -F '\t' -v dir="$1" '$1 == "kalinka-supervisor" { print dir "/" $4 }' "$1/packages.tsv"
 }
 
 configure_test_inputs() {
@@ -54,10 +59,11 @@ PY
   chmod 600 "$root/etc/kalinka/kalinka_conf.cfg"
 }
 
+# Usage: install_test_packages DIR   as stage_test_packages left it; empty for a release image.
 install_test_packages() {
-  local source="${IGconf_kalinka_test_debs:-}" file
+  local source="$1" file
   [ -n "$source" ] || return 0
-  log "Installing local Bluetooth test packages"
+  log "Installing the test packages over the release"
   mkdir -p "$ROOTFS/tmp/kalinka-test-debs"
   local -a packages=()
   for file in "$source"/*.deb; do
@@ -72,7 +78,7 @@ install_test_packages() {
 }
 
 verify_test_packages() {
-  local source="${IGconf_kalinka_test_debs:-}" package version _metadata actual
+  local source="$1" package version _metadata actual
   [ -n "$source" ] || return 0
   while IFS=$'\t' read -r package version _metadata; do
     # shellcheck disable=SC2016

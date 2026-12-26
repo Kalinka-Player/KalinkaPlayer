@@ -8,6 +8,7 @@ image moved to DietPi. The repository itself must pass it.
 """
 
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -21,14 +22,14 @@ _SPEC.loader.exec_module(check)
 
 GUIDE = (REPO / check.GUIDE).read_text(encoding="utf-8")
 NOTES = (REPO / check.IMAGE_NOTES).read_text(encoding="utf-8")
-WORKFLOW = (REPO / check.IMAGE_WORKFLOW).read_text(encoding="utf-8")
+IMAGES = (REPO / check.IMAGE_LIST).read_text(encoding="utf-8")
 GUIDE_URL = (
     "https://github.com/Kalinka-Player/KalinkaPlayer/blob/{}/docs/installation.md"
 )
 
 
-def _messages(notes: str = NOTES, workflow: str = WORKFLOW):
-    return [problem.message for problem in check.image_notes_problems(notes, workflow)]
+def _messages(notes: str = NOTES, images: str = IMAGES):
+    return [problem.message for problem in check.image_notes_problems(notes, images)]
 
 
 def test_the_repository_passes():
@@ -308,18 +309,13 @@ def test_a_variant_row_does_not_stand_in_for_its_base_target():
 
 
 def test_a_target_the_workflow_starts_building_needs_a_row():
-    workflow = WORKFLOW.replace(
-        "          - target: amd64\n",
-        "          - target: amd64\n            runner: ubuntu-24.04\n"
-        "          - target: rpi6\n",
-    )
-    assert _messages(workflow=workflow) == [
+    images = json.dumps([*json.loads(IMAGES), {"target": "rpi6"}])
+    assert _messages(images=images) == [
         "the table has no row for `rpi6`, which the workflow builds"
     ]
 
 
-def test_a_workflow_without_a_build_matrix_is_flagged():
-    workflow = WORKFLOW.replace("- target:", "- platform:")
-    assert _messages(workflow=workflow) == [
-        f"no `target:` in {check.IMAGE_WORKFLOW} to check the table against"
+def test_an_empty_image_list_is_flagged():
+    assert _messages(images="[]") == [
+        f"no image in {check.IMAGE_LIST} to check the table against"
     ]

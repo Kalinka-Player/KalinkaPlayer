@@ -22,6 +22,8 @@ ROOTFS="$WORK/rootfs"
 echo "  -- image names"
 assert_eq "a PC is named by its architecture alone" \
   "$(image_name 5.1.0 amd64 amd64)" "kalinka-5.1.0-amd64.img"
+assert_eq "a PC test image says so after its architecture" \
+  "$(image_name 5.1.0 amd64-test amd64)" "kalinka-5.1.0-amd64-test.img"
 assert_eq "a board by its target and architecture" \
   "$(image_name 5.1.0 rpi234 arm64)" "kalinka-5.1.0-rpi234-arm64.img"
 assert_eq "a display variant by its whole target name" \
@@ -139,6 +141,12 @@ hook="$(cat "$PKG_DIR/rpi-image-gen/kalinka-hook.sh")"
 build="$(cat "$PKG_DIR/build-image.sh")"
 [[ "$build" == *$'\ninstall_supervisor\n'*$'\nseal_rootfs\n'* ]] \
   || fail "the PC image keeps the server id the build's install made"
+
+# Before the venv is built, or it would hold the release's wheels and pip would keep any whose version did not move.
+for script in "$hook" "$build"; do
+  [[ "$script" == *$'\ninstall_kalinka '*$'\ninstall_test_packages '*$'\nverify_kalinka\n'*$'\nverify_test_packages '* ]] \
+    || fail "a test image's venv is built before its test packages are in"
+done
 ROOTFS="$WORK/rootfs"
 
 exit "$FAILURES"

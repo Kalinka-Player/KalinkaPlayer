@@ -16,7 +16,7 @@
 # X-Env-Var-version-Set: y
 #
 # X-Env-Var-test_debs:
-# X-Env-Var-test_debs-Desc: Local packages to overlay for a Bluetooth test image.
+# X-Env-Var-test_debs-Desc: Staged unpublished packages to install over the release.
 # X-Env-Var-test_debs-Required: n
 # X-Env-Var-test_debs-Valid: string-or-empty
 # X-Env-Var-test_debs-Set: y

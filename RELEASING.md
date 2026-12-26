@@ -62,6 +62,28 @@ SemVer picks the digit, the calendar picks the date. Keep those two decisions ap
 
 ---
 
+## Try a candidate
+
+Build a branch's packages, and images with them inside, without offering them to anyone. Don't use a pre-release or a tag for this: servers read the releases feed, which lists both, and would offer it.
+
+```bash
+gh workflow run image-build.yml --ref my-branch -f candidate=true -f rpi234=false -f rpi5=true -f amd64=true
+gh run list --workflow image-build.yml --limit 1    # the run's id
+gh run watch <id>
+gh run download <id> -n image-rpi5                  # or debs-all, the packages alone
+```
+
+Or run **Actions → Appliance images → Run workflow** on the branch, and tick **Install this branch's own packages** and the images. The Pi 3/4, Pi 5 and PC images are ticked by default.
+
+- The branch has to be on GitHub, and the run fails unless the `KALINKA_ACOUSTID_APP_KEY` secret [is set](#acoustid-application-key).
+- Any signed-in GitHub user can download a run's artifacts while they are kept.
+- The packages carry a development version such as `5.27.1~dev37+gabc1234`, above the last release and below the next. The renderer and the browser player are the published ones.
+- The images have automatic upgrades off and the Bluetooth input on.
+- To put the packages on a streamer you already have, run `sudo apt install --no-install-recommends ./*.deb` on them. Back up `/etc/kalinka` and `/var/lib/kalinka` first: `--allow-downgrades` brings the packages of a release back, but not the data as it was.
+- The release is built again from its tag, so tag the commit you tried.
+
+---
+
 ## Release the app bundle (server + plugins)
 
 1. Make sure `main` is at the commit you want to ship and the working tree is
@@ -112,9 +134,9 @@ When listeners must act on a release, put one `> [!IMPORTANT]` callout in its no
 
 ### AcoustID application key
 
-Store Kalinka’s [registered application key](https://acoustid.org/new-application) in the [Actions repository secret](https://github.com/Kalinka-Player/KalinkaPlayer/settings/secrets/actions) `KALINKA_ACOUSTID_APP_KEY`. Never use a personal user key here. Both release jobs include the application key in the My Library wheel. Anyone with the Debian or RPM package can read it. The generated file stays out of Git.
+Store Kalinka’s [registered application key](https://acoustid.org/new-application) in the [Actions repository secret](https://github.com/Kalinka-Player/KalinkaPlayer/settings/secrets/actions) `KALINKA_ACOUSTID_APP_KEY`. Never use a personal user key here. Both jobs of `bundle-packages.yml` include the application key in the My Library wheel. Anyone with the Debian or RPM package can read it. The generated file stays out of Git.
 
-If the secret is absent the workflow warns and builds without a key. Those builds and source checkouts show an application key field in My Library. Changing the registered application can require listeners to reconnect.
+If the secret is absent a release warns and builds without a key, and a candidate fails. Those builds and source checkouts show an application key field in My Library. Changing the registered application can require listeners to reconnect.
 
 ### The browser UI package (kalinka-web)
 

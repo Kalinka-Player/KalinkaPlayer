@@ -39,12 +39,12 @@ configure_journal
 start_build_aids
 configure_display_setting "$ROOTFS"
 install_kalinka "${IGconf_kalinka_version:-}"
-install_test_packages
+install_test_packages "${IGconf_kalinka_test_debs:-}"
 verify_kalinka
 cp "$IGconf_kalinka_supervisor_deb" "$WORK/kalinka-supervisor.deb"
 install_supervisor
 verify_supervisor
-verify_test_packages
+verify_test_packages "${IGconf_kalinka_test_debs:-}"
 verify_display
 require_no_compiler
 # What went in, for build.sh to name the image and write its manifest.

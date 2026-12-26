@@ -34,6 +34,8 @@ while IFS=$'\t' read -r package version arch filename checksum; do
     "$(sha256sum "$WORK/staged/$filename" | cut -d ' ' -f1)" "$checksum"
 done < "$WORK/staged/packages.tsv"
 
+assert_eq "a bundle without a supervisor names none" "$(staged_supervisor "$WORK/staged")" ""
+
 make_package "$WORK/override" kalinka-supervisor arm64 2.0
 # An override is included even when the bundle has no supervisor of its own.
 stage_test_packages "$WORK/input" "$WORK/override-only-stage" arm64 \
@@ -45,6 +47,14 @@ make_package "$WORK/input" kalinka-supervisor arm64
 stage_test_packages "$WORK/input" "$WORK/default-stage" arm64
 assert_eq "without an override the bundled supervisor is used" \
   "$(awk -F '\t' '$1 == "kalinka-supervisor" { print $2 }' "$WORK/default-stage/packages.tsv")" 1.0
+assert_file "and is there for the build to install" "$(staged_supervisor "$WORK/default-stage")"
+
+mkdir -p "$WORK/bundle-only"
+cp "$WORK"/input/*_all.deb "$WORK/bundle-only/"
+stage_test_packages "$WORK/bundle-only" "$WORK/bundle-only-stage" amd64
+assert_eq "the app bundle alone leaves the released renderer in place" \
+  "$(cut -f1 "$WORK/bundle-only-stage/packages.tsv" | sort | xargs)" \
+  "kalinka-plugin-bluetooth kalinka-plugin-sdk kalinka-server"
 
 for filename in kalinka-supervisor_2.0_arm64.deb kalinka-supervisor_1.0_arm64.deb; do
   # Selection comes from package metadata, including when filenames coincide.
@@ -117,9 +127,8 @@ assert json.load(open(sys.argv[1]))['input_modules.airplay.enabled'] is True
 PY
 
 ROOTFS="$WORK/release-root"
-unset IGconf_kalinka_test_debs
 in_chroot() { fail "release build invoked test setup"; }
-install_test_packages
-verify_test_packages
+install_test_packages ""
+verify_test_packages ""
 [ ! -e "$ROOTFS" ] || fail "test setup changed a release image"
 exit "$FAILURES"

@@ -12,7 +12,7 @@
 #                      instead of the latest release's
 #   OUT_DIR            where the image lands (default: ../out/rpi-image-gen)
 #   XZ_LEVEL           xz compression preset (default: -6)
-#   TEST_DEBS_DIR      local arm64/all packages for a Bluetooth test image
+#   TEST_DEBS_DIR      unpublished arm64/all packages to install over the release
 #   GITHUB_TOKEN       optional, raises the GitHub API rate limit while the
 #                      install finds the release
 #   SPIKE_SSH_PUBKEY   public key file: adds a kalinka-dev login with it and
@@ -82,10 +82,7 @@ if [ -n "${TEST_DEBS_DIR:-}" ]; then
   stage_test_packages "$TEST_DEBS_DIR" "$WORK/test-debs" "$TARGET_ARCH" "${SUPERVISOR_DEB:-}"
   overrides+=(IGconf_kalinka_test_debs=/work/test-debs)
   target+=-test
-  supervisor_file="$(awk -F '\t' '$1 == "kalinka-supervisor" { print $4 }' "$WORK/test-debs/packages.tsv")"
-  if [ -z "${SUPERVISOR_DEB:-}" ] && [ -n "$supervisor_file" ]; then
-    SUPERVISOR_DEB="$WORK/test-debs/$supervisor_file"
-  fi
+  SUPERVISOR_DEB="${SUPERVISOR_DEB:-$(staged_supervisor "$WORK/test-debs")}"
 fi
 if [ -n "${RENDERER_DEB:-}" ]; then
   cp "$RENDERER_DEB" "$WORK/"

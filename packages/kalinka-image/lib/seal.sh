@@ -30,10 +30,10 @@ zero_fill_free_space() {
   log "Root filesystem: $(df -h --output=used "$ROOT_DEV" | tail -1 | tr -d " ") used"
 }
 
-# A PC's target and architecture are the same word, so it is said once.
+# A PC's target starts with its architecture, so it is said once.
 image_name() {
   local version="$1" target="$2" arch="$3" suffix="$2"
-  [ "$target" = "$arch" ] || suffix="$target-$arch"
+  [[ "$target-" == "$arch"-* ]] || suffix="$target-$arch"
   echo "kalinka-$version-$suffix.img"
 }
 
@@ -59,17 +59,18 @@ compress_image() {
 
 publish_image() {
   log "Compressing"
-  local version name supervisor renderer manifest
+  local version name supervisor renderer manifest target="$TARGET${TEST_DEBS:+-test}"
   local -a base
   version="$(in_chroot dpkg-query -W -f='${Version}' kalinka-server)"
-  name="$(image_name "$version" "$TARGET" "$TARGET_ARCH")"
+  name="$(image_name "$version" "$target" "$TARGET_ARCH")"
   mkdir -p "$OUT_DIR"
   supervisor="$(in_chroot dpkg-query -W -f='${Version}' kalinka-supervisor)"
   renderer="$(in_chroot dpkg-query -W -f='${Version}' kalinka-renderer)"
   manifest="$(base_manifest)"
   mapfile -t base <<<"$manifest"
-  write_manifest "$OUT_DIR/$name.manifest.json" "$TARGET" "$TARGET_ARCH" "${TARGET_DISPLAY:-0}" \
+  write_manifest "$OUT_DIR/$name.manifest.json" "$target" "$TARGET_ARCH" "${TARGET_DISPLAY:-0}" \
     "$version" "$supervisor" "$renderer" "${base[@]}"
+  [ -z "${TEST_DEBS:-}" ] || cp "$TEST_DEBS/packages.tsv" "$OUT_DIR/$name.packages.tsv"
   detach_image
   compress_image "$IMAGE" "$name"
 

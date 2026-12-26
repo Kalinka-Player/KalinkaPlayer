@@ -1,15 +1,12 @@
 name: Release
 
-# Builds the app-bundle .deb packages and publishes them to the GitHub release
-# for a `kalinka-v*` tag.
+# Publishes the app bundle to the GitHub release for a `kalinka-v*` tag, from the
+# packages bundle-packages.yml builds. (The platform-specific kalinka-renderer
+# has its own release train: renderer-release.yml.)
 #
 # - Triggered automatically when a `kalinka-v*` tag is pushed, or manually
 #   (workflow_dispatch) against an already-existing tag — handy for publishing a
 #   release that was cut by hand.
-# - Every bundle package — server, plugins, SDK — is pure Python and
-#   Architecture: all, so one job builds the whole bundle and the same
-#   artifacts install on any distro and arch. (The platform-specific
-#   kalinka-renderer has its own release train: renderer-release.yml.)
 #
 # See RELEASING.md for the versioning model (one tag versions the whole bundle).
 
@@ -27,114 +24,16 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build (all)
-    runs-on: ubuntu-24.04
-    container:
-      image: debian:trixie
-    env:
-      DEBIAN_FRONTEND: noninteractive
-      PIP_BREAK_SYSTEM_PACKAGES: "1"
-    steps:
-      - name: Install build dependencies
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            make git ca-certificates dpkg-dev \
-            python3 python3-pip python3-venv
-          # build/setuptools-scm for wheel builds; pydantic is needed
-          # by the plugins' build-time optional_packages exports (localfiles, jamendo).
-          # --ignore-installed: these deps pull a newer `packaging` than the
-          # dpkg-installed one, which pip cannot uninstall (no RECORD file).
-          pip install --upgrade --ignore-installed build setuptools-scm pydantic
-
-      - name: Checkout (tag)
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
-          fetch-depth: 0   # full history + tags so setuptools_scm sees the tag
-
-      - name: Trust the workspace
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      - &acoustid
-        name: Include Kalinka's AcoustID application key in My Library
-        env:
-          APP_KEY: ${{ secrets.KALINKA_ACOUSTID_APP_KEY }}
-        working-directory: packages/kalinka-plugin-localfiles/src/kalinka_plugin_localfiles
-        run: |
-          case "$APP_KEY" in
-            '') echo "::warning::No AcoustID application key. Users will need their own." ;;
-            *[!a-zA-Z0-9_-]*) echo "::error::Invalid AcoustID application key format"; exit 1 ;;
-            *) printf '%s' "$APP_KEY" > acoustid-app-key ;;
-          esac
-
-      # Not build-all-deb: that also builds the renderer, which needs a C++
-      # toolchain this container has no reason to carry and belongs to
-      # renderer-release.yml anyway — its packages are per-arch, and this job
-      # runs on one.
-      - name: Build .deb packages
-        run: make kalinka-server-deb kalinka-plugins-deb copy-debs
-
-      - name: Collect artifacts
-        run: |
-          mkdir -p out
-          find debs -name '*.deb' -exec cp -n {} out/ \;
-          echo "Built packages:"
-          ls -l out/
-          echo "--- server Depends (sanity) ---"
-          for d in out/kalinka-server_*.deb; do
-            [ -f "$d" ] && { echo "$d:"; dpkg-deb -f "$d" Depends; }
-          done
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: debs-all
-          path: out/*.deb
-          if-no-files-found: error
-
-  # Same bundle as one noarch RPM for Fedora (built in the fc45 container so
-  # the dist tag is right; contents are arch- and release-independent).
-  rpm:
-    name: Build (rpm)
-    runs-on: ubuntu-24.04
-    # Not fedora:45 — that tag is rawhide, and its Python runs ahead of the
-    # wheels the build needs: pydantic-core has no cp315 build, so pip falls
-    # back to compiling it from source and wants a Rust and C toolchain this
-    # job has no business carrying. A released Fedora has wheels.
-    container:
-      image: fedora:44
-    steps:
-      - name: Install build dependencies
-        run: |
-          dnf install -y make git rpm-build python3-pip systemd-rpm-macros
-          pip install --upgrade build setuptools-scm pydantic
-
-      - name: Checkout (tag)
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
-          fetch-depth: 0   # full history + tags so setuptools_scm sees the tag
-
-      - name: Trust the workspace
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      - *acoustid
-
-      - name: Build RPM
-        run: cd packages/kalinka-server && ./scripts/build_rpm.sh
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: rpms-all
-          path: packages/kalinka-server/*.rpm
-          if-no-files-found: error
+  packages:
+    uses: ./.github/workflows/bundle-packages.yml
+    with:
+      ref: ${{ github.event.inputs.tag || github.ref }}
+    secrets:
+      KALINKA_ACOUSTID_APP_KEY: ${{ secrets.KALINKA_ACOUSTID_APP_KEY }}
 
   release:
     name: Publish release
-    needs: [build, rpm]
+    needs: packages
     runs-on: ubuntu-24.04
     steps:
       # Full history + tags: the notes step lists commits since the previous

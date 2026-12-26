@@ -39,15 +39,18 @@ sudo make image-amd64 KALINKA_VERSION=4.3.2   # a specific one
 
 Building for an architecture other than the host's needs `qemu-user-static` registered with `binfmt_misc`; the script says so if it is missing. CI avoids the question by building each image on a runner of its own architecture.
 
-For a Bluetooth test image built with unpublished packages:
+For a test image with unpublished packages, a PC's or a Pi's but for `rpi1-renderer`:
 
 ```sh
 TEST_DEBS_DIR=/absolute/path/to/debs make image-rpi5
+sudo make image-amd64 TEST_DEBS_DIR=/absolute/path/to/debs
 ```
 
-The directory must contain one Debian package each for Core, SDK, renderer and
-the Bluetooth plugin, built together; native packages must be arm64. The build
-installs them over the selected release, enables Bluetooth input and its BlueALSA
+The directory must contain one Debian package each for Core, SDK and the
+Bluetooth plugin, built together, and may contain others, such as a renderer or
+the browser player; native packages must be for the image's architecture. The build
+installs them over the selected release, whose packages stay where the directory
+has none, enables Bluetooth input and its BlueALSA
 service, and prebuilds the Python environment. If an AirPlay package is included,
 that input is enabled too. Automatic Core upgrades are disabled for the test.
 An included supervisor package is used unless `SUPERVISOR_DEB` is set; otherwise
@@ -55,7 +58,8 @@ the supervisor is built from the checkout as usual. Use the matching checkout
 so Bluetooth audio pairing and BLE provisioning share their adapter lease.
 Test images have `-test` in their filename and a `.packages.tsv` manifest of
 package versions and SHA-256 hashes. Without `TEST_DEBS_DIR`, release images
-keep their normal defaults.
+keep their normal defaults. CI builds the same from a branch:
+[Try a candidate](../../RELEASING.md#try-a-candidate).
 
 `IMAGE_SIZE`, `OUT_DIR` and `XZ_LEVEL` override the defaults. CI uses 8 GiB; scratch images live in `/var/tmp`, overridable with `IMAGE_WORK_DIR`. That filesystem needs enough free disk space for the uncompressed image. Each build uses a private mount namespace. Set `IMAGE_KEEP_FAILED=1` to retain a failed build’s scratch directory for diagnosis. `SUITE` and `MIRROR` pick the Debian release and mirror the PC image is built from. Images land in `out/`.
 
@@ -205,9 +209,10 @@ a separate Debian package, service hardening and future recovery capabilities.
 
 - `supervisor-packages.yml` tests Go and the installer, then cross-compiles `amd64` and `arm64` Debian packages and checksums.
 - `supervisor-release.yml` publishes those packages for a `kalinka-supervisor-vX.Y.Z` tag. It does not change the app bundle's Latest badge.
-- `image-build.yml` is the manual **Appliance images** workflow. It builds packages first, then the six images on native runners, but for the Pi 1's, which is built on x86 under qemu. Download the `image-amd64`, `image-rpi234`, `image-rpi5`, `image-rpi234-display`, `image-rpi5-display` and `image-rpi1-renderer` artifacts. Each contains the compressed disk, checksum and version manifest; artifacts are retained for 14 days.
-- `image-release.yml` reuses the same build before publishing an image release. `image-pr.yml` builds and boots x86 on relevant pull requests.
+- `bundle-packages.yml` builds the app bundle's debs and rpm and publishes nothing. `release.yml` publishes what it builds for a tag.
+- `image-build.yml` is the manual **Appliance images** workflow. Tick the images to build; [`images.json`](images.json) lists them, each on a native runner but for the Pi 1's, which is built on x86 under qemu. **candidate** installs the packages of the branch it runs on, from `bundle-packages.yml`, over the latest release. Each `image-<target>` artifact contains the compressed disk, checksum and version manifest, and is retained for 14 days.
+- `image-release.yml` reuses the same build, with every image, before publishing an image release. `image-pr.yml` builds and boots x86 on relevant pull requests.
 
-Core and renderer come from published releases; supervisor comes from the selected checkout. An empty supervisor version is counted from the last `kalinka-supervisor-v*` tag, as `0.2.1~dev3+g1a2b3c4` three commits past `0.2.0`: above that release and below the next one. A checkout without that tag, such as a shallow clone, needs `SUPERVISOR_VERSION` set. Nothing in the E2E workflow publishes a release.
+Core and renderer come from published releases, but for a candidate's Core; supervisor comes from the selected checkout. An empty supervisor version is counted from the last `kalinka-supervisor-v*` tag, as `0.2.1~dev3+g1a2b3c4` three commits past `0.2.0`: above that release and below the next one. A checkout without that tag, such as a shallow clone, needs `SUPERVISOR_VERSION` set. Nothing in the E2E workflow publishes a release.
 
 For a provisioning test, import the x86 disk into a VM and pass through dedicated USB Wi-Fi and Bluetooth adapters. Disconnect the VM's virtual Ethernet so it is actually offline. The phone should discover the streamer, configure Wi-Fi and reach Core on the resulting address. NAT Ethernet tests Core boot, but cannot test a real Wi-Fi join or LAN mDNS. Pi radio firmware still requires a Pi test.

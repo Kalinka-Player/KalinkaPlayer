@@ -61,6 +61,8 @@ jobs:
   release:
     name: Publish release
     needs: [image]
+    # A release's build skips the candidate packages, which must not skip this.
+    if: ${{ !cancelled() && needs.image.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout (tag)
