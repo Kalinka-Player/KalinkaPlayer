@@ -30,6 +30,7 @@
 #   OUT_DIR             where the .img.xz lands (default: ./out)
 #   XZ_LEVEL            xz compression preset (default: -6)
 #   GITHUB_TOKEN        optional, raises the GitHub API rate limit
+#   IMAGE_BUILD_CA      a certificate authority to trust during the build only
 #
 # Building for another architecture needs qemu-user-static registered with
 # binfmt_misc on the host; the build says so if it is missing.

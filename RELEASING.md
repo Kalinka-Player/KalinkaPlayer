@@ -62,6 +62,12 @@ SemVer picks the digit, the calendar picks the date. Keep those two decisions ap
 
 ---
 
+## Test before releasing
+
+`make release-test` upgrades a used streamer to the commit you are about to tag, through Kalinka's own update, then builds a new image from it and checks both. It covers every train that changed, and publishes nothing. Read its report and do the manual items that apply, listed in [tests/release/PROTOCOL.md](tests/release/PROTOCOL.md), before the first tag of a release goes out. [tests/release/README.md](tests/release/README.md) says what it needs and how to run it on a Raspberry Pi.
+
+---
+
 ## Release the app bundle (server + plugins)
 
 1. Make sure `main` is at the commit you want to ship and the working tree is

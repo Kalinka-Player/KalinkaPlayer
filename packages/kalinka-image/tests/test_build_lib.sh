@@ -36,6 +36,24 @@ assert_eq "it carries what is inside and the base, in that order" \
   '{"target": "rpi5-display", "architecture": "arm64", "display": true, "core_version": "5.1.0", "supervisor_version": "0.6.1", "renderer_version": "0.11.1", "base": "rpi-image-gen", "base_version": "v2.9.0"}'
 assert_contains "and when it was built" "$(cat "$WORK/m.json")" '"built_at": '
 
+echo "  -- a certificate authority for the build alone"
+mkdir -p "$ROOTFS/usr/sbin"
+printf '#!/bin/sh\n' > "$ROOTFS/usr/sbin/update-ca-certificates"
+chmod 755 "$ROOTFS/usr/sbin/update-ca-certificates"
+echo 'the proxy' > "$WORK/proxy.crt"
+RAN=""
+in_chroot() { RAN="$*"; }
+trust_build_authority
+[ -z "$RAN" ] && [ ! -e "$ROOTFS$BUILD_AUTHORITY" ] || fail "a build given no authority trusts one"
+IMAGE_BUILD_CA="$WORK/proxy.crt" trust_build_authority
+assert_eq "the build has it" "$(cat "$ROOTFS$BUILD_AUTHORITY")" "the proxy"
+assert_eq "and trusts it" "$RAN" "update-ca-certificates"
+forget_build_authority
+[ ! -e "$ROOTFS$BUILD_AUTHORITY" ] || fail "the image keeps the build's authority"
+assert_eq "and no longer trusts it" "$RAN" "update-ca-certificates --fresh"
+# shellcheck source=/dev/null
+. "$PKG_DIR/lib/common.sh"
+
 echo "  -- a resolv.conf that is a file"
 mkdir -p "$ROOTFS/etc"
 printf 'nameserver 192.0.2.53\n' > "$ROOTFS/etc/resolv.conf"
