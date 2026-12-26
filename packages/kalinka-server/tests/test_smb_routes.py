@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import socket
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -20,14 +21,16 @@ from kalinka_server.config_overrides import load_overrides
 from kalinka_server.drives import ids
 from kalinka_server.player_setup import modules
 from kalinka_server.storage import manager, smb_routes
+from kalinka_server.storage.nfs_discovery import Announcement
 from kalinka_server.storage.requests import MountRequests, RequestOutcome
-from kalinka_server.storage.smb import ShareRequest
+from kalinka_server.storage.smb import ShareRequest, SmbSession
 from tests.app_harness import isolate_app, running
 
 SECRET = "private-test-value"
 ACCOUNT = dict(host="nas", path="Music", mode="account", username="listener", password=SECRET)
 SOURCES = "input_modules.localfiles.music_sources"
 SMB = "/server/storage/smb"
+NAS_IP = "192.0.2.8"
 
 
 class _Module(InputModule):
@@ -100,8 +103,14 @@ async def client(tmp_path, monkeypatch):
     storage._requests = mounts
     storage._mountinfo = lambda: list(mounts.mounted.values())
     app.state.nfs_discovery.exports = lambda: []
-    app.state.nfs_discovery.smb_hosts = lambda: {"192.0.2.8": "NAS"}
+    app.state.nfs_discovery.smb_hosts = lambda: {NAS_IP: Announcement("nas.local", "NAS", (NAS_IP,))}
+    lookup = AsyncMock(return_value=[
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::8", 445, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", (NAS_IP, 445)),
+    ])
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
     async with running(app) as client:
+        client.lookup = lookup
         client.mounts = mounts
         client.storage = storage
         client.io = app.state.drive_io
@@ -115,7 +124,7 @@ def _jazz(client, key):
 async def test_smb_sign_in_and_adoption_through_the_running_server(client, tmp_path, caplog):
     caplog.set_level(logging.DEBUG)
     assert (await client.get("/server/version")).json()["storage"]["smb"]
-    assert (await client.get(SMB)).json() == {"hosts": {"192.0.2.8": "NAS"}, "connected": []}
+    assert (await client.get(SMB)).json() == {"hosts": {NAS_IP: "NAS"}, "connected": []}
     signed_in = await client.post(f"{SMB}/connect", json=ACCOUNT)
     assert signed_in.status_code == 200 and SECRET not in signed_in.text
     root = signed_in.json()
@@ -124,6 +133,8 @@ async def test_smb_sign_in_and_adoption_through_the_running_server(client, tmp_p
     (key,) = client.mounts.mounted
     assert root["id"] == ids.volume_id(key).to_string
     assert (await client.post(f"{SMB}/connect", json=ACCOUNT)).json() == root
+    assert (await client.post(f"{SMB}/connect", json=ACCOUNT | {"host": NAS_IP})).json() == root
+    assert len(client.mounts.mounted) == 1
     assert (await client.post(f"{SMB}/connect", json=ACCOUNT | {"username": "other"})).status_code == 409
     items = (await client.get("/browse/kalinka:drives:catalog:root")).json()["items"]
     assert any(item["id"] == root["id"] for item in items)
@@ -135,7 +146,8 @@ async def test_smb_sign_in_and_adoption_through_the_running_server(client, tmp_p
     assert result.status_code == 200 and SECRET not in result.text
     assert SECRET not in file.read_text()
     saved = load_overrides(str(file))[SOURCES][-1]
-    assert saved["kind"] == "smb" and saved["location"]["path"] == "Music/Jazz"
+    assert saved["kind"] == "smb"
+    assert saved["location"] == {"host": NAS_IP, "port": 445, "path": "Music/Jazz"}
     assert saved["authentication"]["password"] == SECRET
     config = await client.get("/server/config")
     assert SECRET not in config.text and SECRET not in caplog.text
@@ -147,6 +159,74 @@ async def test_smb_sign_in_and_adoption_through_the_running_server(client, tmp_p
     assert len([r for r in load_overrides(str(file))[SOURCES] if r["kind"] == "smb"]) == 1
     assert (await client.post("/server/storage/release", json=target)).is_success
     assert all(r["kind"] != "smb" for r in load_overrides(str(file)).get(SOURCES, []))
+
+
+@pytest.mark.parametrize("saved_host", [NAS_IP, "nas.local"])
+async def test_discovery_recognizes_an_existing_library_root_and_its_subfolders(client, tmp_path, saved_host):
+    record = {
+        "kind": "smb",
+        "location": {"host": saved_host, "path": "Music"},
+        "authentication": {"mode": "guest"},
+    }
+    config = (await client.get("/server/config")).json()
+    response = await client.put("/server/config", json={
+        "schema_version": config["schema_version"], "changes": {SOURCES: [record]},
+    })
+    assert response.is_success
+    file = str(tmp_path / "overrides.json")
+    before = load_overrides(file)[SOURCES]
+    hosts = (await client.get(SMB)).json()["hosts"]
+    opened = await client.post(f"{SMB}/connect", json=ACCOUNT | {"host": next(iter(hosts))})
+    assert opened.is_success
+    client.lookup.assert_not_awaited()
+    (key,) = client.mounts.mounted
+    root = {"entity_id": opened.json()["id"]}
+    for target, exact in [(root, True), (_jazz(client, key), False)]:
+        status = (await client.get("/server/storage/location", params=target)).json()["library"]
+        assert status["holds"] and status["removable"] is exact
+        assert (await client.post("/server/storage/adopt", json=target)).is_success
+    assert load_overrides(file)[SOURCES] == before
+    assert (await client.post("/server/storage/release", json=root)).is_success
+    assert not load_overrides(file).get(SOURCES)
+
+
+async def test_mount_and_native_client_use_one_address_even_if_dns_changes(client, tmp_path, monkeypatch):
+    probe = Mock(return_value=True)
+    monkeypatch.setattr(adoption, "_readable", probe)
+    login = ACCOUNT | {"host": "nas.local", "port": 1445}
+    assert (await client.post(f"{SMB}/connect", json=login)).is_success
+    (key,) = client.mounts.mounted
+    assert client.mounts.mounted[key].source == f"//{NAS_IP}/Music"
+    assert client.storage.volume(key).device == f"//{NAS_IP}/Music"
+    assert (await client.get(SMB)).json()["connected"] == [f"smb://{NAS_IP}:1445/Music"]
+    client.lookup.side_effect = socket.gaierror()
+    assert (await client.post("/server/storage/adopt", json=_jazz(client, key))).is_success
+    location = {"host": NAS_IP, "port": 1445, "path": "Music/Jazz"}
+    assert probe.call_args.args[0].location.model_dump() == location
+    saved = load_overrides(str(tmp_path / "overrides.json"))[SOURCES][-1]
+    assert saved["location"] == location
+    client.lookup.assert_awaited_once_with("nas.local", 1445, type=socket.SOCK_STREAM)
+
+
+async def test_manual_ipv6_only_name_uses_the_same_numeric_address_in_the_library(client, tmp_path):
+    client.lookup.return_value = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("fe80::8", 445, 0, 2)),
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::8", 445, 0, 0)),
+    ]
+    opened = await client.post(f"{SMB}/connect", json={"host": "nas.local", "path": "Music", "mode": "guest"})
+    assert opened.is_success
+    assert (await client.get(SMB)).json()["connected"] == ["smb://[2001:db8::8]/Music"]
+    assert (await client.post("/server/storage/adopt", json={"entity_id": opened.json()["id"]})).is_success
+    source = load_overrides(str(tmp_path / "overrides.json"))[SOURCES][-1]
+    assert source["location"]["host"] == "2001:db8::8"
+
+
+async def test_no_address_means_no_mount_or_library_source(client, tmp_path):
+    client.lookup.side_effect = socket.gaierror()
+    answer = await client.post(f"{SMB}/connect", json=ACCOUNT)
+    assert answer.status_code == 503 and SECRET not in answer.text
+    assert not client.mounts.mounted and not client.storage.connected_smb()
+    assert SOURCES not in load_overrides(str(tmp_path / "overrides.json"))
 
 
 async def test_failed_and_malformed_sign_ins_never_echo_or_register_credentials(client, caplog):
@@ -212,7 +292,7 @@ async def test_native_probe_failure_preserves_the_mount_and_does_not_save(client
     answer = await client.post("/server/storage/adopt", json=_jazz(client, key))
     assert answer.status_code == 422 and SECRET not in answer.text
     assert SOURCES not in load_overrides(str(tmp_path / "overrides.json"))
-    assert (await client.get(SMB)).json()["connected"] == ["smb://nas/Music"]
+    assert (await client.get(SMB)).json()["connected"] == [f"smb://{NAS_IP}/Music"]
 
 
 @pytest.mark.parametrize("startup", [True, False])
@@ -288,6 +368,7 @@ async def test_core_shutdown_drops_only_its_temporary_smb_mounts(client):
 
 
 async def test_custom_smb_ports_are_distinct_and_survive_the_handoff(client, tmp_path):
+    client.lookup.side_effect = AssertionError("literal addresses do not need DNS")
     login = ACCOUNT | {"host": "[::1]", "port": 1445, "path": "Music/Jazz"}
     opened = await client.post(f"{SMB}/connect", json=login)
     assert opened.is_success
@@ -307,7 +388,7 @@ async def test_only_adoption_supplies_the_mount_login(client):
     (key,) = client.mounts.mounted
     target = _jazz(client, key)
     assert (await client.get("/server/storage/location", params=target)).is_success
-    library.smb_folder.assert_called_with("nas", 445, "Music/Jazz")
+    library.smb_folder.assert_any_call(NAS_IP, 445, "Music/Jazz")
     folder.adopt_smb.assert_not_called()
     assert (await client.post("/server/storage/adopt", json=target)).status_code == 422
     folder.adopt_smb.assert_awaited_once_with(ACCOUNT["username"], SECRET)
@@ -321,7 +402,7 @@ async def test_cancel_after_helper_success_before_refresh_still_unmounts(client,
 
     monkeypatch.setattr(client.storage, "answer", cancel)
     with pytest.raises(asyncio.CancelledError):
-        await client.storage.open_smb(ShareRequest(**ACCOUNT), 1)
+        await client.storage.open_smb(await SmbSession.resolve(ShareRequest(**ACCOUNT)), 1)
     assert not client.mounts.mounted and not client.storage.connected_smb()
 
 

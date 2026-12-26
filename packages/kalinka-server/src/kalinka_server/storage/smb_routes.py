@@ -15,7 +15,7 @@ from .devices import ANSWER_WAIT_S, DeviceError, NewShare, StorageDevices
 from .manager import StorageManager
 from .nfs_discovery import NfsDiscovery
 from .routes import ROUTE
-from .smb import ShareRequest
+from .smb import ShareRequest, SmbSession
 
 
 def _list_shares(login: ShareRequest) -> list[str]:
@@ -89,7 +89,8 @@ def register_network_routes(
     @app.get(f"{ROUTE}/smb")
     async def hosts():
         require_enabled()
-        return {"hosts": discovery.smb_hosts(), "connected": storage.connected_smb()}
+        names = {address: info.instance for address, info in discovery.smb_hosts().items()}
+        return {"hosts": names, "connected": storage.connected_smb()}
 
     @app.post(f"{ROUTE}/smb/list")
     async def shares(request: Request):
@@ -111,7 +112,9 @@ def register_network_routes(
             raise HTTPException(422, "Enter a share name")
         require_enabled()
         try:
-            volume = await storage.open_smb(login, ANSWER_WAIT_S)
+            info = discovery.smb_hosts().get(login.host)
+            session = await SmbSession.resolve(login, info.server if info else "")
+            volume = await storage.open_smb(session, ANSWER_WAIT_S)
         except FileExistsError:
             raise HTTPException(409, "Disconnect the share in Settings before signing in again") from None
         except PermissionError:

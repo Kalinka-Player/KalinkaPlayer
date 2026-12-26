@@ -256,7 +256,7 @@ def test_a_host_announcing_smb_is_asked_for_its_exports():
     discovery = _discovery(network)
     try:
         (export,) = _searched(discovery)
-        assert discovery.smb_hosts() == {"ds920.local": "DS920"}
+        assert discovery.smb_hosts() == {"192.168.1.20": DS920}
         discovery._lost("DS920._smb._tcp.local.")
         assert not discovery.smb_hosts()
     finally:

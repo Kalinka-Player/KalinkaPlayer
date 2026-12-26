@@ -41,7 +41,7 @@ from ..config_model import DiskMount, MountRecord, NfsMount, StorageConfig
 from .describe import Medium, medium_of, summary_of
 from .requests import MountRequests, RequestOutcome
 from .share_retries import Later, ShareRetries
-from .smb import ShareRequest, SmbLibrary, temporary_smb
+from .smb import SmbLibrary, SmbSession, temporary_smb
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -239,7 +239,7 @@ class StorageManager:
         self._fstab = fstab
         self._sys_dev_block = sys_dev_block
         self._volumes: list[VolumeDescriptor] = []
-        self._sessions: dict[str, ShareRequest] = {}
+        self._sessions: dict[str, SmbSession] = {}
         self._opening: set[str] = set()
         self._discarding: set[str] = set()
         self._subscribers: list[VolumesCallback] = []
@@ -350,21 +350,21 @@ class StorageManager:
         return True
 
     def connected_smb(self) -> list[str]:
-        return [login.address for key, login in self._sessions.items() if key not in self._opening]
+        return [session.endpoint.address for key, session in self._sessions.items() if key not in self._opening]
 
-    async def open_smb(self, login: ShareRequest, wait: float) -> VolumeDescriptor:
+    async def open_smb(self, session: SmbSession, wait: float) -> VolumeDescriptor:
         """Mount under a fresh identity so old queue and adoption IDs cannot change accounts."""
         for key, current in self._sessions.items():
-            if current.address == login.address:
+            if current.endpoint.address == session.endpoint.address:
                 volume = self.volume(key)
-                if current == login and volume and volume.state == VolumeState.MOUNTED:
+                if current.endpoint == session.endpoint and volume and volume.state == VolumeState.MOUNTED:
                     return volume
                 raise FileExistsError("Disconnect this share before signing in again")
         key = "smb-" + uuid.uuid4().hex
-        self._sessions[key] = login
+        self._sessions[key] = session
         self._opening.add(key)
         try:
-            async with self._requests.mount_smb(key, login):
+            async with self._requests.mount_smb(key, session.endpoint):
                 outcome = await self.answer(key, wait)
             volume = self.volume(key)
             if outcome is None:
@@ -606,8 +606,8 @@ class StorageManager:
         if record is not None:
             kind, label = VolumeKind.MOUNT, record.label or _label(facts, self._record_name(record))
         elif temporary_smb(volume_id) and mount.fs_type == "cifs":
-            login = self._sessions.get(volume_id)
-            source = login.source if login else mount.source
+            session = self._sessions.get(volume_id)
+            source = session.endpoint.source if session else mount.source
             kind, label = VolumeKind.MOUNT, source.rstrip("/").rsplit("/", 1)[-1]
         elif volume_id.startswith("nfs-") and mount.fs_type.startswith("nfs"):
             kind, label = VolumeKind.MOUNT, os.path.basename(mount.source.rstrip("/")) or mount.source
