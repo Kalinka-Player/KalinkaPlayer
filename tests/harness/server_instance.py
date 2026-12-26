@@ -21,15 +21,13 @@ import subprocess
 from pathlib import Path
 from typing import Any, BinaryIO, Optional
 
-import httpx
-
+from server_api import ServerApi
 from waiting import wait_until
 
 logger = logging.getLogger(__name__)
 
 _START_TIMEOUT_S = 240.0
 _STOP_TIMEOUT_S = 60.0
-_HTTP_TIMEOUT_S = 60.0
 
 #: How a record starts in the server's full log format.
 _RECORD_START = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} ([A-Z]+) ")
@@ -107,15 +105,15 @@ def _kill_launcher_group(pgid: int) -> None:
     logger.warning("killed an abandoned kalinka test server (pgid %d)", pgid)
 
 
-class KalinkaInstance:
+class KalinkaInstance(ServerApi):
     def __init__(
         self, repo_root: Path, prefix: Path, port: int, venv: Path, pid_dir: Path
     ) -> None:
+        super().__init__(f"http://127.0.0.1:{port}")
         self.repo_root = repo_root
         self.prefix = prefix
         self.port = port
         self.venv = venv
-        self.base_url = f"http://127.0.0.1:{port}"
         self.config_path = prefix / "etc/kalinka/kalinka_conf.cfg"
         self.state_dir = prefix / "var/lib/kalinka"
         self.db_path = self.state_dir / "localfiles.db"
@@ -127,7 +125,6 @@ class KalinkaInstance:
         self._record: Optional[ServerRecord] = None
         self._proc: Optional[subprocess.Popen] = None
         self._launcher_out = None
-        self._http = httpx.Client(base_url=self.base_url, timeout=_HTTP_TIMEOUT_S)
 
     @property
     def server_id(self) -> str:
@@ -248,33 +245,6 @@ class KalinkaInstance:
             return self.alive()
 
         wait_until(reachable, timeout=_START_TIMEOUT_S, what="the server to answer")
-
-    def alive(self) -> bool:
-        try:
-            return self._http.get("/server/version").status_code == 200
-        except httpx.HTTPError:
-            return False
-
-    def get(self, path: str, **params: Any) -> Any:
-        response = self._http.get(path, params=params)
-        response.raise_for_status()
-        return response.json()
-
-    def put(self, path: str, **kwargs: Any) -> Any:
-        response = self._http.put(path, **kwargs)
-        response.raise_for_status()
-        return response.json()
-
-    def post(self, path: str, **kwargs: Any) -> Any:
-        response = self._http.post(path, **kwargs)
-        response.raise_for_status()
-        return response.json()
-
-    def raw(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
-        return self._http.request(method, url, **kwargs)
-
-    def indexer_status(self) -> dict[str, Any]:
-        return self.get("/indexer/status").get("localfiles", {})
 
     def rows(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
         connection = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=10)

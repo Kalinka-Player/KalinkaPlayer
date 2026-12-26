@@ -1,0 +1,14 @@
+# What renderer-release.yml, transcoder-release.yml and release.yml install to build their Debian packages.
+ARG BASE=public.ecr.aws/docker/library/debian:trixie
+FROM ${BASE}
+ENV DEBIAN_FRONTEND=noninteractive PIP_BREAK_SYSTEM_PACKAGES=1 PIP_ROOT_USER_ACTION=ignore
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential make git ca-certificates dpkg-dev cmake pkg-config \
+    libboost-dev libcurlpp-dev libssl-dev libcurl4-openssl-dev libflac++-dev libvorbis-dev \
+    libxml2-dev libfaad-dev libmpcdec-dev libsoxr-dev \
+    libasound2-dev libspdlog-dev libfmt-dev libhwy-dev \
+    protobuf-compiler libprotobuf-dev \
+    python3 python3-pip python3-venv \
+  && rm -rf /var/lib/apt/lists/* \
+  && pip install --no-cache-dir --upgrade --ignore-installed build setuptools-scm pydantic \
+  && git config --system --add safe.directory '*'

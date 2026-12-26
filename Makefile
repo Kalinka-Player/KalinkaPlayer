@@ -1,6 +1,6 @@
 ## KalinkaPlayer Development Makefile
 
-.PHONY: supervisor-build supervisor-test supervisor-deb clean test test-playqueue test-plugin-template test-app-platforms e2e-test system-test system-test-large install-test bench-sdd lint help venv-env require-venv kalinka-server-deb kalinka-server-rpm kalinka-plugins-deb build-all-deb copy-debs build-env dev-setup dev-run renderer-build renderer-bin renderer-clean renderer-deb renderer-rpm transcoder-build transcoder-clean transcoder-deb transcoder-rpm proto image-rpi234 image-rpi5 image-rpi234-display image-rpi5-display image-rpi1-renderer image-amd64 image-test
+.PHONY: supervisor-build supervisor-test supervisor-deb clean test test-playqueue test-plugin-template test-app-platforms e2e-test system-test system-test-large release-test install-test bench-sdd lint help venv-env require-venv kalinka-server-deb kalinka-server-rpm kalinka-plugins-deb build-all-deb copy-debs build-env dev-setup dev-run renderer-build renderer-bin renderer-clean renderer-deb renderer-rpm transcoder-build transcoder-clean transcoder-deb transcoder-rpm proto image-rpi234 image-rpi5 image-rpi234-display image-rpi5-display image-rpi1-renderer image-amd64 image-test
 
 ## --- Local-from-source dev environment (no root, no systemd) ------------------
 ## Everything lands in a per-user fakeroot under $(KALINKA_PREFIX) instead of the
@@ -206,6 +206,7 @@ test: require-venv
 	@$(PY) -m pytest benchmarks/smart-search/relevance-review/tests -v $(ARGS)
 	@$(PY) -m pytest .claude/skills/assess-ai-search/tests -v $(ARGS)
 	@$(PY) -m pytest template/cookiecutter-kalinka-plugin/tests -v $(ARGS)
+	@$(PY) -m pytest tests/release/unit -v $(ARGS)
 
 ## The server's play queue suite. Extra pytest args via ARGS, e.g.
 ## make test-playqueue ARGS=--last-failed
@@ -258,6 +259,14 @@ system-test: require-venv
 ## network, not podman.
 system-test-large: require-venv
 	@KALINKA_SYSTEM_TEST=1 KALINKA_SYSTEM_TEST_LARGE=1 $(PY) -m pytest tests/system/test_large_library.py -o log_cli=true --log-cli-level=INFO $(ARGS)
+
+## Release system test (tests/release): builds what the next release would
+## publish, upgrades a used streamer to it, builds a new image from it, and
+## checks both, on virtual machines. Publishes nothing. Slow; needs KVM, podman
+## and the network. APP=<KalinkaAI checkout> includes the web player; other
+## arguments of run.py via ARGS, e.g. make release-test ARGS="--ref origin/main"
+release-test: require-venv
+	@$(PY) tests/release/run.py all $(if $(APP),--app $(APP)) $(ARGS)
 
 ## Release installer test (tests/install): scripts/install-release.sh on
 ## throwaway Debian 13 systems, plain and DietPi-like, against the latest
@@ -397,6 +406,7 @@ help:
 	@echo "  e2e-test          A server from this checkout indexes a folder and plays it on a simulated renderer, over its API"
 	@echo "  system-test       Full-stack indexing test: fakeroot + Samba in podman + real enrichment/AI search"
 	@echo "  system-test-large New albums arriving in a 19,000-track library; nothing may be locked out of it"
+	@echo "  release-test      Upgrade a used streamer to this commit, build a new image from it, and check both, on virtual machines"
 	@echo "  install-test      Run install-release.sh on throwaway Debian 12, Debian 13 and Ubuntu 22.04 systems in podman or docker"
 	@echo "  bench-sdd         Retrieval-quality benchmark on the Song Describer Dataset (benchmarks/sdd)"
 	@echo ""
