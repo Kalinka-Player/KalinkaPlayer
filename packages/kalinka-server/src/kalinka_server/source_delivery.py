@@ -124,7 +124,7 @@ def _pcm_rate(source: TrackSource) -> Optional[int]:
         codec is None and media_type in (MP4, DASH)
     ):
         return None
-    rate = source.sample_rate
+    rate = source.disc_image.sample_rate_hz if source.disc_image else source.sample_rate
     # Renderers are asked only about multiples of these.
     return rate if rate and (rate % 4000 == 0 or rate % 11025 == 0) else None
 
@@ -193,8 +193,8 @@ def transcode_output(
     if (
         readable
         and not continuing_pcm
-        and chosen.format.media_type == media_type == FLAC
-        and canonical_media_type(source.format) == FLAC
+        and chosen.format.media_type == media_type
+        and _matches_format(source, renderer, media_type)
         and _keeps_rate(_pcm_rate(source), rate, limit, rates)
     ):
         return None
@@ -209,6 +209,14 @@ def transcode_output(
             gain=chosen.dsd_gain_db.value,
         ),
     )
+
+
+def _matches_format(source: TrackSource, renderer: RendererRecord, media_type: str) -> bool:
+    """Compare the file the renderer would read, including a playable CUE image."""
+    direct = playable_image(source, renderer) or source
+    if canonical_media_type(direct.format) != media_type:
+        return False
+    return media_type != OGG or canonical_codec(direct.audio_codec) == "vorbis"
 
 
 def _keeps_rate(
@@ -296,6 +304,11 @@ def _output_rates(
     rate = limit = None
     if chosen.sample_rate is TranscodeRate.output:
         limit = max(played, default=None)
+    elif chosen.sample_rate is TranscodeRate.match_output:
+        if len(played) == 1:
+            rate = played[0]
+        elif played:
+            accepted = tuple(r for r in played if not accepted or r in accepted) or accepted
     elif chosen.sample_rate is not TranscodeRate.source:
         rate = int(chosen.sample_rate.value)
     if media_type == OGG:

@@ -199,16 +199,25 @@ def test_direct_smb_browser_seek(kalinka, album, events, tmp_path, mode):
     not os.getenv("KALINKA_BROWSER_BUILD") or os.getenv("KALINKA_SEEK_DSD"),
     reason="requires the web bundle and FLAC fixture",
 )
-def test_matching_flac_browser_reports_the_direct_decoder(kalinka, album, events, tmp_path):
+@pytest.mark.parametrize("rate", ["source", "match_output"])
+def test_flac_follows_the_browser_rate_setting(kalinka, album, events, tmp_path, rate):
     with _browser(
-        kalinka, album, tmp_path, os.environ["KALINKA_BROWSER_BUILD"], transport="flac", rate="source"
+        kalinka, album, tmp_path, os.environ["KALINKA_BROWSER_BUILD"], transport="flac", rate=rate
     ):
         events.send("play", index=0)
         start = events.await_playback("PLAYING", index=0, timeout=10)
-        assert not start["transcoded"]
         info = start["audio_info"]
-        assert (info["sample_rate"], info["bits_per_sample"], info["channels"]) == (44100, 16, 2)
-        assert info["output"]["sample_rate"] > 0
+        device = info["output"]["sample_rate"]
+        assert device > 0
+        if rate == "match_output" and device != 44100:
+            assert start["transcoded"]["sample_rate"] == device
+            steps = info["output"]["signal_path"]["steps"]
+            assert [s["kind"] for s in steps if s["kind"] in ("resample", "encode")] == [
+                "resample", "encode",
+            ]
+        else:
+            assert not start["transcoded"]
+            assert (info["sample_rate"], info["bits_per_sample"], info["channels"]) == (44100, 16, 2)
         events.send("seek", position_ms=12000)
         resumed = events.await_playback("PLAYING", index=0, from_ms=12000)
         assert resumed["play_id"] == start["play_id"]

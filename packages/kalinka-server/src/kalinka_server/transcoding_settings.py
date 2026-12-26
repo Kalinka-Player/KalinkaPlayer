@@ -30,6 +30,7 @@ class TranscodeFormat(str, Enum):
 class TranscodeRate(str, Enum):
     #: The track's own, up to the output's.
     output = "output"
+    match_output = "match_output"
     source = "source"
     r44100 = "44100"
     r48000 = "48000"

@@ -31,7 +31,7 @@ Either way the source goes out in the container the plugin named, unless the ren
 Anything else goes through the transcoder, if it is running. Each renderer has its own **Audio conversion** settings, kept by the server:
 
 - **Automatic** transcodes to PCM what the renderer cannot decode, a sample rate its output does not accept (`Capabilities.accepted_rates_hz`), and lossless audio above the rates its output plays without resampling (`Capabilities.output_rates_hz`). A browser states only the second, and a renderer behind PipeWire or PulseAudio only the first. DSD is converted too, with the DSD settings chosen there, unless the renderer says it sends that rate to the DAC as native DSD or DoP (`Capabilities.dsd_output`).
-- **Enabled** applies the chosen transport and rate to each track except live audio. Readable FLAC that already matches both plays directly, unless it joins an active continuous conversion.
+- **Enabled** applies the chosen transport and rate to each track except live audio. A file that matches both plays directly unless it joins an active continuous conversion. For a CUE track, Core compares the original disc image when the renderer can enforce the track boundaries.
 - **Disabled** keeps the original audio. The C++ service can still read SMB files for the renderer.
 
 While **Direct output** is on, only a source the renderer cannot read is transcoded: losslessly, at its own rate, and never DSD to PCM.

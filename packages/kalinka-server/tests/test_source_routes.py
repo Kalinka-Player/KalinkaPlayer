@@ -16,7 +16,9 @@ from kalinka_server.renderer_capabilities import RendererCapabilities
 from kalinka_server.renderer_registry import RendererUnavailable
 from kalinka_server.source_routes import Delivery, SourceRoutes
 from kalinka_server.transcoded_sources import TranscodedSources
-from kalinka_server.transcoding_settings import TranscodeMode, TranscodingSettings
+from kalinka_server.transcoding_settings import (
+    TranscodeFormat, TranscodeMode, TranscodeRate, TranscodingSettings,
+)
 
 from .fake_transcoder import FakeTranscoder
 
@@ -88,6 +90,59 @@ async def test_library_passthrough_preserves_the_renderer_offset_and_image(disc)
     assert "/content/m/" in fallback.uri
     assert fallback.image == image
     await sources.close()
+
+
+@pytest.mark.parametrize("ranges, rate, converted", [
+    (True, TranscodeRate.output, False),
+    (True, TranscodeRate.source, False),
+    (True, TranscodeRate.r44100, False),
+    (True, TranscodeRate.match_output, True),
+    (True, TranscodeRate.r48000, True),
+    (False, TranscodeRate.output, True),
+])
+async def test_flac_cue_track_with_a_wav_fallback(ranges, rate, converted):
+    image = DiscImage(
+        asset=ModuleAsset(module="m", asset_id="album"), format="audio/flac",
+        audio_codec="flac", start_frame=44100, end_frame=441000, sample_rate_hz=44100,
+    )
+    track = TrackSource(
+        source=ASSET.source, format="audio/wav", audio_codec="pcm", disc_image=image,
+    )
+    outputs = registry()
+    outputs["r"].capabilities = replace(
+        outputs["r"].capabilities, output_rates=(48000,),
+        formats=PlayableFormats((MediaFormat("audio/flac", frame_ranges=ranges), MediaFormat("audio/wav"))),
+    )
+    settings = TranscodingSettings(
+        mode=TranscodeMode.enabled, format=TranscodeFormat.flac, sample_rate=rate,
+    )
+    library = AsyncMock()
+    library.get_content_info.return_value = ContentInfo(
+        mime_type="audio/flac", smb=SmbUrl(url="smb://nas/music/album.flac"),
+    )
+    transcoder = FakeTranscoder()
+    sources = TranscodedSources(transcoder, lambda _: settings, {"m": library}.get)
+    routes = SourceRoutes(outputs, transcoded=sources)
+    try:
+        delivery = await routes.deliver(track, "r", 1500)
+        ((source, output),) = transcoder.opened
+        assert source.uri == "smb://nas/music/album.flac"
+        assert delivery.mime_type == "audio/flac"
+        if converted:
+            assert delivery.transcoded and delivery.image is None
+            assert source.frame_range == (44100, 441000, 44100)
+            assert source.start_offset_ms == 1500
+            assert output.sample_rate_hz == (48000 if ranges else None)
+        else:
+            assert delivery.passthrough and delivery.transcoded is None
+            assert output is None and source.frame_range is None
+            assert delivery.image == image and delivery.start_offset_ms == 1500
+        assert not routes.outdated(delivery, "r")
+        settings = replace(settings, sample_rate=TranscodeRate.match_output)
+        assert routes.outdated(delivery, "r") == (rate not in (TranscodeRate.match_output, TranscodeRate.r48000))
+        delivery.release()
+    finally:
+        await sources.close()
 
 
 async def test_a_transcoded_stream_starts_at_the_offset_itself():

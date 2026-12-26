@@ -46,6 +46,13 @@ converted PCM exactly. It cannot restore the original DSD. Vorbis usually
 saves more bandwidth by discarding information. Selecting FLAC for a file
 that already plays directly as FLAC offers no inherent bandwidth saving.
 
+For a 44.1 kHz FLAC track and a 48 kHz browser, **Enabled → FLAC** has two
+distinct choices. **Up to the output’s rate** leaves the original FLAC
+intact and the browser resamples to 48 kHz. **Match the output’s rate**
+resamples on the server and sends 48 kHz FLAC. A CUE track can take the
+same direct path when the browser can decode its frame range. A renderer
+that cannot enforce those boundaries still receives just the selected track.
+
 **Automatic** prefers direct playback when the source and output allow it.
 A native renderer can send supported DSD to its DAC natively or as DoP. The
 browser requires DSD conversion. To choose FLAC or Vorbis for conversion,

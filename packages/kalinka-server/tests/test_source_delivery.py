@@ -256,6 +256,31 @@ def test_matching_flac_still_respects_the_renderer_and_unknown_input_rate():
     assert _format(_source(WAV, rate=96000), browser, settings) == FLAC
 
 
+@pytest.mark.parametrize("media, codec, choice", [
+    (WAV, "pcm", TranscodeFormat.wav),
+    (FLAC, "flac", TranscodeFormat.flac),
+    (OGG, "vorbis", TranscodeFormat.vorbis),
+])
+def test_matching_format_needs_no_encoder_at_the_output_rate(media, codec, choice):
+    source = _source(media, codec, rate=44100)
+    browser = _renderer(PlayableFormats((MediaFormat(media),)), output_rates=(48000,))
+    assert _format(source, browser, _enabled(format=choice)) is None
+    match = _enabled(format=choice, sample_rate=TranscodeRate.match_output)
+    assert _rates(source, browser, match) == (48000, None, ())
+    assert _format(_source(media, codec, rate=48000), browser, match) is None
+    assert _rates(_source(media, codec, rate=96000), browser, match) == (48000, None, ())
+
+
+def test_matching_uses_the_rates_the_output_plays_without_resampling():
+    match = _enabled(format=TranscodeFormat.flac, sample_rate=TranscodeRate.match_output)
+    dac = _renderer(LOSSLESS, accepted_rates=ANY, output_rates=(44100, 96000))
+    track = _source(FLAC, rate=48000)
+    assert _rates(track, dac, match) == (None, None, (44100, 96000))
+    assert _format(_source(FLAC, rate=44100), dac, match) is None
+    assert _format(track, _renderer(LOSSLESS), match) is None
+    assert _format(track, _renderer(LOSSLESS, accepted_rates=(44100,)), match) == FLAC
+
+
 def test_disabled_converts_nothing():
     assert _format(_source("audio/x-dsf"), _renderer(), DISABLED) is None
     assert _format(SHARED, _renderer(), DISABLED) is None
@@ -375,6 +400,7 @@ def test_vorbis_goes_no_higher_than_48_khz():
         return _rates(_source("flac"), _renderer(ogg, **capabilities), settings)
 
     assert rates(TranscodeRate.source) == (None, 48000, ())
+    assert rates(TranscodeRate.match_output, output_rates=(96000,)) == (48000, None, ())
     assert rates(TranscodeRate.output, output_rates=(44100,)) == (None, 44100, ())
     assert rates(TranscodeRate.r96000, accepted_rates=DAC) == (
         48000,
