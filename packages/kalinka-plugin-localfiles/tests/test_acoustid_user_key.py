@@ -124,7 +124,7 @@ class _Db:
         return None
 
 
-def _config(tmp_path, *, app_key=APP_KEY, user_key="") -> LocalFilesConfig:
+def _config(tmp_path, *, app_key=APP_KEY, user_key=None) -> LocalFilesConfig:
     config = LocalFilesConfig(
         music_folders=[str(tmp_path)],
         db_path=str(tmp_path / "localfiles.db"),
@@ -731,6 +731,7 @@ def _enricher(config):
     acoustid.request_interval = 0
     acoustid._generate_fingerprint = Mock(return_value=("AQAA", 200, True))
     enricher.plugins = [acoustid]
+    enricher._acoustid_position = 0
     return enricher, acoustid, db
 
 
@@ -764,6 +765,57 @@ NO_MATCH = {"status": "ok", "results": []}
 
 
 class TestLookupsResumeWithoutARescan:
+    @pytest.mark.asyncio
+    async def test_an_account_switch_mid_pass_reopens_only_skipped_lookups(
+        self, tmp_path, service
+    ):
+        config = await _library(tmp_path, user_key="previous")
+        sent = service(_Response(body=NO_MATCH))
+        enricher, _, db = _enricher(config)
+        tracks = await db.get_non_enriched_tracks()
+        await enricher._enrich_track(tracks[0])
+        config.enricher.plugins.acoustid.user_key = USER_KEY
+        for track in tracks[1:]:
+            await enricher._enrich_track(track)
+        assert len(sent.requests) == 1
+        missed = sorted(track["id"] for track in tracks[1:])
+        assert await _owed(config) == missed
+        with patch.object(acoustid_plugin.shutil, "which", return_value=FPCALC):
+            await enricher.refresh_acoustid()
+            await enricher.ask_acoustid_again()
+        assert await _pending(config) == missed
+        assert not await _owed(config)
+        (active,) = enricher.plugins
+        active._generate_fingerprint = Mock(return_value=("AQAA", 200, True))
+        active.request_interval = 0
+        await _enrich_pending(enricher, db)
+        assert [r["headers"]["Acoustid-User-Key"] for r in sent.requests] == [
+            "previous", USER_KEY, USER_KEY
+        ]
+        assert not await _pending(config)
+
+    @pytest.mark.asyncio
+    async def test_device_approval_reopens_missed_tracks_without_a_cached_fingerprint(
+        self, tmp_path, service
+    ):
+        sent = service()
+        config = await _library(tmp_path, user_key="rejected")
+        db = AsyncEnricherDb(config)
+        await _write(config, "UPDATE tracks SET enriched = 1")
+        await db.set_acoustid_refusal(REJECTED)
+        await db.owe_acoustid_lookup("track_1")
+        assert await db.get_stored_fingerprint() is None
+        with patch.object(acoustid_plugin.shutil, "which", return_value=FPCALC):
+            enricher = MetadataEnricher(config, db)
+            config.enricher.plugins.acoustid.user_key = USER_KEY
+            await enricher.refresh_acoustid()
+            await enricher.ask_acoustid_again()
+
+        assert await db.get_acoustid_refusal() is None
+        assert await _pending(config) == ["track_1"]
+        assert await _owed(config) == []
+        assert sent.requests == []
+
     @pytest.mark.asyncio
     async def test_refused_tracks_settle_and_are_remembered(self, tmp_path, service):
         sent = service(USER_KEY_REQUIRED)
@@ -944,7 +996,7 @@ class TestWithoutAnApplicationKeyNothingIsSent:
         assert sent.requests == []
 
 
-class TestTheSettingsPageAsksForTheKey:
+class TestTheSettingsPageOffersAccountLinking:
     """The enricher meets the refusal in the librarian process, long after
     setup; the Status field beside the keys is read in the server's."""
 
@@ -981,13 +1033,13 @@ class TestTheSettingsPageAsksForTheKey:
         assert db.acoustid_refusal() is None
 
     @pytest.mark.asyncio
-    async def test_the_status_says_where_to_get_the_key(self, tmp_path):
+    async def test_the_status_offers_a_connection(self, tmp_path):
         plugin = await self._module(tmp_path, refused=REQUIRED)
 
         status = await plugin.resolve_dynamic_field("acoustid.status_view")
 
         assert status.startswith("**Warning**")
-        assert "user key" in status and "https://acoustid.org/api-key" in status
+        assert "Connect to AcoustID" in status and "api-key" not in status
 
     @pytest.mark.asyncio
     async def test_a_key_acoustid_does_not_accept_is_named(self, tmp_path):

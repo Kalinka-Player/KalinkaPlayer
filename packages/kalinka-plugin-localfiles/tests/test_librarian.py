@@ -6,11 +6,12 @@ orchestrator points both worker modules at the same queue object.
 """
 
 import asyncio
+import multiprocessing
 
 import pytest
 import pytest_asyncio
 
-from kalinka_plugin_localfiles import librarian
+from kalinka_plugin_localfiles import config_model, librarian
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_schema import init_db
 from kalinka_plugin_localfiles.indexer import indexer as indexer_mod
@@ -97,3 +98,44 @@ async def test_librarian_leaves_queue_unwired_when_enricher_disabled(
         except asyncio.CancelledError:
             pass
         indexer_mod._enricher_queue = None
+
+
+@pytest.mark.asyncio
+async def test_approval_wakes_the_idle_enricher_and_disconnect_removes_the_source(
+    config, monkeypatch, caplog
+):
+    monkeypatch.setattr(config_model, "_APPLICATION_KEY", "app-test")
+    monkeypatch.setattr(indexer_mod, "start_indexer", lambda *args: None)
+    monkeypatch.setattr(indexer_mod, "start_file_watcher", lambda *args: None)
+    passes = asyncio.Queue()
+
+    async def record_pass(enricher):
+        passes.put_nowait(
+            [p.user_key for p in enricher.plugins if isinstance(p, enricher_mod.AcoustIdPlugin)]
+        )
+
+    monkeypatch.setattr(enricher_mod.MetadataEnricher, "start", record_pass)
+    db = enricher_mod.AsyncEnricherDb(config)
+    disconnected = enricher_mod.MetadataEnricher(config, db).compute_fingerprint()
+    reader, writer = multiprocessing.Pipe(duplex=False)
+    task = asyncio.create_task(librarian.async_main(config, account_reader=reader))
+    try:
+        with caplog.at_level("DEBUG"):
+            writer.send(("custom-app", "account-never-logged"))
+            assert await asyncio.wait_for(passes.get(), 3) == ["account-never-logged"]
+            assert config.enricher.plugins.acoustid.lookup_key == "custom-app"
+            assert await db.get_enrichment_fingerprint() != disconnected
+            writer.send(("custom-app", ""))
+            async with asyncio.timeout(3):
+                while await db.get_enrichment_fingerprint() != disconnected:
+                    await asyncio.sleep(0.01)
+            assert passes.empty()
+            await indexer_mod.trigger_enricher_update("enrich")
+            assert await asyncio.wait_for(passes.get(), 3) == []
+        assert "account-never-logged" not in caplog.text
+    finally:
+        writer.close()
+        task.cancel()
+        await task
+        indexer_mod._enricher_queue = None
+        enricher_mod._enricher_queue = None

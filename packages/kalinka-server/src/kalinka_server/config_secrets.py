@@ -18,14 +18,21 @@ reported, since the client cannot tell.
 
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable, Iterator, List
+from typing import Any, Callable, Iterable, Iterator, List, Mapping, MutableMapping
 from urllib.parse import quote, quote_plus
 
 from kalinka_plugin_sdk import ConfigRecord
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 
-from .config_overrides import model_from_annotation, models_in, to_override_value
+from .config_overrides import (
+    coerce_field_value,
+    model_from_annotation,
+    models_in,
+    save_overrides,
+    store_override,
+    to_override_value,
+)
 from .credential_names import is_credential_name
 from .presentation_schema import Widget
 
@@ -90,6 +97,60 @@ def _has_credential_pair(text: str) -> bool:
 def is_secret(field: FieldInfo) -> bool:
     extra = field.json_schema_extra
     return isinstance(extra, dict) and extra.get("widget") == Widget.PASSWORD.value
+
+
+def plugin_secret_writer(
+    config: BaseModel,
+    prefix: str,
+    overrides: MutableMapping[str, Any],
+    filename: str,
+) -> Callable[[Mapping[str, str]], None]:
+    """Bind credential writes to this plugin's password fields on the server loop."""
+
+    def save(changes: Mapping[str, str]) -> None:
+        pending = dict(overrides)
+        updates = []
+        try:
+            staged = config.model_copy(deep=True)
+            for path, value in changes.items():
+                *parts, name = path.split(".")
+                owner, candidate = config, staged
+                for part in parts:
+                    if part not in type(owner).model_fields:
+                        raise ValueError
+                    owner = getattr(owner, part)
+                    candidate = getattr(candidate, part)
+                    if not isinstance(owner, BaseModel):
+                        raise ValueError
+                info = type(owner).model_fields.get(name)
+                if (
+                    info is None
+                    or not is_secret(info)
+                    or info.frozen
+                    or type(owner).model_config.get("frozen")
+                    or info.annotation not in (str, str | None)
+                    or not isinstance(value, str)
+                ):
+                    raise ValueError
+                secret = coerce_field_value(owner, name, value)
+                setattr(candidate, name, secret)
+                updates.append((path, owner, candidate, name))
+            for path, _, candidate, name in updates:
+                secret = getattr(candidate, name)
+                if not isinstance(secret, str):
+                    raise ValueError
+                store_override(pending, prefix + path, secret)
+        except Exception:
+            raise ValueError("Invalid plugin credential setting.") from None
+        save_overrides(filename, pending)
+        overrides.clear()
+        overrides.update(pending)
+        for _, owner, candidate, name in updates:
+            # Assignment validators already ran before the durable write.
+            owner.__dict__[name] = candidate.__dict__[name]
+            owner.model_fields_set.add(name)
+
+    return save
 
 
 def is_private(field: FieldInfo) -> bool:

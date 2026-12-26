@@ -347,6 +347,7 @@ class UpdateChecker:
         self._dpkg_stamp: int | None = None
         self._last_auto_attempt: date | None = None
         self._enabled: Callable[[], bool] = lambda: True
+        self._feed_read: Callable[[str, str], Awaitable[None]] | None = None
         # Made by run(): an Event binds to the loop that first waits on it.
         self._woken: asyncio.Event | None = None
 
@@ -444,6 +445,10 @@ class UpdateChecker:
                 if package.repo is repo:
                     package.follow(releases)
         await asyncio.to_thread(self._settle_packages)
+        if self._feed_read is not None:
+            for repo, read in ((_repo(), feed), (_web_repo(), web_feed)):
+                if read is not None:
+                    await self._feed_read(repo, read)
         return latest
 
     def refresh_installed(self) -> None:
@@ -491,6 +496,7 @@ class UpdateChecker:
         auto_upgrade_enabled: Callable[[], bool] = lambda: False,
         playback_stopped: Callable[[], Awaitable[bool]] | None = None,
         renderers_ready: Callable[[], Awaitable[bool]] | None = None,
+        feed_read: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         """Hourly tick: refresh the release info and, when the (live-read)
         config toggle is on, fire the auto-upgrade in the quiet-hours
@@ -499,8 +505,12 @@ class UpdateChecker:
         While ``enabled`` (also live-read) is off, a tick asks GitHub nothing
         and forgets every release it knew, so no update is offered and none
         can be installed. :meth:`wake` brings the next tick forward.
+
+        ``feed_read`` is given each repository and the releases feed just
+        read from it; it must not raise.
         """
         self._enabled = enabled
+        self._feed_read = feed_read
         self._woken = woken = asyncio.Event()
         while True:
             woken.clear()

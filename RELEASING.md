@@ -90,11 +90,31 @@ SemVer picks the digit, the calendar picks the date. Keep those two decisions ap
    cat highlights.md generated.md > notes.md
    gh release edit kalinka-vX.Y.Z --notes-file notes.md
    ```
-   Follow the previous release: a one-line summary, then `## What's new` or `## Fixes` with one bold lead per item telling users what they will notice, then `## Before you upgrade` saying which app and renderer versions it works with. Leave out what users cannot see, such as test-only commits; the commit log already lists them.
+   Follow the previous release: a one-line summary, then `## What's new` or `## Fixes` with one bold lead per item telling users what they will notice, then `## Before you upgrade` saying which app and renderer versions it works with. What listeners must act on also goes in [an announcement](#announce-something-in-the-app). Leave out what users cannot see, such as test-only commits; the commit log already lists them.
+
+### Announce something in the app
+
+When listeners must act on a release, put one `> [!IMPORTANT]` callout in its notes. GitHub shows it as a callout, and the app shows the same words under Home's top bar once that release is installed, until the listener follows or closes it:
+
+```markdown
+> [!IMPORTANT]
+> AcoustID now needs an account of your own. [Connect My Library](kalinka:settings/sources/localfiles)
+```
+
+- Keep it to a sentence or two. Only the first callout of a release is announced, and most releases need none.
+- A link at the end is where the banner leads: an `https://` page, or `kalinka:settings/<page>`, with a page from the app's [`SettingsDestination`](https://github.com/Kalinka-Player/KalinkaAI/blob/main/lib/data_model/settings_destination.dart) and, for `sources` and `devices`, a module name after it. GitHub shows a `kalinka:` link as plain text. Its label becomes the banner's button, so keep it to two or three words. Without a link, or where a streamer lacks that page, the banner opens the release notes.
+- It works in the notes of every line the server follows: `kalinka-v*`, `kalinka-renderer-v*`, `kalinka-transcoder-v*`, `kalinka-supervisor-v*` and the app's own releases.
+- Servers read the notes within the hour of a release or an edit, unless **Check for updates** is off. Someone who upgrades past several releases sees each one's announcement in turn. Editing one does not bring it back to those who closed it.
 
 > The version comes from `git describe`, so **build from the tagged commit with
 > a clean tree**. Between tags you'll get dev versions like `0.2.1.dev3+g<sha>.dYYYYMMDD`,
 > which is expected for development builds but not for a release.
+
+### AcoustID application key
+
+Store Kalinka’s [registered application key](https://acoustid.org/new-application) in the [Actions repository secret](https://github.com/Kalinka-Player/KalinkaPlayer/settings/secrets/actions) `KALINKA_ACOUSTID_APP_KEY`. Never use a personal user key here. Both release jobs include the application key in the My Library wheel. Anyone with the Debian or RPM package can read it. The generated file stays out of Git.
+
+If the secret is absent the workflow warns and builds without a key. Those builds and source checkouts show an application key field in My Library. Changing the registered application can require listeners to reconnect.
 
 ### The browser UI package (kalinka-web)
 
