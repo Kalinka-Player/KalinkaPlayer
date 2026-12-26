@@ -108,6 +108,51 @@ TEST_F(FlacStreamDecoderTest, CueResumeAndSeekAreTrackRelative) {
   }
 }
 
+TEST_F(FlacStreamDecoderTest, CueNearSilenceReusesOverlappingSeekProbes) {
+  /// @brief Each reposition would cost a remote range request.
+  struct CountedFile : FileInputNode {
+    using FileInputNode::FileInputNode;
+    size_t seeks = 0;
+    size_t seekTo(size_t offset) override {
+      ++seeks;
+      return FileInputNode::seekTo(offset);
+    }
+  };
+  const auto path = std::filesystem::temp_directory_path() /
+                    ("kalinka-cue-" + std::to_string(getpid()) + ".flac");
+  constexpr size_t block = 4096;
+  constexpr size_t start = 60 * block - 3;
+  constexpr size_t frames = 100 * block;
+  std::vector<int32_t> samples(frames);
+  uint32_t noise = 1;
+  for (size_t i = 0; i < frames; ++i) {
+    noise = noise * 1664525 + 1013904223;
+    if (i < 40 * block || i >= 60 * block)
+      samples[i] = int32_t(noise >> 16) - 32768;
+  }
+  FLAC::Encoder::File encoder;
+  encoder.set_channels(1);
+  encoder.set_bits_per_sample(16);
+  encoder.set_sample_rate(44100);
+  encoder.set_blocksize(block);
+  ASSERT_EQ(encoder.init(path.string()), FLAC__STREAM_ENCODER_INIT_STATUS_OK);
+  ASSERT_TRUE(encoder.process_interleaved(samples.data(), frames));
+  ASSERT_TRUE(encoder.finish());
+
+  auto input = std::make_shared<CountedFile>(1, path.string());
+  std::filesystem::remove(path);
+  FlacStreamDecoder decoder(1, bufferSize);
+  decoder.connectTo(input, FrameRange{start, frames, 44100});
+  const auto pcm = container_test::drain(decoder);
+  EXPECT_LE(input->seeks, 5u);
+  ASSERT_EQ(pcm.size(), (frames - start) * 2);
+  for (size_t i = start; i < frames; ++i) {
+    int16_t sample;
+    std::memcpy(&sample, &pcm[(i - start) * 2], sizeof(sample));
+    ASSERT_EQ(sample, samples[i]) << i;
+  }
+}
+
 TEST_F(FlacStreamDecoderTest, InvalidCueRangeFailsBeforeOutput) {
   for (FrameRange range :
        {FrameRange{1, 1, 44100}, FrameRange{7, 1, 44100},
