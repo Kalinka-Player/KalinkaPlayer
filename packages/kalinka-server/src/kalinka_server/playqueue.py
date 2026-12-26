@@ -246,6 +246,19 @@ class PlayQueueImpl(PlayQueueController):
 
     @interrupt
     async def _process_state_update(self, new_state):
+        starting = self._starting_id()
+        if starting is not None and not new_state.interrupted:
+            if new_state.stream_id is None:
+                announced = (
+                    new_state.state is AudioGraphNodeState.SOURCE_CHANGED
+                    and not self._track_player.opening(starting)
+                )
+                if not announced and new_state.state is not AudioGraphNodeState.ERROR:
+                    return
+            elif new_state.stream_id != starting:
+                return
+            elif new_state.state in (AudioGraphNodeState.STREAMING, AudioGraphNodeState.PAUSED):
+                self._adopt_source(starting)
         if new_state.state == AudioGraphNodeState.SOURCE_CHANGED:
             if new_state.stream_id != self.current_stream_id:
                 self._cancel_switch()
@@ -276,6 +289,8 @@ class PlayQueueImpl(PlayQueueController):
                 )
                 await self._retry_current_track_async(failed_position_ms)
                 return
+            if starting is not None:
+                self.prepared_tracks.pop(self.current_track_id, None)
             self._cancel_prefetch_timer()
         elif new_state.state == AudioGraphNodeState.FINISHED:
             if new_state.stream_id in (None, self.current_stream_id):
@@ -480,7 +495,7 @@ class PlayQueueImpl(PlayQueueController):
             return
         index = self._prepared_index_of(stream_id)
         if index is None:
-            if not self.prepared_tracks:
+            if stream_id is not None or not self.prepared_tracks:
                 return
             index = next(iter(self.prepared_tracks))
         entry = None
@@ -492,11 +507,14 @@ class PlayQueueImpl(PlayQueueController):
             return
         track_source, self.current_stream_id = entry
         self._start_offset_ms = 0
+        self._select_track(index, track_source)
+        self._request_more_tracks()
+
+    def _select_track(self, index: int, source: TrackSource) -> None:
         self.current_track_id = index
-        media = self._track_player.stream_image(self.current_stream_id) or track_source
+        media = self._track_player.stream_image(self.current_stream_id) or source
         self.current_format = media.format
         self.current_audio_codec = media.audio_codec
-        self._request_more_tracks()
 
     def stream_duration_ms(self, stream_id: Optional[int]) -> Optional[int]:
         """How long the track behind an appended or playing stream runs, as
@@ -531,16 +549,30 @@ class PlayQueueImpl(PlayQueueController):
 
         self._clear_prepared_streams()
 
-        # Append new stream — auto-starts. prepared_tracks is non-empty so the
-        # FINISHED handler (triggered by the removals above) will not auto-play.
-        stream_id = new_stream_id()
-        self._track_player.append(stream_id, track_source)
-        self.prepared_tracks[index] = (track_source, stream_id)
-        self._start_offset_ms = 0
+        previous = self.current_stream_id
+        self._start_track(index, track_source, 0)
+        if previous is not None:
+            self._track_player.remove(previous)
 
-        if self.current_stream_id is not None:
-            self._track_player.remove(self.current_stream_id)
-            self.current_stream_id = None
+    def _start_track(self, index: int, source: TrackSource, position_ms: int) -> None:
+        stream_id = new_stream_id()
+        self.current_stream_id = None
+        self._select_track(index, source)
+        self._track_player.append(stream_id, source, position_ms)
+        self._expect_start(stream_id, source, position_ms)
+
+    def _expect_start(self, stream_id: int, source: TrackSource, position_ms: int) -> None:
+        self.prepared_tracks[self.current_track_id] = (source, stream_id)
+        self._start_offset_ms = position_ms
+        # Fast starts already have the renderer's buffering event.
+        asyncio.get_running_loop().call_later(0.1, self._report_opening, stream_id)
+
+    def _report_opening(self, stream_id: int) -> None:
+        if self._starting_id() == stream_id or (
+            self.current_stream_id == stream_id
+            and self._track_player.get_state().state is AudioGraphNodeState.SOURCE_CHANGED
+        ):
+            self._arbiter.report(self, self._get_playback_state())
 
     def _apply_prefetch(self, index: int, track_source: TrackSource) -> None:
         """Append the already-resolved track as the upcoming stream."""
@@ -569,16 +601,14 @@ class PlayQueueImpl(PlayQueueController):
         as a restore flags tracks nobody can serve. Everything else plays on.
         """
         self._resolution.cancel_if(lambda target: self._owned_by(target, source))
-        for index, (_, stream_id) in list(self.prepared_tracks.items()):
-            if self._owned_by(index, source):
-                self._track_player.remove(stream_id)
-                del self.prepared_tracks[index]
-        if self.current_stream_id is not None and self._owned_by(
-            self.current_track_id, source
-        ):
-            # Forgotten first, or the stop shown to clients starts the next track.
-            self._forget_streams()
-            self._track_player.stop()
+        active = self.current_stream_id is not None or self._starting_id() is not None
+        if active and self._owned_by(self.current_track_id, source):
+            self._stop_playback()
+        else:
+            for index, (_, stream_id) in list(self.prepared_tracks.items()):
+                if self._owned_by(index, source):
+                    self._track_player.remove(stream_id)
+                    del self.prepared_tracks[index]
         if gone:
             for index, track in enumerate(self.track_list):
                 if track.id.source == source:
@@ -673,6 +703,11 @@ class PlayQueueImpl(PlayQueueController):
         ):
             return position_ms
         self._cancel_switch()
+        if (starting := self._starting_id()) is not None:
+            self._start_offset_ms = max(0, position_ms)
+            self._track_player.seek_start(starting, self._start_offset_ms)
+            self._report_opening(starting)
+            return position_ms
         if self._track_player.continuous(self.current_stream_id):
             self._cancel_prefetch_timer()
             if self._resolution.is_current(self._prefetch_generation):
@@ -700,6 +735,10 @@ class PlayQueueImpl(PlayQueueController):
             # waiting on this lane to preempt the queue.
             detach(self._arbiter.take_back())
             return
+        self._stop_playback()
+
+    def _stop_playback(self) -> None:
+        # A stop with prepared tracks would restart playback.
         self._forget_streams()
         self._track_player.stop()
 
@@ -713,7 +752,8 @@ class PlayQueueImpl(PlayQueueController):
             repackaged=self._repackaged,
             transcoded=self._transcoded,
         )
-        player.on_interrupted(self._resume_interrupted)
+        player.on_interrupted(lambda position: self._resume_interrupted(player, position))
+        player.on_refused(self._source_refused)
         player.on_session_lost(lambda reason: self._session_lost(player, reason))
         player.on_outdated(self._send_anew)
         player.on_successor(self._music_successor, self._music_handoff)
@@ -729,6 +769,9 @@ class PlayQueueImpl(PlayQueueController):
         renderer straight back; one that only idled out lets it carry on."""
         if player is not self._track_player:
             return
+        if reason is CloseReason.RENDERER_RESTARTED and self._starting_id() is not None:
+            detach(self._resume_interrupted(player, self._start_offset_ms))
+            return
         if reason is not None:
             self._resolution.supersede()
         self._forget_streams()
@@ -739,8 +782,28 @@ class PlayQueueImpl(PlayQueueController):
         self._cancel_prefetch_timer()
 
     @interrupt
-    async def _resume_interrupted(self, position_ms: int) -> None:
-        """The same track on a fresh claim, from where it had reached."""
+    async def _source_refused(self, stream_id: int, reason: str) -> None:
+        index = self._prepared_index_of(stream_id)
+        if index is None:
+            return
+        selected = stream_id == self._starting_id()
+        del self.prepared_tracks[index]
+        self._set_track_unavailable(index, True, reason)
+        if selected:
+            self.event_emitter.dispatch(PlaybackErrorEvent(message=reason))
+            self._stop_playback()
+        elif not self._resolution.active:
+            self._cancel_prefetch_timer()
+            self._prefetch_task = asyncio.create_task(self._play_next_track_async())
+
+    @interrupt
+    async def _resume_interrupted(self, player: RendererPlayer, position_ms: int) -> None:
+        if player is not self._track_player:
+            return
+        if self._starting_id() is not None:
+            position_ms = self._start_offset_ms
+        elif self.current_stream_id is None:
+            return
         await self._retry_current_track_async(position_ms)
 
     @serialised
@@ -783,17 +846,7 @@ class PlayQueueImpl(PlayQueueController):
         # Commit after the provisional claim, before playback events use the route.
         self._registry.select(renderer_id)
 
-        state = old.get_state()
-        resume_at = (
-            self._estimated_progress(state)
-            if state.state
-            in (
-                AudioGraphNodeState.PREPARING,
-                AudioGraphNodeState.STREAMING,
-                AudioGraphNodeState.PAUSED,
-            )
-            else None
-        )
+        point = self._resume_point(include_paused=True)
         # Before the stop, not after: the STOPPED reaches _process_state_update
         # while `old` is still current, and a queued stream would restart it.
         self._forget_streams()
@@ -804,8 +857,8 @@ class PlayQueueImpl(PlayQueueController):
         self._renderer_may_have_changed()
         await player.announce()
         logger.info("Playback moved to renderer %s", target)
-        if resume_at is not None:
-            await self._retry_current_track_async(resume_at)
+        if point is not None:
+            await self._retry_current_track_async(point.position_ms)
 
     @serialised
     async def reopen_output(self, renderer_id: str) -> None:
@@ -861,21 +914,18 @@ class PlayQueueImpl(PlayQueueController):
         self._forget_streams()
         return point
 
-    def _resume_point(self) -> Optional[ResumePoint]:
-        state = self._track_player.get_state().state
-        position: Optional[int]
-        if (
-            self.current_stream_id is None
-            and self.prepared_tracks
-            and state is not AudioGraphNodeState.ERROR
-        ):
-            # Sent to the renderer, which has yet to say it switched to it.
-            self.current_track_id = next(iter(self.prepared_tracks))
+    def _resume_point(self, *, include_paused: bool = False) -> Optional[ResumePoint]:
+        state = self._track_player.get_state()
+        if self._starting_id() is not None:
             position = self._start_offset_ms
+        elif state.state in PLAYING_STATES or (
+            include_paused and state.state is AudioGraphNodeState.PAUSED
+        ):
+            position = self._estimated_progress(state)
         else:
-            position = self._playing_position()
+            return None
         track = self._get_track_info(self.current_track_id)
-        if position is None or track is None:
+        if track is None:
             return None
         return ResumePoint(self._track_player, track, position)
 
@@ -903,13 +953,6 @@ class PlayQueueImpl(PlayQueueController):
             return
         logger.info("Reopened the output on renderer %s", renderer_id)
         await self._retry_current_track_async(point.position_ms)
-
-    def _playing_position(self) -> Optional[int]:
-        """Where the current track has reached; None unless it is playing."""
-        state = self._track_player.get_state()
-        if state.state not in PLAYING_STATES:
-            return None
-        return self._estimated_progress(state)
 
     @serialised
     async def release_renderer(self, renderer_id: str) -> bool:
@@ -1044,6 +1087,8 @@ class PlayQueueImpl(PlayQueueController):
     @serialised
     async def remove(self, tracks: list[int]):
         prev_track_id = self.current_track_id
+        if prev_track_id in tracks and self._starting_id() is not None:
+            self._stop_playback()
 
         # Removing the resolution target, or any track before it (which shifts
         # it down), invalidates the in-flight resolution.
@@ -1090,7 +1135,10 @@ class PlayQueueImpl(PlayQueueController):
         self._schedule_missing_successor()
         self.event_emitter.dispatch(TracksRemovedEvent(indices=tracks))
         if prev_track_id != self.current_track_id or prev_track_id in tracks:
-            self._notify_track_change()
+            if self._starting_id() is not None:
+                self._arbiter.report(self, self._get_playback_state())
+            else:
+                self._notify_track_change()
 
     @serialised
     async def list(self, offset: int, limit: int) -> TrackList:
@@ -1128,12 +1176,31 @@ class PlayQueueImpl(PlayQueueController):
             return self._arbiter.current_state()
         return self._get_playback_state()
 
+    def _starting_id(self) -> Optional[int]:
+        """The selection awaiting renderer confirmation, including time spent sending it."""
+        prepared = self.prepared_tracks.get(self.current_track_id)
+        if self.current_stream_id is not None or prepared is None:
+            return None
+        return prepared[1]
+
     def _get_playback_state(self) -> PlaybackState:
+        if (stream_id := self._starting_id()) is not None:
+            return self._to_playback_state(
+                StreamState(
+                    state=AudioGraphNodeState.PREPARING,
+                    stream_id=stream_id,
+                    position=self._start_offset_ms,
+                    timestamp=time.monotonic_ns(),
+                )
+            )
         return self._to_playback_state(self._track_player.get_state())
 
     def _to_playback_state(self, stream_state: StreamState) -> PlaybackState:
         """What clients are told, from one renderer state; the single shape
         the REST snapshot and every PlaybackStateChangedEvent are built in."""
+        stream_id = self.current_stream_id
+        if stream_id is None:
+            stream_id = self._starting_id()
         return PlaybackState(
             state=to_state_name(stream_state.state),
             current_track=self._get_track_info(self.current_track_id),
@@ -1143,9 +1210,9 @@ class PlayQueueImpl(PlayQueueController):
             audio_info=to_audio_info(stream_state.stream_info),
             mime_type=self.current_format,
             audio_codec=self.current_audio_codec,
-            transcoded=self._track_player.transcoded_format(self.current_stream_id),
-            stream_url=self._track_player.stream_uri(self.current_stream_id),
-            play_id=to_play_id(stream_state.state, self.current_stream_id),
+            transcoded=self._track_player.transcoded_format(stream_id),
+            stream_url=self._track_player.stream_uri(stream_id),
+            play_id=to_play_id(stream_state.state, stream_id),
             timestamp_ns=time.monotonic_ns(),
         )
 
@@ -1295,6 +1362,7 @@ class PlayQueueImpl(PlayQueueController):
         self._clear()
 
     def _clear(self, report_stop: bool = True):
+        starting = self._starting_id() is not None
         was_already_stopped = (
             self._track_player.get_state().state == AudioGraphNodeState.STOPPED
         )
@@ -1306,7 +1374,10 @@ class PlayQueueImpl(PlayQueueController):
         self.current_stream_id = None
         self.current_format = None
         self.current_audio_codec = None
-        self._track_player.clear_all()
+        if starting:
+            self._track_player.stop()
+        else:
+            self._track_player.clear_all()
         self.prepared_tracks.clear()
         self._unavailable_indices.clear()
         list_len = len(self.track_list)
@@ -1483,9 +1554,7 @@ class PlayQueueImpl(PlayQueueController):
                     or "Failed to retrieve track source on retry"
                 )
             )
-            # Forgotten first, or the stop shown to clients starts the next track.
-            self._forget_streams()
-            self._track_player.stop()
+            self._stop_playback()
             return
         self._apply_retry(index, track_source, position_ms)
 
@@ -1508,10 +1577,7 @@ class PlayQueueImpl(PlayQueueController):
         self._clear_prepared_streams()
 
         self._retry_pending = True
-        stream_id = new_stream_id()
-        self._track_player.append(stream_id, track_source, position_ms)
-        self.prepared_tracks[index] = (track_source, stream_id)
-        self._start_offset_ms = position_ms
+        self._start_track(index, track_source, position_ms)
 
     def _request_more_tracks(self):
         if not self._config.queue.keep_playing:
@@ -1659,9 +1725,8 @@ class PlayQueueImpl(PlayQueueController):
         self._resolution.finish(gen)
         self._cancel_prefetch_timer()
         self.prepared_tracks.clear()
-        self.prepared_tracks[self.current_track_id] = (delivery.source, stream_id)
         self.current_stream_id = None
-        self._start_offset_ms = delivery.begun_at_ms
+        self._expect_start(stream_id, delivery.source, delivery.begun_at_ms)
         return True
 
     @serialised

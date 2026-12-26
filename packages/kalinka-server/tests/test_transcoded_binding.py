@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 from kalinka_plugin_sdk import EventEmitter, PlaybackErrorEvent, TrackUnavailableEvent
 from kalinka_plugin_sdk.datamodel import Album, EntityId, EntityType, PlayerStateEnum, Track
+from kalinka_plugin_sdk.events import PlaybackStateChangedEvent
 from kalinka_plugin_sdk.inputmodule import DirectUrl, SmbUrl, TrackSource
 from kalinka_server.config_model import KalinkaConfig
 from kalinka_server.media_formats import MediaFormat, PlayableFormats
@@ -263,6 +264,300 @@ def delayed_conversion(transcoder, monkeypatch):
     return opening, release
 
 
+@pytest.fixture
+def slow_start(delayed_conversion, monkeypatch, modes, renderer):
+    from kalinka_server import source_routes
+
+    modes[renderer.RENDERER_ID] = TranscodeMode.enabled
+    monkeypatch.setattr(source_routes, "_OPEN_WAIT_S", 5.0)
+    return delayed_conversion
+
+
+async def test_preparing_a_track_is_visible_before_the_renderer_gets_it(
+    queue, renderer, slow_start, emitter
+):
+    opening, release = slow_start
+    await queue.add(_tracks("first", "picked"))
+    await queue.play(1)
+    await asyncio.wait_for(opening.wait(), 1)
+    state = await queue.get_playback_state()
+    assert state.state is PlayerStateEnum.BUFFERING
+    assert state.index == 1 and state.current_track.title == "picked"
+    assert state.position == 0 and state.play_id
+    assert state.audio_info is state.stream_url is None
+    await settled()
+    events = [
+        call.args[0].state for call in emitter.dispatch.call_args_list
+        if isinstance(call.args[0], PlaybackStateChangedEvent)
+    ]
+    assert events[-1].state is PlayerStateEnum.BUFFERING
+    assert events[-1].play_id == state.play_id
+    assert not sent(renderer)
+    release.set()
+    await settled()
+    playing = await queue.get_playback_state()
+    assert playing.state is PlayerStateEnum.PLAYING
+    assert playing.play_id == state.play_id
+
+
+@pytest.mark.parametrize("command", ["next", "prev", "play", "stop", "clear", "rate"])
+async def test_commands_supersede_an_unfinished_track_open(
+    queue, renderer, transcoder, transcoded, slow_start, command
+):
+    opening, _ = slow_start
+    await queue.add(_tracks("first", "pending", "last"))
+    await queue.play(1)
+    await asyncio.wait_for(opening.wait(), 1)
+    if command == "rate":
+        transcoded.settings_for = lambda _: TranscodingSettings(
+            mode=TranscodeMode.enabled, sample_rate=TranscodeRate.r44100
+        )
+        transcoded.settings_changed(renderer.RENDERER_ID)
+    elif command == "play":
+        await queue.play(2)
+    else:
+        await getattr(queue, command)()
+    await settled()
+    assert transcoder.streams[0].closed
+    state = await queue.get_playback_state()
+    if command in ("stop", "clear"):
+        assert state.state is PlayerStateEnum.STOPPED
+        assert not sent(renderer)
+    else:
+        assert state.state is PlayerStateEnum.PLAYING
+        assert state.index == {"prev": 0, "rate": 1}.get(command, 2)
+        assert len(sent(renderer)) == 1
+        if command == "rate":
+            assert transcoder.opened[-1][1].sample_rate_hz == 44100
+
+
+async def _slow_pick(queue, renderer, slow_start, modes):
+    opening, release = slow_start
+    modes.clear()
+    await queue.add(_tracks("playing", "pending", "picked"))
+    await queue.play()
+    await settled()
+    renderer.report_position(60000)
+    modes[renderer.RENDERER_ID] = TranscodeMode.enabled
+    await queue.play(1)
+    await asyncio.wait_for(opening.wait(), 1)
+    return release
+
+
+async def test_a_late_position_from_the_previous_track_cannot_hide_a_slow_pick(
+    queue, renderer, slow_start, modes, transcoder
+):
+    await _slow_pick(queue, renderer, slow_start, modes)
+    renderer.report_position(9000)
+    await settled()
+    state = await queue.get_playback_state()
+    assert state.state is PlayerStateEnum.BUFFERING
+    assert (state.index, state.position) == (1, 0)
+    assert queue._arbiter.current_state().play_id == state.play_id
+    await queue.next()
+    await settled()
+    assert transcoder.streams[0].closed
+    assert queue.current_track_id == 2
+    assert (await queue.get_playback_state()).state is PlayerStateEnum.PLAYING
+
+
+@pytest.mark.parametrize("previous", [False, True])
+async def test_switch_renderer_during_open_uses_the_selection_position(
+    queue, renderer, slow_start, previous, modes
+):
+    if previous:
+        await _slow_pick(queue, renderer, slow_start, modes)
+    else:
+        await queue.add(_tracks("pending"))
+        await queue.play()
+        await asyncio.wait_for(slow_start[0].wait(), 1)
+    other = SimRenderer(renderer.registry, renderer.pool, renderer_id="other")
+    other.server_addr = renderer.server_addr
+    other.formats = renderer.formats
+    other.connect()
+    await queue.switch_renderer("other")
+    await settled()
+    (source,) = sent(other)
+    assert source.uri == "http://h/pending"
+    assert source.start_offset_ms == 0
+
+
+async def test_interruption_during_open_resumes_the_selection(
+    queue, renderer, slow_start, modes, transcoder
+):
+    await _slow_pick(queue, renderer, slow_start, modes)
+    renderer.rebuild()
+    await settled()
+    assert (await queue.get_playback_state()).index == 1
+    assert transcoder.opened[-1][0].start_offset_ms == 0
+    assert len(sent(renderer)) == 2
+
+
+async def test_renderer_restart_during_open_keeps_the_first_selection(
+    queue, renderer, slow_start, transcoder
+):
+    await queue.add(_tracks("picked"))
+    await queue.play()
+    await asyncio.wait_for(slow_start[0].wait(), 1)
+    await renderer.restart()
+    await settled()
+    assert transcoder.streams[0].closed
+    assert (await queue.get_playback_state()).state is PlayerStateEnum.PLAYING
+    assert len(sent(renderer)) == 1
+
+
+async def test_send_failure_during_open_ends_buffering(queue, renderer, slow_start, monkeypatch):
+    from kalinka_server.renderer_registry import RendererUnavailable
+
+    async def failed(session_id, command):
+        raise RendererUnavailable("Output disconnected")
+
+    await queue.add(_tracks("picked"))
+    await queue.play()
+    await asyncio.wait_for(slow_start[0].wait(), 1)
+    monkeypatch.setattr(renderer, "send_command", failed)
+    slow_start[1].set()
+    await settled()
+    for state in (await queue.get_playback_state(), queue._arbiter.current_state()):
+        assert state.state is PlayerStateEnum.ERROR
+        assert "Output disconnected" in state.message
+
+
+@pytest.mark.parametrize("operation", ["remove", "drop_source", "clear"])
+async def test_abandoning_the_only_open_releases_the_renderer(
+    queue, renderer, slow_start, operation
+):
+    await queue.add(_tracks("first", "pending"))
+    await queue.play(1)
+    await asyncio.wait_for(slow_start[0].wait(), 1)
+    await settled()
+    if operation == "remove":
+        await queue.remove([1])
+    elif operation == "drop_source":
+        await queue.drop_source("lib", gone=True)
+    else:
+        await queue.clear()
+    await settled()
+    assert (await queue.get_playback_state()).state is PlayerStateEnum.STOPPED
+    assert queue._arbiter.current_state().state is PlayerStateEnum.STOPPED
+    assert renderer.session_id is None
+    assert not sent(renderer)
+
+
+@pytest.mark.parametrize("event", ["position", "error", "seek"])
+async def test_selection_stays_buffering_until_renderer_switches(
+    queue, renderer, slow_start, modes, transcoder, monkeypatch, event
+):
+    release = await _slow_pick(queue, renderer, slow_start, modes)
+    sending, resume = asyncio.Event(), asyncio.Event()
+    send = renderer.send_command
+
+    async def delayed(session_id, command):
+        sending.set()
+        await resume.wait()
+        await send(session_id, command)
+
+    monkeypatch.setattr(renderer, "send_command", delayed)
+    pending = await queue.get_playback_state()
+    release.set()
+    await asyncio.wait_for(sending.wait(), 1)
+    target = 120000 if event == "seek" else 0
+    try:
+        if event == "error":
+            renderer.fail_current()
+        elif event == "seek":
+            await queue.seek(target)
+        else:
+            renderer.report_position(61000)
+        await settled()
+        for state in (await queue.get_playback_state(), queue._arbiter.current_state()):
+            assert state.state is PlayerStateEnum.BUFFERING
+            assert state.play_id == pending.play_id
+            assert (state.index, state.position) == (1, target)
+            assert state.audio_info is None
+    finally:
+        resume.set()
+    await settled()
+    playing = await queue.get_playback_state()
+    assert playing.state is PlayerStateEnum.PLAYING and playing.index == 1
+    assert target <= playing.position < target + 1000
+    if event == "seek":
+        assert [s.start_offset_ms for s, _ in transcoder.opened] == [0, target]
+    else:
+        assert len(transcoder.opened) == 1
+        assert playing.play_id == pending.play_id
+
+
+async def test_retired_source_cannot_change_the_position_after_a_switch(
+    queue, renderer, slow_start, modes
+):
+    from kalinka_server.renderer_proto import renderer_pb2 as rp
+
+    release = await _slow_pick(queue, renderer, slow_start, modes)
+    previous = renderer.current
+    release.set()
+    await settled()
+    assert previous != renderer.current
+    renderer.position_ms = 61000
+    renderer._emit_state(rp.PLAYBACK_STATE_PLAYING, previous)
+    await settled()
+    for state in (await queue.get_playback_state(), queue._arbiter.current_state()):
+        assert state.index == 1 and state.position < 1000
+
+
+@pytest.mark.parametrize("prefetch", [False, True])
+async def test_disabling_conversion_during_dsd_open_rechecks_playability(
+    queue, renderer, modes, transcoded, emitter, prefetch, transcoder
+):
+    opening = asyncio.Event()
+
+    async def delayed(*args, **kwargs):
+        opening.set()
+        await asyncio.Future()
+
+    transcoder.begin = delayed
+    await queue.add(_tracks("flac", "dsd"))
+    if prefetch:
+        await queue.play()
+        await settled()
+        await queue.play_next(1)
+    else:
+        await queue.play(1)
+    await asyncio.wait_for(opening.wait(), 1)
+    set_mode(renderer, transcoded, modes, TranscodeMode.disabled)
+    await settled()
+    assert refusals(emitter) == [_DSD_DISABLED]
+    errors = [
+        c.args[0].message for c in emitter.dispatch.call_args_list
+        if isinstance(c.args[0], PlaybackErrorEvent)
+    ]
+    assert errors == ([] if prefetch else [_DSD_DISABLED])
+    assert [s.uri for s in sent(renderer)] == (["http://h/flac"] if prefetch else [])
+    expected = PlayerStateEnum.PLAYING if prefetch else PlayerStateEnum.STOPPED
+    assert (await queue.get_playback_state()).state is expected
+
+
+async def test_slow_prefetch_does_not_hide_the_playing_track_or_block_a_pick(
+    queue, renderer, transcoder, slow_start, modes
+):
+    opening, _ = slow_start
+    modes.clear()
+    await queue.add(_tracks("playing", "prefetch", "picked"))
+    await queue.play()
+    await settled()
+    modes[renderer.RENDERER_ID] = TranscodeMode.enabled
+    await queue.play_next(1)
+    await asyncio.wait_for(opening.wait(), 1)
+    await settled()
+    state = await queue.get_playback_state()
+    assert state.state is PlayerStateEnum.PLAYING and state.index == 0
+    await queue.play(2)
+    await settled()
+    assert transcoder.streams[0].closed
+    assert queue.current_track_id == 2
+    assert len(sent(renderer)) == 2
+
+
 async def test_a_delayed_conversion_replaces_only_after_open(
     queue, renderer, transcoder, transcoded, modes, delayed_conversion
 ):
@@ -431,6 +726,43 @@ async def test_a_slow_switch_never_replays_seconds_of_audio(
     assert operations(renderer) == ["enqueue_source", "set_source"]
 
 
+@pytest.mark.parametrize("retry_ms,correction_ms", [(0, 0), (100, 0), (0, 20)])
+async def test_slow_rate_change_retries_at_the_expected_playback_position(
+    queue, renderer, transcoder, transcoded, modes, monkeypatch, retry_ms, correction_ms
+):
+    from kalinka_server import renderer_player
+
+    monkeypatch.setattr(renderer_player, "_SWITCH_DRIFT_MS", 40)
+    set_mode(renderer, transcoded, modes, TranscodeMode.enabled)
+    await queue.add(_tracks("flac"))
+    await queue.play()
+    await settled()
+    renderer.report_position(15000)
+    begin = transcoder.begin
+    started = asyncio.get_running_loop().time()
+
+    async def slow_open(*args, **kwargs):
+        delay = 100 if len(transcoder.opened) == 1 else retry_ms
+        await asyncio.sleep(delay / 1000)
+        if len(transcoder.opened) == 2 and correction_ms:
+            elapsed = int((asyncio.get_running_loop().time() - started) * 1000)
+            renderer.report_position(15000 + elapsed - correction_ms)
+        return await begin(*args, **kwargs)
+
+    transcoder.begin = slow_open
+    transcoded.settings_for = lambda _: TranscodingSettings(
+        mode=TranscodeMode.enabled, sample_rate=TranscodeRate.r44100
+    )
+    transcoded.settings_changed(renderer.RENDERER_ID)
+    async with asyncio.timeout(1):
+        while "set_source" not in operations(renderer):
+            await asyncio.sleep(0.005)
+    elapsed = (asyncio.get_running_loop().time() - started) * 1000
+    assert [s.closed for s in transcoder.streams] == [True, True, False]
+    target = transcoder.opened[-1][0].start_offset_ms
+    assert 15000 + elapsed - 50 <= target <= 15000 + elapsed + 5
+
+
 async def test_a_setting_that_changes_nothing_for_the_track_leaves_it_alone(
     queue, renderer, transcoded, modes
 ):
@@ -482,6 +814,48 @@ async def test_a_changed_setting_fetches_only_the_next_track_again(
     ]
     assert not transcoder.streams[0].closed
     assert queue.current_track_id == 0
+
+
+@pytest.mark.parametrize("converted", [True, False])
+async def test_rate_switch_waiting_for_output_keeps_buffering_at_the_resume_position(
+    queue, renderer, transcoded, modes, converted, monkeypatch
+):
+    from kalinka_server.renderer_proto import renderer_pb2 as rp
+
+    if not converted:
+        modes[renderer.RENDERER_ID] = TranscodeMode.enabled
+    await queue.add(_tracks("flac"))
+    await queue.play()
+    await settled()
+    renderer.report_position(60000)
+    before = await queue.get_playback_state()
+    renderer.buffering = True
+    emit = renderer._emit_state
+    monkeypatch.setattr(renderer, "_emit_state", lambda *args: None)
+    mode = TranscodeMode.enabled if converted else TranscodeMode.disabled
+    set_mode(renderer, transcoded, modes, mode)
+    await settled()
+    announced = await queue.get_playback_state()
+    assert announced.state is PlayerStateEnum.BUFFERING
+    assert announced.play_id and announced.play_id != before.play_id
+    assert 60000 <= announced.position < 61000
+    assert queue._arbiter.current_state().play_id == announced.play_id
+
+    emit(rp.PLAYBACK_STATE_PREPARING, renderer.current)
+    await settled()
+    for state in (await queue.get_playback_state(), queue._arbiter.current_state()):
+        assert state.state is PlayerStateEnum.BUFFERING
+        assert state.play_id == announced.play_id
+        assert state.position == announced.position
+
+    renderer.format_known = True
+    renderer.position_ms = renderer.start_offsets[renderer.current]
+    emit(rp.PLAYBACK_STATE_PLAYING, renderer.current)
+    await settled()
+    playing = await queue.get_playback_state()
+    assert playing.state is PlayerStateEnum.PLAYING
+    assert playing.play_id == announced.play_id
+    assert announced.position <= playing.position < announced.position + 1000
 
 
 async def test_a_setting_changed_again_as_the_track_restarts_keeps_the_place(
@@ -870,8 +1244,8 @@ async def test_a_seek_while_another_is_carried_out_is_not_lost(queue, transcoder
         await asyncio.sleep(0.1)
     await asyncio.sleep(1)
 
-    assert [s.start_offset_ms for s, _ in transcoder.opened] == [0, 90_000, 120_000]
-    assert [stream.closed for stream in transcoder.streams] == [True, True, False]
+    assert [s.start_offset_ms for s, _ in transcoder.opened] == [0, 120_000]
+    assert [stream.closed for stream in transcoder.streams] == [True, False]
     state = await queue.get_playback_state()
     assert state.state is PlayerStateEnum.PLAYING
     assert 120_000 <= state.position < 122_000
@@ -888,8 +1262,10 @@ async def test_a_seek_right_after_next_is_for_the_next_track(queue, transcoder):
     await queue.seek(120_000)
     await asyncio.sleep(1)
 
-    assert queue.current_track_id == 1
-    assert [s.start_offset_ms for s, _ in transcoder.opened] == [0, 120_000]
+    state = await queue.get_playback_state()
+    assert state.index == 1 and state.state is PlayerStateEnum.PLAYING
+    assert 120_000 <= state.position < 122_000
+    assert [s.start_offset_ms for s, _ in transcoder.opened] == [120_000]
 
 
 async def test_a_track_the_renderer_plays_is_sought_as_ever(queue, renderer):
@@ -1229,6 +1605,62 @@ def _commit(stream, frame=10000, **values):
             after=after, revision=revision, occurrence=occurrence, frame=frame, **values
         )
     )
+
+
+async def test_manual_pick_retires_the_run_even_if_it_crosses_while_opening(
+    queue, renderer, slow_start, transcoder
+):
+    from kalinka_server.renderer_proto import renderer_pb2 as rp
+
+    _music_renderer(renderer)
+    opening, release = slow_start
+    opening.set()
+    await queue.add(_tracks("a", "b", "c", "picked"))
+    await queue.play()
+    await settled()
+    (run,) = transcoder.streams
+    token = renderer.current
+    for frame in (10000, 20000):
+        _commit(run, frame=frame, input_frame=20001)
+        await settled()
+    renderer._emit_state(rp.PLAYBACK_STATE_PLAYING, token, 10000)
+    await settled()
+    assert queue.current_track_id == 1
+    opening.clear()
+    await queue.play(3)
+    await asyncio.wait_for(opening.wait(), 1)
+    renderer._emit_state(rp.PLAYBACK_STATE_PLAYING, token, 20000)
+    await settled()
+    pending = await queue.get_playback_state()
+    assert pending.state is PlayerStateEnum.BUFFERING
+    release.set()
+    await settled()
+    assert run.closed
+    assert renderer.current != token and not renderer.queued
+    state = await queue.get_playback_state()
+    assert state.state is PlayerStateEnum.PLAYING
+    assert state.index == 3 and state.play_id == pending.play_id
+
+
+async def test_seek_during_open_replaces_the_pending_selection(
+    queue, renderer, slow_start, transcoder
+):
+    _music_renderer(renderer)
+    opening, _ = slow_start
+    opening.set()
+    await queue.add(_tracks("a", "b"))
+    await queue.play()
+    await settled()
+    opening.clear()
+    await queue.play(1)
+    await asyncio.wait_for(opening.wait(), 1)
+    await queue.seek(120000)
+    await settled()
+    state = await queue.get_playback_state()
+    assert state.state is PlayerStateEnum.PLAYING
+    assert state.index == 1 and 120000 <= state.position < 121000
+    assert transcoder.opened[-1][0].start_offset_ms == 120000
+    assert not renderer.queued
 
 
 async def test_music_edit_while_old_choice_commits(queue, renderer, transcoder):

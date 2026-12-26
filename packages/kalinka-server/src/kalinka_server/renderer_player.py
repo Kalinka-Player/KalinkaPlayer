@@ -70,6 +70,7 @@ logger = logging.getLogger(__name__.split(".")[-1])
 # auto-advance that is still resolving the next URL does not reopen every time.
 IDLE_RELEASE_TIMEOUT_S = 15.0
 _SWITCH_DRIFT_MS = 250
+_MAX_SWITCH_LEAD_MS = 1000
 
 # How long a paused session is held before release; a config setting later.
 PAUSE_RELEASE_TIMEOUT_S = 600.0
@@ -100,6 +101,19 @@ class OutdatedStreams:
     position_ms: int
     #: Those behind it.
     queued: frozenset[int]
+
+
+@dataclass
+class _Opening:
+    """A queued source can change position or format until its first send."""
+
+    position_ms: int
+    task: Optional[asyncio.Task[Delivery]] = None
+
+    def cancel(self) -> None:
+        if self.task is not None:
+            self.task.cancel()
+            self.task = None
 
 
 class RendererPlayer:
@@ -143,8 +157,8 @@ class RendererPlayer:
             else lambda: None
         )
         self._live_input = False
-        self._delivering: Optional[asyncio.Task[Delivery]] = None
-        self._stop_revision = 0
+        self._opening: dict[int, _Opening] = {}
+        self._refused: Optional[Callable[[int, str], Awaitable[None]]] = None
         self._switches: dict[int, Delivery] = {}
         # Awaited with the renderer id before every claim, so whoever owns
         # the output can hand it over first.
@@ -199,6 +213,10 @@ class RendererPlayer:
         renderer can play again. An async callback runs on its own; an owner
         that cannot play the track again says so with decline_resume()."""
         self._interrupted = callback
+
+    def on_refused(self, callback: Callable[[int, str], Awaitable[None]]) -> None:
+        """Notify the queue when a pending source can no longer play."""
+        self._refused = callback
 
     def on_outdated(self, callback: Callable[[OutdatedStreams], Any]) -> None:
         """Called when the conversion settings ask for streams to be sent anew.
@@ -272,7 +290,27 @@ class RendererPlayer:
         self, stream_id: int, source: TrackSource, start_offset_ms: int = 0
     ) -> None:
         """start_offset_ms starts the source partway in, without a seek."""
-        self._submit("append", stream_id, source, start_offset_ms, self._stop_revision)
+        self._opening[stream_id] = _Opening(start_offset_ms)
+        self._submit("append", stream_id, source)
+
+    def opening(self, stream_id: int) -> bool:
+        """Whether the source is still being prepared for its first send."""
+        return stream_id in self._opening
+
+    def seek_start(self, stream_id: int, position_ms: int) -> None:
+        """Seek the selection even while the renderer still reports its predecessor."""
+        opening = self._opening.get(stream_id)
+        if opening is not None:
+            opening.position_ms = position_ms
+            opening.cancel()
+        else:
+            self._cancel_seek()
+            self._submit("seek", position_ms, self._seek_revision, stream_id)
+
+    def _cancel_openings(self) -> None:
+        for opening in self._opening.values():
+            opening.cancel()
+        self._opening.clear()
 
     async def prepare_switch(
         self, current: int, stream_id: int, source: TrackSource
@@ -281,15 +319,17 @@ class RendererPlayer:
         session = self._session
         if not session or not session.connected or self._pause_requested:
             return None
+        lead_ms = 0
         for _ in range(2):
             if (
                 current not in self._streams or self._announced != current
                 or self._last_state.state not in PLAYING_STATES
             ):
                 return None
-            position = self._restart_position(current)
+            position = self._restart_position(current, lead_ms)
             if position is None:
                 return None
+            started = time.monotonic_ns()
             delivery = await self._routes.deliver(
                 source, session.renderer_id, position, stream_id, staged=True
             )
@@ -304,8 +344,21 @@ class RendererPlayer:
                 if not delivery.transcoded:
                     delivery.start_offset_ms = delivery.begun_at_ms = cursor
                     return delivery
+                if lead_ms and position > cursor:
+                    await asyncio.sleep(min(lead_ms, position - cursor) / 1000)
+                    if current not in self._streams:
+                        delivery.release()
+                        return None
+                    cursor = self._restart_position(current)
+                    if cursor is None:
+                        delivery.release()
+                        return None
                 if abs(cursor - position) <= _SWITCH_DRIFT_MS:
                     return delivery
+                # A retry targeting the current cursor would fall behind by the same amount.
+                elapsed_ms = (time.monotonic_ns() - started) // 1_000_000
+                if abs(cursor - position - elapsed_ms) <= _SWITCH_DRIFT_MS:
+                    lead_ms = min(elapsed_ms, _MAX_SWITCH_LEAD_MS)
             except BaseException:
                 delivery.release()
                 raise
@@ -333,11 +386,17 @@ class RendererPlayer:
             self._preparing_music.cancel()
 
     def remove(self, stream_id: int) -> None:
+        opening = self._opening.pop(stream_id, None)
+        if opening is not None:
+            opening.cancel()
+            return
         if self._pending_music and self._pending_music.current.id == stream_id:
             self._cancel_seek()
-        self._submit("remove", stream_id)
+            self._pending_music = None
+        self._submit("remove", stream_id, self._music(stream_id))
 
     def clear_all(self) -> None:
+        self._cancel_openings()
         self._cancel_seek()
         self._submit("clear_all")
 
@@ -351,9 +410,7 @@ class RendererPlayer:
         self._submit("resume")
 
     def stop(self) -> None:
-        self._stop_revision += 1
-        if self._delivering:
-            self._delivering.cancel()
+        self._cancel_openings()
         self._cancel_seek()
         self._submit("stop")
 
@@ -371,13 +428,14 @@ class RendererPlayer:
                 self._pending_music = route.music
                 self._show_target(target)
         self._cancel_seek()
-        self._submit("seek", position_ms, self._seek_revision)
+        self._submit("seek", position_ms, self._seek_revision, None)
         # Echo the target; the reached position comes back as state.
         return position_ms
 
     async def shutdown(self) -> None:
         """Drop the session and stop the sender; the monitor is the caller's."""
         self._unfollow()
+        self._cancel_openings()
         for delivery in self._switches.values():
             delivery.release()
         self._switches.clear()
@@ -445,6 +503,52 @@ class RendererPlayer:
             except Exception:
                 logger.exception("Renderer command %s failed", op)
 
+    async def _prepare_append(
+        self, stream_id: int, source: TrackSource
+    ) -> Optional[tuple[PlaybackSession, Delivery]]:
+        opening = self._opening.get(stream_id)
+        if opening is None:
+            return None
+        try:
+            if isinstance(source.source, LiveAudioRef):
+                session = self._session
+                if (
+                    session is None
+                    or session.state is not SessionState.ACTIVE
+                    or not session.connected
+                ):
+                    raise RendererUnavailable("Waiting for the selected live output")
+                self.require_live_output(session.renderer_id)
+                return session, self._routes.deliver_live(
+                    source, session.renderer_id, opening.position_ms
+                )
+            session = await self._ensure_session()
+            while stream_id in self._opening:
+                if self._refused is not None:
+                    reason = self._routes.unplayable_reason(source, session.renderer_id)
+                    if reason is not None:
+                        detach(self._refused(stream_id, reason))
+                        return None
+                task = asyncio.create_task(
+                    self._routes.deliver(source, session.renderer_id, opening.position_ms, stream_id)
+                )
+                opening.task = task
+                try:
+                    delivery = await task
+                except asyncio.CancelledError:
+                    if (
+                        self._sender_task is not asyncio.current_task()
+                        or opening.task is task
+                    ):
+                        raise
+                    continue
+                if opening.task is task:
+                    return session, delivery
+                delivery.release()
+            return None
+        finally:
+            self._opening.pop(stream_id, None)
+
     async def _dispatch(self, op: str, *args) -> None:
         if op == "switch":
             stream_id, session = args
@@ -455,40 +559,11 @@ class RendererPlayer:
             self._release_streams()
             delivery.activate()
         elif op == "append":
-            stream_id, source, start_offset_ms, revision = args
-            if revision != self._stop_revision:
+            stream_id, source = args
+            prepared = await self._prepare_append(stream_id, source)
+            if prepared is None:
                 return
-            if isinstance(source.source, LiveAudioRef):
-                session = self._session
-                if (
-                    session is None
-                    or session.state is not SessionState.ACTIVE
-                    or not session.connected
-                ):
-                    raise RendererUnavailable("Waiting for the selected live output")
-                self.require_live_output(session.renderer_id)
-                delivery = self._routes.deliver_live(
-                    source, session.renderer_id, start_offset_ms
-                )
-            else:
-                session = await self._ensure_session()
-                if revision != self._stop_revision:
-                    return
-                self._delivering = asyncio.create_task(
-                    self._routes.deliver(source, session.renderer_id, start_offset_ms, stream_id)
-                )
-                try:
-                    delivery = await self._delivering
-                except asyncio.CancelledError:
-                    if (revision == self._stop_revision
-                            or self._sender_task is not asyncio.current_task()):
-                        raise
-                    return
-                finally:
-                    self._delivering = None
-                if revision != self._stop_revision:
-                    delivery.release()
-                    return
+            session, delivery = prepared
         if op in ("append", "switch"):
             self._streams[stream_id] = delivery
             send = session.set_source if op == "switch" else session.enqueue_source
@@ -513,9 +588,10 @@ class RendererPlayer:
             logger.debug("Dropping %s: no renderer session", op)
             return
         if op == "remove":
-            run = self._music(args[0])
-            self._release_streams(args[0])
-            await session.remove_source(to_source_token(run.token if run else args[0]))
+            # A continuous source can cross into another track while the command waits.
+            stream_id, run = args
+            self._release_streams(run.current.id if run else stream_id)
+            await session.remove_source(to_source_token(run.token if run else stream_id))
         elif op == "clear_all":
             self._release_streams()
             await session.clear_queue()
@@ -537,10 +613,11 @@ class RendererPlayer:
             else:
                 self._resume(self._resume_at)
         elif op == "seek":
-            if args[1] != self._seek_revision:
+            position, revision, selected = args
+            stream_id = next(iter(self._streams), None)
+            if revision != self._seek_revision or (selected is not None and selected != stream_id):
                 return
             self._pending_music = None
-            stream_id = next(iter(self._streams), None)
             route = self._transcoded_route(stream_id)
             if route and route.music:
                 if self._last_state.state in (
@@ -549,20 +626,20 @@ class RendererPlayer:
                 ):
                     return
                 run = route.music
-                target = route.seekable_position(args[0])
+                target = route.seekable_position(position)
                 if target is not None:
                     if self._last_state.state is AudioGraphNodeState.PAUSED:
                         self._hold_at(target)
                     else:
                         await self._replace_music(run, target)
             elif route is None and self._resume_at is not None:
-                self._hold_at(args[0])
+                self._hold_at(position)
             elif route is None or self._interrupted is None:
-                await session.seek(args[0])
+                await session.seek(position)
             elif stream_id != self._announced:
-                self._seek_once_announced = args[0]
+                self._seek_once_announced = position
             else:
-                self._seek_transcoded(route, args[0])
+                self._seek_transcoded(route, position)
         elif op == "reconvert":
             self._reconvert()
 
@@ -698,6 +775,8 @@ class RendererPlayer:
 
     def _follow_conversion_settings(self, renderer_id: str) -> None:
         if renderer_id == self._held_renderer_id():
+            for opening in self._opening.values():
+                opening.cancel()
             self.reconvert()
 
     def reconvert(self) -> None:
@@ -749,17 +828,20 @@ class RendererPlayer:
         if inspect.isawaitable(result):
             detach(result)
 
-    def _restart_position(self, stream_id: int) -> Optional[int]:
+    def _restart_position(self, stream_id: int, lead_ms: int = 0) -> Optional[int]:
         """Where to play it again from; None when it cannot start there."""
         # Until it plays, a renderer may say 0 wherever it is to start.
         if self._heard != stream_id:
             position_ms = self._streams[stream_id].begun_at_ms
         else:
-            position_ms = self._last_state.position_at(time.monotonic_ns())
+            at = time.monotonic_ns() + lead_ms * 1_000_000
+            position_ms = self._last_state.position_at(at)
         route = self._transcoded_route(stream_id)
         if route is not None:
             return route.seekable_position(position_ms)
         info = self._last_state.stream_info
+        if lead_ms and info and info.duration_ms and position_ms >= info.duration_ms:
+            return None
         endless = info is None or info.duration_ms is None
         # A radio station has no place to start from but its present.
         return None if self._heard == stream_id and endless else position_ms
@@ -907,6 +989,7 @@ class RendererPlayer:
         self._cancel_release()
         if reason in _QUIET_CLOSE_REASONS:
             return
+        self._cancel_openings()
         if reason in _RESUMABLE_CLOSE_REASONS and self._resumable():
             position = self._last_state.position_at(time.monotonic_ns())
             logger.info(
@@ -980,13 +1063,6 @@ class RendererPlayer:
             if stream_id is None and snapshot.get("playback_state") in ("finished", "error", "stopped"):
                 stream_id = run.token
                 snapshot = dict(snapshot, source_token=to_source_token(stream_id))
-        if (
-            run
-            and stream_id != run.token
-            and (stream_id not in self._streams or stream_id == run.current.id)
-        ):
-            if not snapshot.get("interrupted"):
-                return
         if run and stream_id == run.token:
             if self._pending_music is run or self._resume_at is not None:
                 return
@@ -1010,6 +1086,11 @@ class RendererPlayer:
             snapshot = dict(
                 snapshot, source_token=to_source_token(stream_id), position_ms=run.relative_ms()
             )
+        elif not snapshot.get("interrupted"):
+            if run and stream_id in (None, run.current.id):
+                return
+            if self._streams and stream_id is not None and stream_id not in self._streams:
+                return
         if change in (StateChange.SOURCE, StateChange.SNAPSHOT) and stream_id in self._streams:
             # Gapless transitions do not send a remove command. Retire only
             # predecessors, keeping any already queued successor available.
@@ -1033,6 +1114,7 @@ class RendererPlayer:
             self._publish(
                 StreamState(
                     state=AudioGraphNodeState.SOURCE_CHANGED,
+                    position=delivery.begun_at_ms if delivery is not None else 0,
                     timestamp=time.monotonic_ns(),
                     stream_id=stream_id,
                 )
@@ -1056,6 +1138,13 @@ class RendererPlayer:
             ):
                 self._record(translated)
                 return
+        if (
+            delivery is not None
+            and translated.state is AudioGraphNodeState.PREPARING
+            and stream_id != self._heard
+            and not snapshot.get("position_valid")
+        ):
+            translated = replace(translated, position=delivery.begun_at_ms)
         # A snapshot need not name the stream; it is then the one already heard.
         if translated.stream_id is not None and translated.state in (
             AudioGraphNodeState.STREAMING,
@@ -1180,7 +1269,7 @@ class RendererPlayer:
             return
         # This task is done waiting; _release must not cancel it mid-close.
         self._release_task = None
-        if self._delivering:
+        if self._opening:
             self._release_later(delay, synthesize)
             return
         logger.info("Releasing idle renderer session")
