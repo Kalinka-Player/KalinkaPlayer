@@ -5,7 +5,7 @@ from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
-from kalinka_plugin_sdk import EventEmitter, TrackUnavailableEvent
+from kalinka_plugin_sdk import EventEmitter, PlaybackErrorEvent, TrackUnavailableEvent
 from kalinka_plugin_sdk.datamodel import Album, EntityId, EntityType, PlayerStateEnum, Track
 from kalinka_plugin_sdk.inputmodule import DirectUrl, SmbUrl, TrackSource
 from kalinka_server.config_model import KalinkaConfig
@@ -623,6 +623,43 @@ async def test_a_track_that_cannot_restart_still_lets_the_next_one_change(
     assert sent(renderer)[-1].uri == "http://h/next"
 
 
+_DSD_DISABLED = (
+    "Sim Renderer cannot play DSD. In Audio conversion, set Convert tracks to Automatic to play DSD as PCM."
+)
+
+
+@pytest.mark.parametrize("playable", [False, True])
+async def test_disabled_dsd_explains_each_play_attempt_once(
+    queue, renderer, transcoded, modes, emitter, playable
+):
+    set_mode(renderer, transcoded, modes, TranscodeMode.disabled)
+    await queue.add(_tracks("dsd-a", "dsd-b", *(["flac"] if playable else [])))
+    for attempt in range(1, 3):
+        await queue.play(0)
+        await settled()
+        errors = [
+            call.args[0].message
+            for call in emitter.dispatch.call_args_list
+            if isinstance(call.args[0], PlaybackErrorEvent)
+        ]
+        assert errors == [_DSD_DISABLED] * attempt
+        assert refusals(emitter) == [_DSD_DISABLED] * 2
+        assert bool(sent(renderer)) == playable
+        if playable:
+            assert sent(renderer)[-1].uri == "http://h/flac"
+
+
+async def test_prefetch_does_not_report_a_playback_error(queue, renderer, transcoded, modes, emitter):
+    set_mode(renderer, transcoded, modes, TranscodeMode.disabled)
+    await queue.add(_tracks("flac", "dsd-a"))
+    await queue.play()
+    await settled()
+    await queue.play_next(1)
+    await settled()
+    assert refusals(emitter) == [_DSD_DISABLED]
+    assert not any(isinstance(c.args[0], PlaybackErrorEvent) for c in emitter.dispatch.call_args_list)
+
+
 async def test_disabling_it_stops_a_track_the_renderer_cannot_play(
     queue, renderer, transcoded, modes, emitter
 ):
@@ -637,7 +674,7 @@ async def test_disabling_it_stops_a_track_the_renderer_cannot_play(
         getattr(call.args[0], "message", None)
         for call in emitter.dispatch.call_args_list
     ]
-    assert "Sim Renderer cannot play DSD" in messages
+    assert _DSD_DISABLED in messages
 
 
 async def test_the_state_joins_the_transcoders_and_the_renderers(queue, renderer):
@@ -969,6 +1006,52 @@ async def test_music_join_and_seek_follow_playout(queue, renderer, transcoder, c
     await queue.stop()
     await settled()
     assert all(s.closed for s in transcoder.streams)
+
+
+async def test_music_seek_keeps_the_sent_format_until_the_replacement_opens(
+    queue, renderer, transcoder, monkeypatch
+):
+    from kalinka_server.renderer_proto import renderer_pb2 as rp
+    from kalinka_server.stream_state import AudioFormatInfo
+
+    _music_renderer(renderer)
+    await queue.add(_tracks("dsd-a"))
+    await queue.play()
+    await settled()
+    initial = await queue.get_playback_state()
+    assert initial.transcoded and initial.audio_info.output.signal_path
+    begin = transcoder.begin
+    opened = asyncio.Event()
+
+    async def delayed(*args, **kwargs):
+        stream = await begin(*args, **kwargs)
+
+        async def wait_for_open():
+            await opened.wait()
+            stream.output_format = AudioFormatInfo(48000, 2, 16)
+            return stream
+
+        stream.opened = wait_for_open
+        return stream
+
+    monkeypatch.setattr(transcoder, "begin", delayed)
+    renderer.buffering = True
+    for target in (37000, 12000):
+        await queue.seek(target)
+        await settled()
+        pending = await queue.get_playback_state()
+        assert (pending.state, pending.position) == (PlayerStateEnum.BUFFERING, target)
+        assert pending.audio_info.output.signal_path == initial.audio_info.output.signal_path
+        assert pending.transcoded == initial.transcoded
+    opened.set()
+    await settled()
+    renderer.format_known = True
+    renderer._emit_state(rp.PLAYBACK_STATE_PLAYING, renderer.current, 0)
+    await settled()
+    resumed = await queue.get_playback_state()
+    assert resumed.transcoded.sample_rate == 48000
+    assert resumed.transcoded.bits_per_sample == 16
+    await queue.stop()
 
 
 async def test_paused_and_rapid_music_seeks_preserve_identity(queue, renderer, transcoder):

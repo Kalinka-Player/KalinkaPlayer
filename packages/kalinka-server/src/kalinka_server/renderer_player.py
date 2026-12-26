@@ -592,6 +592,7 @@ class RendererPlayer:
         if not session.connected:
             return
         old = self._streams[item.id]
+        sent_format = old.transcoded.sent_format()
         old.transcoded.close()
         try:
             self._preparing_music = asyncio.create_task(
@@ -610,6 +611,12 @@ class RendererPlayer:
             ):
                 delivery.release()
                 return
+            if (
+                delivery.transcoded
+                and delivery.wanted == old.wanted
+                and delivery.mime_type == old.mime_type
+            ):
+                delivery.transcoded.seek_format = sent_format
             self._streams[item.id] = delivery
             old.release()
             self._pending_music = None

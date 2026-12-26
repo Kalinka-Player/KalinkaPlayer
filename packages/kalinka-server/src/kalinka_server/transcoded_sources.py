@@ -65,6 +65,7 @@ class TranscodedRoute:
         self.url = url
         self._start_offset_ms = start_offset_ms
         self.music = None
+        self.seek_format: Optional[TranscodedFormat] = None
         self._closed = False
         self.located: Optional[TranscodeSource] = None
         self._problem = opening if isinstance(opening, str) else None
@@ -115,7 +116,9 @@ class TranscodedRoute:
             _in_background(self._taken_in.aclose())
 
     def sent_format(self) -> Optional[TranscodedFormat]:
-        """What the renderer is sent; None until the source is open."""
+        """Keep the last confirmed format while a seek opens the same conversion."""
+        if self._opening is not None and not self._opening.done():
+            return self.seek_format
         stream = self._stream()
         if stream is None:
             return None

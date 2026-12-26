@@ -174,6 +174,26 @@ def test_cached_browser_formats_and_offline_direct_play(kalinka, album, events, 
 
 
 @pytest.mark.skipif(
+    not os.getenv("KALINKA_BROWSER_BUILD") or not os.getenv("KALINKA_SEEK_DSD"),
+    reason="requires the web bundle and a DSD album",
+)
+def test_browser_explains_disabled_dsd_conversion(kalinka, album, events, tmp_path):
+    with _browser(kalinka, album, tmp_path, os.environ["KALINKA_BROWSER_BUILD"], mode="disabled"):
+        events.send("play", index=0)
+        until = time.monotonic() + 10
+        unavailable = []
+        while True:
+            event = events._receive(until - time.monotonic())
+            if event.get("event_type") == "track_unavailable":
+                unavailable.append(event["index"])
+            if event.get("event_type") == "playback_error":
+                assert "cannot play DSD" in event["message"]
+                assert "Automatic" in event["message"]
+                break
+        assert unavailable == list(range(len(album)))
+
+
+@pytest.mark.skipif(
     not os.getenv("KALINKA_BROWSER_BUILD") or not os.getenv("KALINKA_SEEK_SMB")
     or os.getenv("KALINKA_SEEK_DSD"),
     reason="requires the web bundle and a shared FLAC album",
@@ -287,6 +307,8 @@ def test_processed_browser_seek(kalinka, album, events, tmp_path, transport):
                 if event.get("event_type") != "state_changed":
                     continue
                 state = event["state"]
+                assert state["transcoded"] == start["transcoded"]
+                assert state["audio_info"]["output"]["signal_path"]["steps"] == steps
                 seen.append((state["state"], state["position"], time.monotonic() - sent))
                 if state["state"] == "PLAYING" and state["position"] >= target:
                     break

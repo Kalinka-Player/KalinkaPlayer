@@ -15,7 +15,7 @@ from kalinka_plugin_sdk.inputmodule import DirectUrl, DiscImage, SmbUrl, TrackSo
 from kalinka_plugin_sdk.transcoder import TranscodeOutput
 
 from .content_urls import content_url
-from .media_formats import FLAC, MUSIC_PCM, WAV, canonical_media_type
+from .media_formats import DSD, FLAC, MUSIC_PCM, WAV, canonical_media_type
 from .music_run import Item, MusicRun
 from .live_audio import LiveAudioRegistry, LiveRoute, route_url
 from .renderer_registry import RendererRecord, RendererRegistry, RendererUnavailable
@@ -28,6 +28,7 @@ from .source_delivery import (
     unplayable_reason,
 )
 from .transcoded_sources import TranscodedRoute, TranscodedSources
+from .transcoding_settings import TranscodeMode
 
 # Other commands to the renderer wait meanwhile.
 _OPEN_WAIT_S = 5.0
@@ -110,13 +111,19 @@ class SourceRoutes:
             or self._transcode_output(source, record)
         ):
             return None
-        return unplayable_reason(
-            source,
-            record,
-            smb_available=bool(
-                record.server_addr and self._transcoded and self._transcoded.available
-            ),
-        )
+        service = self._transcoded
+        available = bool(record.server_addr and service and service.available)
+        reason = unplayable_reason(source, record, smb_available=available)
+        if (
+            reason
+            and canonical_media_type(source.format) == DSD
+            and available
+            and record.capabilities
+            and not record.capabilities.direct
+            and service.settings_for(renderer_id).mode is TranscodeMode.disabled
+        ):
+            return f"{reason}. In Audio conversion, set Convert tracks to Automatic to play DSD as PCM."
+        return reason
 
     def delivers_live(self, renderer_id: str) -> bool:
         record = self._registry.get(renderer_id)

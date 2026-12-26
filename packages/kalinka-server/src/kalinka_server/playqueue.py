@@ -426,21 +426,24 @@ class PlayQueueImpl(PlayQueueController):
             # BaseException and propagates silently; only real errors are logged.
             logger.exception("Source resolution task failed")
 
-    def _accept_scan(self, gen: int, result):
+    def _accept_scan(self, gen: int, result, *, report_skips: bool = False):
         """Fence a scan result, flag the failed indices, return the playable
         ``(index, track_source)`` to apply — or None if superseded / nothing
         playable. Runs on the lane (called from a serialised next_step)."""
         if not self._resolution.is_current(gen):
             return None
         self._resolution.finish(gen)
-        return self._accept_selection(result)
+        return self._accept_selection(result, report_skips=report_skips)
 
-    def _accept_selection(self, result):
+    def _accept_selection(self, result, *, report_skips: bool = False):
         index, track_source, track_ref, failed = result
         # Flag failures only now, on the lane, so the marks (and their dedup
         # state) stay consistent with mutations that remap _unavailable_indices.
         for i, reason in failed:
             self._set_track_unavailable(i, True, reason)
+        if report_skips and failed:
+            reason = failed[0][1] or "This track is unavailable."
+            self.event_emitter.dispatch(PlaybackErrorEvent(message=reason))
         if track_source is None or index is None:
             return None
         # A multi-step scan can resolve an index *past* the start target, and a
@@ -455,7 +458,7 @@ class PlayQueueImpl(PlayQueueController):
 
     @serialised
     async def _play_resolved(self, gen, result) -> None:
-        playable = self._accept_scan(gen, result)
+        playable = self._accept_scan(gen, result, report_skips=True)
         if playable is not None:
             self._apply_play(*playable)
 
