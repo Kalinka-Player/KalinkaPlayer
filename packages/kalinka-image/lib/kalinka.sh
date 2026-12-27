@@ -61,5 +61,14 @@ w.close()"
     *) die "fpcalc cannot fingerprint audio in this image" ;;
   esac
 
-  require_enabled multi-user.target kalinka.service kalinka-renderer.service kalinka-transcoder.service
+  require_enabled multi-user.target kalinka.service kalinka-renderer.service
+
+  # Pinned releases can predate the first transcoder package.
+  local dependencies
+  # shellcheck disable=SC2016
+  dependencies="$(in_chroot dpkg-query -W -f='${Depends}, ${Recommends}' kalinka-server)" \
+    || die "cannot read kalinka-server dependencies"
+  if [[ "$dependencies" =~ (^|,)[[:space:]]*kalinka-transcoder([[:space:]]|,|$) ]]; then
+    require_enabled multi-user.target kalinka-transcoder.service
+  fi
 }
