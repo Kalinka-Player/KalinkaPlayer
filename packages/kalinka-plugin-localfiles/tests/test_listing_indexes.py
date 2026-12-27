@@ -240,6 +240,11 @@ def _as_released_in_5_26_1(path):
         conn.execute("CREATE INDEX idx_tracks_file_path ON tracks (file_path)")
         conn.execute("CREATE INDEX idx_tracks_artist_id ON tracks (artist_id)")
         conn.execute("DROP INDEX idx_jobs_coverage")
+        conn.execute("DROP INDEX idx_jobs_claim")
+        conn.execute(
+            "CREATE INDEX idx_jobs_pending ON embedding_jobs (status, stage)"
+            " WHERE status IN ('pending', 'failed')"
+        )
         conn.execute(
             "CREATE INDEX idx_jobs_stage_version ON embedding_jobs (stage, model_version)"
         )
@@ -262,8 +267,8 @@ def test_an_existing_library_gains_the_indexes_and_keeps_its_rows(config, caplog
     assert set(_LISTING_INDEXES) <= names
     assert "idx_tracks_file_path" not in names
     assert "idx_tracks_artist_id" not in names
-    assert "idx_jobs_coverage" in names
-    assert "idx_jobs_stage_version" not in names
+    assert {"idx_jobs_coverage", "idx_jobs_claim"} <= names
+    assert not {"idx_jobs_stage_version", "idx_jobs_pending"} & names
     assert _contents(config.db_path) == before
     assert "Library indexes built" in caplog.text
 

@@ -560,13 +560,14 @@ async def init_db(db_path: str) -> None:
             """
         )
 
+        # A stage's pending jobs oldest first, as they are claimed.
         await cursor.execute(
             """
-            CREATE INDEX IF NOT EXISTS idx_jobs_pending
-                ON embedding_jobs(status, stage)
-                WHERE status IN ('pending', 'failed')
+            CREATE INDEX IF NOT EXISTS idx_jobs_claim
+                ON embedding_jobs(stage) WHERE status = 'pending'
             """
         )
+        await cursor.execute("DROP INDEX IF EXISTS idx_jobs_pending")
 
         # get_embedding_coverage() is polled: its MAX-per-stage subquery is O(n²)
         # without this, and its counts would read every job's row.
