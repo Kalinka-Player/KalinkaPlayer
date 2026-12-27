@@ -7,6 +7,7 @@
 #include <curlpp/internal/CurlHandle.hpp>
 
 #include <boost/algorithm/string.hpp>
+#include <charconv>
 #include <functional>
 #include <pthread.h>
 
@@ -62,11 +63,20 @@ size_t AudioGraphHttpStream::WriteCallback(void *contents, size_t size,
   }
 
   if (setStreamingState) {
-    setState(StreamState(
-        AudioGraphNodeState::STREAMING, offset,
-        StreamInfo{.streamType = StreamType::BYTES,
-                   .streamSize = contentLength,
-                   .prebufferMs = !lengthKnown && !live ? 1000u : 0u}));
+    curl_off_t micros = 0;
+    if (curl_easy_getinfo(request.getHandle(), CURLINFO_STARTTRANSFER_TIME_T,
+                          &micros) == CURLE_OK)
+      spdlog::info("Audio HTTP response in {} ms at byte {}", micros / 1000,
+                   offset.load());
+    setState(
+        StreamState(AudioGraphNodeState::STREAMING, offset,
+                    StreamInfo{.streamType = StreamType::BYTES,
+                               .streamSize = contentLength,
+                               .prebufferMs = music                   ? 40u
+                                              : !lengthKnown && !live ? 1000u
+                                                                      : 0u,
+                               .music = music,
+                               .musicHistoryFrames = music ? musicHistoryFrames : 0}));
     setStreamingState = false;
   }
   auto combinedStopToken =
@@ -99,7 +109,8 @@ int AudioGraphHttpStream::transferInfoCallback(void *stream, curl_off_t,
 }
 
 bool AudioGraphHttpStream::stalled() const {
-  return !live && stallTimeout > std::chrono::seconds::zero() &&
+  // Core can suspend a music producer for the entire time it is paused.
+  return !live && !music && stallTimeout > std::chrono::seconds::zero() &&
          std::chrono::steady_clock::now() - silentSince >= stallTimeout;
 }
 
@@ -174,6 +185,17 @@ size_t AudioGraphHttpStream::headerCallback(char *buffer, size_t size,
     }
     if (key == "accept-ranges") {
       acceptRange = (value == "bytes");
+    }
+    if (key == "x-kalinka-music" && value == "1") {
+      music = true;
+      acceptRange = false;
+    }
+    if (key == "x-kalinka-history-frames") {
+      const auto end = value.data() + value.size();
+      const auto count = std::from_chars(value.data(), end, musicHistoryFrames);
+      if (count.ec != std::errc{} || count.ptr != end ||
+          musicHistoryFrames > kMaxMusicHistoryFrames)
+        return 0;
     }
     if (key == "x-kalinka-live" && value == "1") {
       live = true;

@@ -2,6 +2,7 @@
 Description=Kalinka Transcoder
 Documentation=https://github.com/Kalinka-Player/KalinkaPlayer
 After=network.target
+Before=kalinka.service
 
 [Service]
 Type=simple

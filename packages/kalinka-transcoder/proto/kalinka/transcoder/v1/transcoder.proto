@@ -1,16 +1,5 @@
-// Kalinka transcoder protocol, version 1.
-//
-// The transcoder never calls anyone. It listens in two places:
-// - a Unix socket, for the Core alone. The Core connects to the WebSocket /v1
-//   there, is told Ready, and asks for tracks, one Envelope per binary message;
-// - an HTTP port on every address of the machine, where whoever was given the
-//   path of a stream, a renderer say, reads the converted audio.
-//
-// Streams are independent: any number are open at once, there is no current
-// one and no order among them. Nothing is configured but a stream itself: what
-// Open says goes for that one alone. A stream belongs to the connection that opened
-// it and ends with it. An incompatible version would be another path than /v1.
-
+// Local WebSocket control. Each connection exclusively owns its jobs and
+// playback generations. Close or disconnect cancels all associated I/O.
 syntax = "proto3";
 
 package kalinka.transcoder.v1;
@@ -24,17 +13,21 @@ message Envelope {
     // core -> transcoder
     Open open = 1;
     Close close = 2;
+    Successor successor = 3;
+    Hold hold = 4;
     // transcoder -> core
     Ready ready = 8;
     Accepted accepted = 9;
     Opened opened = 10;
     Refused refused = 11;
     Failed failed = 12;
+    Boundary boundary = 13;
   }
 }
 
 // The first message on a connection.
 message Ready {
+  uint32 protocol = 2;
   uint32 audio_port = 1;  // where the streams are read over HTTP
 }
 
@@ -47,6 +40,51 @@ message Open {
   string stream_id = 1;
   Source source = 2;
   Output output = 3;
+  // Absent on an independent conversion.
+  Playback playback = 4;
+  // Serve the original SMB file with HTTP byte ranges. No Output or Playback.
+  bool smb_passthrough = 5;
+}
+
+message Playback {
+  uint64 session = 1;
+  uint64 generation = 2;
+  uint64 occurrence = 3;
+  uint64 input_frame = 4;
+  repeated Predecessor history = 5;
+  // Requested native FIR lead-in, excluded from presentation coordinates.
+  map<uint32, uint32> history_by_rate = 6;
+}
+
+message Predecessor {
+  uint64 begin = 1;
+  Source source = 2;
+}
+
+message Successor {
+  string stream_id = 1;
+  uint64 after = 2;
+  uint64 revision = 3;
+  uint64 occurrence = 4;
+  // Absent at the true end.
+  Source source = 5;
+}
+
+message Hold {
+  string stream_id = 1;
+  bool paused = 2;
+}
+
+message Boundary {
+  string stream_id = 1;
+  uint64 after = 2;
+  uint64 occurrence = 3;
+  uint64 frame = 4;
+  uint64 revision = 5;
+  optional uint64 duration_ms = 6;
+  string error = 7;
+  uint64 input_frame = 8;
+  optional uint64 last_start_offset_ms = 9;
 }
 
 message Source {
@@ -68,6 +106,7 @@ message Source {
   // The stream may start near start_offset_ms instead of on it, where that
   // spares reading all of the source to find the exact place: in an MP3.
   bool approximate_start = 7;
+  optional uint64 output_frame = 8;
 }
 
 // Never logged, by either side.
@@ -108,16 +147,11 @@ message DsdToPcm {
 // The stream may be read from now on; a GET waits for the source to open.
 message Accepted {
   string stream_id = 1;
-  // Where to GET it, on the port that Ready named. The body is chunked,
-  // since its size is not known, and has no byte ranges: to seek, open another
-  // stream at an offset. The first GET takes the audio buffered already; each
-  // later one runs the track from the start again and gives the same bytes.
-  // Until it is read or closed, a stream counts as running. One that nobody
-  // GETs within 30 seconds of Opened is closed, and reported by Failed.
+  // A playback reader is single-use. Unclaimed readers expire.
   string path = 2;
 }
 
-// The track is open, decoding and buffered.
+// An SMB passthrough reports only the original media type and stream id.
 message Opened {
   string stream_id = 1;
   string media_type = 2;
@@ -132,6 +166,8 @@ message Opened {
   // going by a length that may be an estimate. Unset when the source cannot be
   // read from anywhere but its beginning.
   optional uint64 last_start_offset_ms = 7;
+  // Predecessor coverage required for phase, conversion and renderer filters.
+  uint64 seek_history_frames = 8;
 }
 
 // The stream was not opened and nothing is left of it. Whoever is waiting to
@@ -148,10 +184,7 @@ message Refused {
   string detail = 3;
 }
 
-// A stream broke off as it was read. Its reader sees the body end without the
-// last chunk, or a 502 when nothing had come yet. The stream stays open for
-// another GET to try again, until it is closed. The exception is a stream that
-// failed because nobody read it, which is gone.
+// A broken transfer ends without its last HTTP chunk.
 message Failed {
   string stream_id = 1;
   string detail = 2;

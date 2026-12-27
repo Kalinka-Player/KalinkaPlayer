@@ -1,13 +1,30 @@
 #include "CapabilityService.h"
 
+#include <google/protobuf/io/coded_stream.h>
+#include <google/protobuf/io/zero_copy_stream_impl_lite.h>
+
 #include <utility>
 
 namespace renderer_pb = kalinka::renderer::v1;
 
+namespace {
+std::string serializedForComparison(const renderer_pb::Capabilities &caps) {
+  std::string bytes;
+  {
+    google::protobuf::io::StringOutputStream stream(&bytes);
+    google::protobuf::io::CodedOutputStream out(&stream);
+    // An unchanged FIR profile may enumerate its rates in a different order.
+    out.SetSerializationDeterministic(true);
+    caps.SerializeToCodedStream(&out);
+  }
+  return bytes;
+}
+} // namespace
+
 CapabilityService::CapabilityService(
     std::vector<std::shared_ptr<const CapabilitySource>> sources)
     : sources_(std::move(sources)),
-      announced_(current().SerializeAsString()) {}
+      announced_(serializedForComparison(current())) {}
 
 renderer_pb::Capabilities CapabilityService::current() const {
   renderer_pb::Capabilities capabilities;
@@ -30,7 +47,7 @@ void CapabilityService::forgetExpired() {
 
 void CapabilityService::refresh() {
   const renderer_pb::Capabilities capabilities = current();
-  std::string serialized = capabilities.SerializeAsString();
+  std::string serialized = serializedForComparison(capabilities);
   if (serialized == announced_) {
     return;
   }

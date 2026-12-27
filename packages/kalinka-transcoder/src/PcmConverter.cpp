@@ -6,12 +6,22 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
 namespace {
 constexpr const char *kResample = "resample";
 constexpr uint64_t kDitherSeed = 0x6b616c696e6b61;
+
+// Index SplitMix64 by sample so seeks and partial blocks draw the same TPDF.
+double triangular(uint64_t index) {
+  uint64_t z = kDitherSeed + index * 0x9e3779b97f4a7c15ull;
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+  z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+  z ^= z >> 31;
+  return (double(uint32_t(z)) - double(z >> 32)) * 0x1p-32;
+}
 
 void check(soxr_error_t error) {
   if (error)
@@ -58,11 +68,12 @@ struct PcmConverter::Resampler {
 };
 
 PcmConverter::PcmConverter(const StreamAudioFormat &source,
-                           const PcmFormat &output, double gain)
+                           const PcmFormat &output, double gain,
+                           uint64_t origin)
     : source(source), output(output), gain(gain),
       exact(gain == 1.0 && source.sampleRate == output.sampleRate &&
             !isFloat(source.sampleFormat)),
-      quantiser(kPlanarFrames, kPlanarChannels, kDitherSeed) {
+      position(origin) {
   if (source.channels > kPlanarChannels || output.channels > kPlanarChannels)
     throw std::runtime_error("Too many channels");
   if (source.channels != output.channels && output.channels != 1 &&
@@ -78,6 +89,21 @@ PcmConverter::~PcmConverter() = default;
 void PcmConverter::process(std::span<const uint8_t> pcm,
                            std::vector<int32_t> &out) {
   const size_t frameBytes = sampleSize(source.sampleFormat) * source.channels;
+  if (pcm.empty())
+    return;
+  if (pcm.size() % frameBytes)
+    throw std::invalid_argument("Incomplete PCM frame");
+  if (exact && source.channels == output.channels &&
+      sampleBits(source.sampleFormat) <= output.bits) {
+    const auto frames = pcm.size() / frameBytes;
+    const auto count = frames * output.channels;
+    const auto at = out.size();
+    out.resize(at + count);
+    convertSampleFormat(pcm.data(), source.sampleFormat, count,
+                        out.data() + at, PCM32_LE, count * sizeof(int32_t));
+    position += frames;
+    return;
+  }
   for (size_t left = pcm.size() / frameBytes; left;) {
     const auto frames = std::min(left, kPlanarFrames);
     readPlanar(pcm.data(), source.sampleFormat, source.channels, frames,
@@ -95,20 +121,50 @@ void PcmConverter::process(std::span<const uint8_t> pcm,
   }
 }
 
-void PcmConverter::finish(std::vector<int32_t> &out) {
-  if (resampler)
-    resampler->run(nullptr, output.channels, 0,
-                   [&](const double *const *planes, size_t made) {
-                     pack(planes, made, out);
-                   });
+void PcmConverter::finish(std::vector<int32_t> &out,
+                          std::optional<uint64_t> end) {
+  if (!resampler)
+    return;
+  const auto emit = [&](const double *const *planes, size_t made) {
+    if (end)
+      made = std::min<uint64_t>(made, *end - position);
+    pack(planes, made, out);
+  };
+  if (end && position > *end)
+    throw std::runtime_error("Resampler passed the end of the run");
+  // A phase reset can put a half-frame tie on the other side of a binary ulp.
+  if (end && position < *end) {
+    for (size_t left = 1 + source.sampleRate / output.sampleRate; left;) {
+      const auto count = std::min(left, kPlanarFrames);
+      for (unsigned c = 0; c < output.channels; ++c)
+        std::fill_n(planar.planes()[c], count, 0.0);
+      resampler->run(planar.planes(), output.channels, count, emit);
+      left -= count;
+    }
+  }
+  resampler->run(nullptr, output.channels, 0, emit);
+  if (end && position != *end)
+    throw std::runtime_error("Resampler ended before the run");
 }
 
 uint64_t PcmConverter::framesFor(uint64_t sourceFrames) const {
-  if (!resampler)
-    return sourceFrames;
-  // As soxr computes it: in integers, a tie can round the other way.
-  const double ratio = double(source.sampleRate) / output.sampleRate;
-  return uint64_t(double(sourceFrames) / ratio + 0.5);
+  return framesFor(sourceFrames, source.sampleRate, output.sampleRate);
+}
+
+uint64_t PcmConverter::framesFor(uint64_t frames, unsigned from, unsigned to) {
+  if (from == to)
+    return frames;
+  if (!from || !to)
+    throw std::invalid_argument("Invalid PCM rate");
+  const auto product = static_cast<__uint128_t>(frames) * to;
+  // At a half frame match soxr's binary ratio, including downward ties.
+  if (product % from * 2 == from && frames <= (1ull << 52) &&
+      product / from < (1ull << 52))
+    return uint64_t(double(frames) / (double(from) / to) + 0.5);
+  const auto rounded = (product + from / 2) / from;
+  if (rounded > UINT64_MAX)
+    throw std::overflow_error("Output length out of range");
+  return uint64_t(rounded);
 }
 
 std::vector<SignalStep> PcmConverter::describe() const {
@@ -162,6 +218,17 @@ void PcmConverter::pack(const double *const *planes, size_t frames,
                         std::vector<int32_t> &out) {
   const auto at = out.size();
   out.resize(at + frames * output.channels);
-  quantiser.pack(planes, output.channels, frames, {gain, gain, frames},
-                 PCM32_LE, output.bits, out.data() + at, exact);
+  const double scale = double(1ull << (output.bits - 1));
+  for (size_t i = 0; i < frames; ++i, ++position)
+    for (unsigned c = 0; c < output.channels; ++c) {
+      double sample = planes[c][i] * gain * scale;
+      if (!std::isfinite(sample))
+        throw std::runtime_error("Non-finite audio sample");
+      if (!exact || sample != std::trunc(sample))
+        sample += triangular(position * output.channels + c);
+      const auto rounded =
+          std::clamp(std::nearbyint(sample), -scale, scale - 1);
+      out[at + i * output.channels + c] =
+          int32_t(uint32_t(int32_t(rounded)) << (32 - output.bits));
+    }
 }

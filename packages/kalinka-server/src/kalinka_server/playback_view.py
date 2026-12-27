@@ -29,9 +29,9 @@ from .stream_state import (
 # Picked once per process: a restarted server numbers its streams from 0 again.
 _RUN_ID = secrets.token_hex(4)
 
-# A play lasts from its first buffering until it stops, fails or runs out.
+_BUFFERING = (AudioGraphNodeState.SOURCE_CHANGED, AudioGraphNodeState.PREPARING)
 _IN_PLAY = (
-    AudioGraphNodeState.PREPARING,
+    *_BUFFERING,
     AudioGraphNodeState.STREAMING,
     AudioGraphNodeState.PAUSED,
 )
@@ -108,7 +108,7 @@ def to_state_name(state: AudioGraphNodeState) -> Optional[PlayerStateEnum]:
         return PlayerStateEnum.ERROR
     elif state == AudioGraphNodeState.STOPPED or state == AudioGraphNodeState.FINISHED:
         return PlayerStateEnum.STOPPED
-    elif state == AudioGraphNodeState.PREPARING:
+    elif state in _BUFFERING:
         return PlayerStateEnum.BUFFERING
     elif state == AudioGraphNodeState.STREAMING:
         return PlayerStateEnum.PLAYING

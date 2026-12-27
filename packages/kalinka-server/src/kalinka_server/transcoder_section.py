@@ -57,8 +57,8 @@ _SETTINGS = {
         "- The format and rate are chosen for you. The DSD settings below "
         "apply.\n\n"
         "**Enabled**\n"
-        "- Every track is converted with the settings below, even one the "
-        "output could play itself.\n"
+        "- Files that already match the chosen format and rate play directly "
+        "unless they join a continuous conversion.\n"
         "- Use it to save network traffic, or to give a DAC one fixed rate.\n"
         "- Bluetooth and AirPlay are never converted.\n\n"
         "**Disabled**\n"
@@ -73,7 +73,7 @@ _SETTINGS = {
             ),
             TranscodeMode.enabled: (
                 "Enabled",
-                "Converts every track, with the settings below.",
+                "Applies the settings below to every track.",
             ),
             TranscodeMode.disabled: ("Disabled", "Never converts."),
         },
@@ -87,11 +87,12 @@ _SETTINGS = {
         "traffic. The best choice on a home network.\n\n"
         "**FLAC**\n"
         "- Lossless, at about half the traffic of PCM.\n"
-        "- The server compresses each track and the output unpacks it "
+        "- The server compresses the audio and the output unpacks it "
         "again.\n\n"
         "**Ogg Vorbis**\n"
         "- Lossy, at about 256 kbit/s and no more than 48 kHz.\n"
         "- The least traffic, for a slow or metered connection.\n\n"
+        "Compatible outputs receive a continuous stream across matching tracks in all three formats. "
         "If the output cannot play the chosen format, or runs an older version "
         "that cannot take every PCM stream, FLAC or PCM is used instead. "
         + _AT_ONCE,
@@ -116,6 +117,12 @@ _SETTINGS = {
         "everything at one rate, often 48 kHz. Sending more than that only "
         "adds traffic.\n"
         "- When the output’s rate is not known, the track’s own is kept.\n\n"
+        "**Match the output’s rate**\n"
+        "- The server resamples up or down to the rate the output plays at. "
+        "For example, it sends a 44.1 kHz track to a 48 kHz browser at 48 kHz.\n"
+        "- If the output plays several rates, the server keeps the track’s "
+        "rate when possible. If the output reports none, the same rules "
+        "as **Same as the track** apply.\n\n"
         "**Same as the track**\n"
         "- Keeps the track’s own rate, even above the one the output plays "
         "at, unless the output refuses it.\n\n"
@@ -126,6 +133,10 @@ _SETTINGS = {
             TranscodeRate.output: (
                 "Up to the output’s rate",
                 "Lowers only what the output would lower anyway.",
+            ),
+            TranscodeRate.match_output: (
+                "Match the output’s rate",
+                "Resamples up or down on the server to match the output.",
             ),
             TranscodeRate.source: (
                 "Same as the track",

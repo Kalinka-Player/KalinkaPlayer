@@ -174,6 +174,11 @@ Reply answer(const Request &request, const std::string &body, bool first) {
   if (target == "/redirect-without-location") {
     return {respond(request, http::status::found)};
   }
+  if (target == "/music-held") {
+    Response response = respond(request, http::status::ok, body);
+    response.set("X-Kalinka-Music", "1");
+    return unsized(std::move(response), true);
+  }
   if (target == "/live" || target == "/live-held") {
     Response response = respond(request, http::status::ok, body);
     response.set(http::field::accept_ranges, "none");

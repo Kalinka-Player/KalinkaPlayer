@@ -153,6 +153,7 @@ class PlaybackSession:
         self.close_reason: Optional[CloseReason] = None
         # What the renderer last reported, snapshots and changes merged.
         self.snapshot: dict = renderer_state.empty_state()
+        self.playing_occurrence: Optional[tuple[str, str]] = None
         # The refused command that ended the session, if that is how it ended.
         self.rejection: Optional[dict] = None
         self._pool = pool

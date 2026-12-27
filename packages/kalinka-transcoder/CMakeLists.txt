@@ -30,7 +30,9 @@ add_library(kalinka_transcoder_core STATIC
   src/ControlSession.cpp
   src/OpenTranscode.cpp
   src/PcmConverter.cpp
+  src/Playback.cpp
   src/SmbFile.cpp
+  src/SmbRelay.cpp
   src/SmbInputNode.cpp
   src/StreamServer.cpp
   src/Transcode.cpp

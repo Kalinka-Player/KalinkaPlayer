@@ -14,13 +14,23 @@ namespace {
 // first convolution partition absorbs these frames into the existing FIR lag.
 constexpr size_t guard = FirRoomCorrection::kConversionLookahead;
 constexpr size_t maxConvertedTaps = FirRoomCorrection::kMaxConvertedTaps;
+static_assert(maxConvertedTaps <= kMaxMusicHistoryFrames);
+
+size_t activeTaps(std::span<const double> taps) {
+  while (taps.size() > 1 && taps.back() == 0)
+    taps = taps.first(taps.size() - 1);
+  return taps.size();
+}
+
+size_t convertedTaps(size_t size, unsigned from, unsigned to) {
+  return size_t(std::ceil(size * (double(to) / from))) + 2 * guard;
+}
 
 std::vector<double> convert(std::span<const double> taps, unsigned from,
                             unsigned to) {
-  while (taps.size() > 1 && taps.back() == 0)
-    taps = taps.first(taps.size() - 1);
+  taps = taps.first(activeTaps(taps));
   const double ratio = double(to) / from;
-  const double length = std::ceil(taps.size() * ratio) + 2 * guard;
+  const auto length = convertedTaps(taps.size(), from, to);
   if (length > maxConvertedTaps)
     throw std::length_error(
         "Converted impulse exceeds the tap limit; supply a WAV at this rate");
@@ -110,6 +120,29 @@ std::vector<unsigned> FirFilterBank::suppliedRates() const {
   return rates;
 }
 
+const FirImpulse &FirFilterBank::closest(unsigned rate) const {
+  // Nearest in octaves. Prefer the higher-rate original at an exact tie.
+  auto best = originals.lower_bound(rate);
+  if (best == originals.end() ||
+      (best != originals.begin() &&
+       uint64_t(rate) * rate < uint64_t(best->first) * std::prev(best)->first))
+    --best;
+  return best->second;
+}
+
+size_t FirFilterBank::historyBound(unsigned rate) const {
+  std::lock_guard lock(mutex);
+  if (!rate || originals.empty())
+    return 0;
+  const auto &impulse = closest(rate);
+  const auto taps = std::max(activeTaps(impulse.channels[0]),
+                             activeTaps(impulse.channels[1]));
+  if (rate == impulse.rate)
+    return taps - 1;
+  const auto length = convertedTaps(taps, impulse.rate, rate);
+  return length <= maxConvertedTaps ? length - 1 : 0;
+}
+
 std::shared_ptr<const FirVariant> FirFilterBank::at(unsigned rate) const {
   std::lock_guard lock(mutex);
   if (!rate || originals.empty())
@@ -120,13 +153,8 @@ std::shared_ptr<const FirVariant> FirFilterBank::at(unsigned rate) const {
     recent.splice(recent.begin(), recent, hit);
     return recent.front().second;
   }
-  // Nearest in octaves. Prefer the higher-rate original at an exact tie.
-  auto best = originals.lower_bound(rate);
-  if (best == originals.end() ||
-      (best != originals.begin() &&
-       uint64_t(rate) * rate < uint64_t(best->first) * std::prev(best)->first))
-    --best;
-  const auto &[from, impulse] = *best;
+  const auto &impulse = closest(rate);
+  const auto from = impulse.rate;
   std::shared_ptr<FirVariant> variant;
   try {
     std::array<std::vector<double>, 2> converted;

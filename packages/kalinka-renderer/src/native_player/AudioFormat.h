@@ -13,6 +13,7 @@ enum AudioFormat {
   FormatDash,
   FormatMp4,
   FormatAdts,
+  FormatMusicPcm,
   FormatLivePcm,
   FormatMusepack
 };

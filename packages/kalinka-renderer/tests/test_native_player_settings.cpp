@@ -1530,6 +1530,15 @@ TEST_F(NativePlayerStreamTest,
       player_->dspSettings()->applyConfig("dsp.preamp_db", "-4", error_));
 
   auto expectCorrection = [&](bool firActive, bool preampActive) {
+    renderer_pb::Capabilities capabilities;
+    player_->fillCapabilities(capabilities);
+    const auto &history = capabilities.music_history_by_rate();
+    EXPECT_EQ(!history.empty(), firActive);
+    if (firActive) {
+      ASSERT_TRUE(history.contains(96000));
+      EXPECT_LE(history.at(96000), 7u);
+      EXPECT_GE(history.at(48000), 639u);
+    }
     renderer_pb::StateSnapshot snapshot;
     player_->fillSnapshot(snapshot);
     auto has = [&](std::string_view kind) {

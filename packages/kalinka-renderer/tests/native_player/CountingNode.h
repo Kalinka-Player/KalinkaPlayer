@@ -21,6 +21,8 @@ public:
     size_t errorAt = std::numeric_limits<size_t>::max();
     AudioSampleFormat format = PCM32_LE;
     bool knownLength = true;
+    bool music = false;
+    uint32_t musicHistoryFrames = 0;
   };
 
   CountingNode(std::optional<StreamId> id, int32_t base, size_t frames)
@@ -35,7 +37,9 @@ public:
                                  .bitsPerSample = 32,
                                  .sampleFormat = options.format},
                       .streamType = StreamType::FRAMES,
-                      .streamSize = options.knownLength ? frames : 0};
+                      .streamSize = options.knownLength ? frames : 0,
+                      .music = options.music,
+                      .musicHistoryFrames = options.musicHistoryFrames};
     setState({AudioGraphNodeState::STREAMING, long(at), info});
   }
 
@@ -77,6 +81,8 @@ public:
     std::lock_guard lock(mutex);
     return long(at);
   }
+
+  bool canSeek() const override { return true; }
 
   size_t seekTo(size_t frame) override {
     std::lock_guard lock(mutex);

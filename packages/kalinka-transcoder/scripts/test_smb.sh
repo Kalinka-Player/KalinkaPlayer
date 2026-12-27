@@ -33,7 +33,7 @@ run_against() {
     sleep 0.1
   done
   KALINKA_SMB_TEST_SERVER="127.0.0.1:$port" KALINKA_SMB_TEST_DIR="$work/music" \
-    "$tests" --gtest_filter='SmbShare.*'
+    "$tests" --gtest_filter='SmbShare.*:StreamServerTest.ContinuousAlbumOnNativeMusicReader:SmbPassthroughTest.*'
   stop
 }
 

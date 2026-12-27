@@ -515,3 +515,12 @@ def test_a_kind_added_later_converts_with_no_change_here():
     }
     report = PlaybackEventReport(kind=converted["kind"], details=converted["details"])
     assert json.loads(report.model_dump_json())["details"] == details
+
+
+def test_private_reader_urls_never_enter_renderer_snapshots():
+    snapshot = full_snapshot()
+    for path in ("short?epoch=123", "private_reader_capability"):
+        snapshot.current_source.uri = "http://core:8010/stream/" + path
+        state = renderer_state.snapshot_to_dict(snapshot)
+        assert path not in repr(state)
+        assert state["source_token"] == "track-1"

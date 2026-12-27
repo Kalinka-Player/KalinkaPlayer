@@ -31,4 +31,6 @@ public:
  */
 std::unique_ptr<AudioEncoder> makeEncoder(OutputCodec codec,
                                           const PcmFormat &format,
-                                          std::optional<uint64_t> frames);
+                                          std::optional<uint64_t> frames,
+                                          uint64_t epoch = 0,
+                                          uint64_t origin = 0);

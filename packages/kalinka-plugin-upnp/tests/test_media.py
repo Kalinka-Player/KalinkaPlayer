@@ -113,9 +113,8 @@ def test_every_type_sent_to_the_renderer_selects_the_declared_decoder(
 
 
 def test_every_portable_type_the_renderer_decodes_is_accepted(renderer_formats):
-    # Core's private live PCM protocol needs its output-readiness handshake;
-    # a UPnP sender cannot supply that as an ordinary media URL.
-    private = {"application/vnd.kalinka.pcm"}
+    # Private PCM streams require a control session with Core.
+    private = {"application/vnd.kalinka.pcm", "application/vnd.kalinka.music-pcm"}
     assert not private & MIME_TYPES.keys()
     assert {
         name for name in renderer_formats if "/" in name

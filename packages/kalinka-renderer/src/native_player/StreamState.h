@@ -60,6 +60,8 @@ struct StreamState {
   std::optional<StreamError> error;
   std::optional<StreamId> streamId;
   unsigned long long timestamp;
+  std::optional<uint64_t> playoutFrame;
+  uint64_t queuedFrames = 0;
   bool liveReady = false;
   std::optional<uint64_t> liveSourceFrame;
 

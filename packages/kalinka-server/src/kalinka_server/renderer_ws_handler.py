@@ -38,6 +38,7 @@ MIN_PROTOCOL_VERSION = 2
 PROTOCOL_VERSION = 3
 
 INBOX_SIZE = 256
+_MAX_HISTORY_FRAMES = 16 * 262144 + 640
 
 # The messages whose meaning is fixed for every protocol version, so they stay
 # usable with a renderer this Core cannot otherwise talk to. Nothing may be
@@ -88,6 +89,9 @@ def lan_address(host: Optional[str]) -> Optional[str]:
 
 def _capabilities(capabilities: pb.Capabilities) -> RendererCapabilities:
     dsp = capabilities.dsp
+    history = capabilities.music_history_by_rate
+    if len(history) > 64:
+        history = {}
     return RendererCapabilities(
         output=OutputCapabilities(
             dsd=capabilities.dsd, live_pcm=capabilities.live_pcm
@@ -100,6 +104,14 @@ def _capabilities(capabilities: pb.Capabilities) -> RendererCapabilities:
             )
             if capabilities.HasField("dsp")
             else None
+        ),
+        music_pcm=capabilities.music_pcm,
+        music_history_by_rate=tuple(
+            sorted(
+                (rate, frames)
+                for rate, frames in history.items()
+                if 8000 <= rate <= 768000 and 0 < frames <= _MAX_HISTORY_FRAMES
+            )
         ),
         levels=capabilities.levels,
         spectrum=capabilities.spectrum,

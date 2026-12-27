@@ -92,6 +92,7 @@ TEST_F(ControlSessionTest, SaysWhatItOpened) {
             opened.source_format().channels());
   EXPECT_GT(opened.duration_ms(), 0u);
   EXPECT_GT(opened.last_start_offset_ms(), 0u);
+  EXPECT_GE(opened.seek_history_frames(), 8192u);
   bool resamples = false;
   for (const auto &step : opened.signal_path().steps())
     resamples |= step.kind() == "resample";
@@ -166,6 +167,20 @@ TEST_F(ControlSessionTest, LeavesAnotherSessionsStreamsAlone) {
   EXPECT_TRUE(store.find(other));
 }
 
+TEST_F(ControlSessionTest, AnExpiredReaderCannotCloseANewOwnersStream) {
+  session.emplace(store, keep, 100ms);
+  open(kId, tone);
+  ASSERT_TRUE(heard().has_opened());
+  const auto old = store.find(kId);
+  ASSERT_TRUE(heard().has_failed());
+  const auto next =
+      store.open(kId, fileRequest(testFile("tone440.flac"), FormatFlac));
+  ASSERT_TRUE(next);
+  close(kId);
+  EXPECT_EQ(store.find(kId), *next);
+  EXPECT_FALSE((*next)->ended().stop_requested());
+}
+
 TEST_F(ControlSessionTest, ClosesAStreamNobodyReads) {
   session.emplace(store, keep, 100ms);
   open(kId, tone);
@@ -213,4 +228,28 @@ TEST_F(ControlSessionTest, SurvivesBytesThatAreNoMessage) {
   session->onMessage("\xff\xff\xff");
   EXPECT_EQ(heard(50ms).payload_case(),
             transcoder_pb::Envelope::PAYLOAD_NOT_SET);
+}
+
+TEST_F(ControlSessionTest, FullServiceDoesNotBlockFollowingCloseAndOpen) {
+  for (const auto &id : {kId, kId + "2"}) {
+    open(id, tone);
+    ASSERT_TRUE(heard().has_opened());
+  }
+  transcoder_pb::Envelope envelope;
+  auto &message = *envelope.mutable_open();
+  message.set_stream_id(kId + "3");
+  message.mutable_source()->set_uri(tone);
+  message.mutable_source()->set_mime_type("audio/flac");
+  message.mutable_output()->set_media_type("audio/flac");
+  message.mutable_playback()->set_session(1);
+  message.mutable_playback()->set_generation(1);
+  message.mutable_playback()->set_occurrence(1);
+  const auto began = std::chrono::steady_clock::now();
+  session->onMessage(envelope.SerializeAsString());
+  close(kId);
+  EXPECT_LT(std::chrono::steady_clock::now() - began, 150ms);
+  EXPECT_EQ(refusal(), transcoder_pb::Refused::REASON_BUSY);
+  message.mutable_playback()->set_generation(2);
+  session->onMessage(envelope.SerializeAsString());
+  EXPECT_TRUE(heardFirst().has_accepted());
 }

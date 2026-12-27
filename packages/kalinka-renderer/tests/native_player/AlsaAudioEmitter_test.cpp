@@ -1669,6 +1669,42 @@ TEST_F(PacedCapture, AnUnderrunInAPausesFadeLeavesItPaused) {
   EXPECT_EQ(left.back(), source->value(kFrames - 1)) << "resumed to its end";
 }
 
+TEST_F(PacedCapture, MusicReportsHeardFramesAcrossDirectHandovers) {
+  constexpr size_t frames = 24000;
+  const CountingNode::Options music{.knownLength = false, .music = true};
+  recordReports();
+  playThrough(std::make_shared<AudioStreamSwitcher>(),
+              {std::make_shared<PacedCountingNode>(1, 1000000, frames, music),
+               std::make_shared<PacedCountingNode>(2, 2000000, 12000),
+               std::make_shared<PacedCountingNode>(3, 3000000, frames, music)});
+  emitter->pause(true);
+  waitFor(AudioGraphNodeState::PAUSED, 1);
+  const auto paused = emitter->getState();
+  EXPECT_EQ(paused.playoutFrame, source->streamReadPosition());
+  emitter->pause(false);
+  written();
+
+  std::vector<uint64_t> first, last;
+  for (const auto &state : reported) {
+    if (state.streamId == 2)
+      EXPECT_FALSE(state.playoutFrame);
+    if (state.state != AudioGraphNodeState::STREAMING || !state.playoutFrame)
+      continue;
+    EXPECT_EQ(state.position, *state.playoutFrame / 48);
+    EXPECT_LE(*state.playoutFrame + state.queuedFrames, frames);
+    (state.streamId == 1 ? first : last).push_back(*state.playoutFrame);
+  }
+  ASSERT_GE(first.size(), 4u);
+  EXPECT_EQ(first.front(), 0u);
+  EXPECT_TRUE(std::ranges::is_sorted(first)) << ::testing::PrintToString(first);
+  ASSERT_GE(last.size(), 3u);
+  EXPECT_TRUE(std::ranges::is_sorted(last)) << ::testing::PrintToString(last);
+  const auto finished = std::ranges::find(reported, AudioGraphNodeState::FINISHED,
+                                           &StreamState::state);
+  ASSERT_NE(finished, reported.end());
+  EXPECT_EQ(finished->playoutFrame, frames);
+}
+
 TEST_F(PacedCapture, TheQueuesLastTrackIsHeardToItsEnd) {
   constexpr size_t kFrames = 12000;
   playThrough(std::make_shared<AudioStreamSwitcher>(),

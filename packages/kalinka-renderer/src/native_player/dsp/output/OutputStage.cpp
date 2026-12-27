@@ -363,16 +363,22 @@ std::vector<SignalStep> OutputStage::describe(const StreamAudioFormat &decoded,
     if (restored) {
       const bool exact = failures == 0;
       const auto room = unsigned(sampleBits(output.sampleFormat));
+      std::string summary;
+      if (exact && room > decoded.bitsPerSample) {
+        summary = std::format("{}-bit samples unchanged in {}-bit {}",
+                              decoded.bitsPerSample, room,
+                              room > output.bitsPerSample ? "slots" : "output");
+      } else if (exact) {
+        summary = std::format("{}-bit, every sample restored exactly",
+                              decoded.bitsPerSample);
+      } else {
+        summary = std::format("{}-bit", decoded.bitsPerSample);
+        if (room > decoded.bitsPerSample)
+          summary += std::format(" into {}-bit", room);
+        summary += ", dithered where a sample was not restored exactly";
+      }
       steps.push_back(
-          {signal_step::kInteger, "Back to integer",
-           std::format("{}-bit{}, {}", decoded.bitsPerSample,
-                       room > decoded.bitsPerSample
-                           ? std::format(" into {}-bit", room)
-                           : "",
-                       exact ? "every sample restored exactly"
-                             : "dithered where a sample was not restored "
-                               "exactly"),
-           exact});
+          {signal_step::kInteger, "Back to integer", std::move(summary), exact});
     } else {
       const auto choice = chooseOutput(source, device, output.channels);
       const auto bits = choice.format == output.sampleFormat

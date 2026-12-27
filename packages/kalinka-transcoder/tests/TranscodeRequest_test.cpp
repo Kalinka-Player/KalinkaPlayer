@@ -23,6 +23,54 @@ TEST(TranscodeRequest, TakesEveryScheme) {
         << scheme;
 }
 
+TEST(TranscodeRequest, PassthroughBindsOnlyAnUnmodifiedSmbFile) {
+  auto open = opening("smb://nas/share/track", "audio/x-new-codec");
+  open.set_smb_passthrough(true);
+  EXPECT_FALSE(parseTranscode(open));
+  open.clear_output();
+  auto &source = *open.mutable_source();
+  const auto parsed = parseTranscode(open);
+  ASSERT_TRUE(parsed);
+  EXPECT_EQ(parsed->passthrough, "audio/x-new-codec");
+  source.set_start_offset_ms(1);
+  EXPECT_FALSE(parseTranscode(open));
+  source.clear_start_offset_ms();
+  source.mutable_frame_range()->set_end_frame(100);
+  EXPECT_FALSE(parseTranscode(open));
+  source.clear_frame_range();
+  source.set_mime_type("audio/flac\r\nHeader: value");
+  EXPECT_FALSE(parseTranscode(open));
+  source.set_mime_type("audio/flac");
+  source.set_uri("file:///example.flac");
+  EXPECT_FALSE(parseTranscode(open));
+}
+
+TEST(TranscodeRequest, BoundsRendererHistoryByRate) {
+  auto open = opening("file:///a.flac");
+  auto &play = *open.mutable_playback();
+  play.set_session(1);
+  play.set_generation(2);
+  play.set_occurrence(3);
+  auto &history = *play.mutable_history_by_rate();
+  history[44100] = 31;
+  history[48000] = kMaxMusicHistoryFrames;
+  const auto request = parseTranscode(open);
+  ASSERT_TRUE(request);
+  EXPECT_EQ(request->historyByRate.at(44100), 31u);
+  EXPECT_EQ(request->historyByRate.at(48000), kMaxMusicHistoryFrames);
+  history[48000]++;
+  EXPECT_FALSE(parseTranscode(open));
+  history[48000] = 0;
+  EXPECT_FALSE(parseTranscode(open));
+  history.clear();
+  history[7999] = 1;
+  EXPECT_FALSE(parseTranscode(open));
+  history.clear();
+  for (unsigned i = 0; i < 65; ++i)
+    history[44100 + i] = 1;
+  EXPECT_FALSE(parseTranscode(open));
+}
+
 TEST(TranscodeRequest, CarriesWhatWasAskedFor) {
   auto open = opening("smb://nas/music/100%.flac");
   open.mutable_source()->set_start_offset_ms(1500);
@@ -148,4 +196,41 @@ TEST(TranscodeRequest, RefusesOutputsNoEncoderMakes) {
   EXPECT_TRUE(refused([](auto &out) { out.set_bits_per_sample(20); }));
   EXPECT_TRUE(refused([](auto &out) { out.set_bits_per_sample(32); }));
   EXPECT_FALSE(refused([](auto &out) { out.set_bits_per_sample(24); }));
+}
+
+TEST(TranscodeRequest, WholeInputsHaveNoTransportOrOffsets) {
+  auto open = opening("file:///disc.flac");
+  auto &source = *open.mutable_source();
+  source.mutable_frame_range()->set_end_frame(441);
+  ASSERT_TRUE(parseWholeInput(source));
+  source.set_output_frame(0);
+  EXPECT_FALSE(parseWholeInput(source));
+  source.clear_output_frame();
+  source.set_start_offset_ms(1);
+  EXPECT_FALSE(parseWholeInput(source));
+  source.clear_start_offset_ms();
+  source.set_length_ms(100);
+  EXPECT_FALSE(parseWholeInput(source));
+  source.clear_length_ms();
+  source.set_uri("ftp://host/a");
+  EXPECT_FALSE(parseWholeInput(source));
+}
+
+TEST(TranscodeRequest, PlaybackHistoryIsBoundedIndependentlyOfLookahead) {
+  auto open = opening("file:///disc.flac");
+  auto &play = *open.mutable_playback();
+  play.set_session(1);
+  play.set_generation(1);
+  play.set_occurrence(257);
+  play.set_input_frame(257);
+  for (unsigned i = 0; i < 256; ++i) {
+    auto &prior = *play.add_history();
+    prior.set_begin(i);
+    *prior.mutable_source() = open.source();
+  }
+  EXPECT_TRUE(parseTranscode(open));
+  auto &extra = *play.add_history();
+  extra.set_begin(256);
+  *extra.mutable_source() = open.source();
+  EXPECT_FALSE(parseTranscode(open));
 }

@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__.split(".")[-1])
 _socket_logger = logging.getLogger(f"{logger.name}.socket")
 _socket_logger.setLevel(logging.INFO)
 
+_CONTROL_BYTES = 64 * 1024
+_SLOT_RETRY_S = 0.25
 CONNECT_TIMEOUT_S = 5.0
 #: Between looks for a transcoder that is not there, or no longer.
 SEARCH_INTERVAL_S = 5.0
@@ -73,6 +75,33 @@ class TranscodedStream:
     link: "_Link" = field(repr=False)
     #: Why it broke off as it was read, once it has.
     failure: Optional[str] = None
+    seek_history_frames: int = 0
+    boundaries: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(2), repr=False)
+
+    def fail(self, reason: str) -> None:
+        self.failure = reason
+        if not self.boundaries.full():
+            self.boundaries.put_nowait(None)
+
+    async def offer(
+        self,
+        after: int,
+        revision: int,
+        occurrence: int = 0,
+        source: Optional[TranscodeSource] = None,
+    ) -> None:
+        message = pb.Envelope()
+        offer = message.successor
+        offer.stream_id = self.stream_id
+        offer.after = after
+        offer.revision = revision
+        offer.occurrence = occurrence
+        if source is not None:
+            describe_source(source, offer.source)
+        await self.link.send(message)
+
+    async def hold(self, paused: bool) -> None:
+        await self.link.send(pb.Envelope(hold=pb.Hold(stream_id=self.stream_id, paused=paused)))
 
     async def aclose(self) -> None:
         """End it and cut off whoever reads it. Safe to repeat."""
@@ -112,6 +141,7 @@ class OpeningStream:
                 if opened.HasField("last_start_offset_ms")
                 else None
             ),
+            seek_history_frames=opened.seek_history_frames,
             signal_path=to_signal_path(signal_path_to_dict(opened.signal_path)),
             link=self._link,
         )
@@ -170,15 +200,32 @@ class TranscoderClient:
         return await (await self.begin(source, output)).opened()
 
     async def begin(
-        self, source: TranscodeSource, output: TranscodeOutput = TranscodeOutput()
+        self,
+        source: TranscodeSource,
+        output: Optional[TranscodeOutput] = TranscodeOutput(),
+        *,
+        playback: Optional[pb.Playback] = None,
     ) -> OpeningStream:
-        """As :meth:`open`, but back as soon as the transcoder has the track,
-        with where it can be read."""
+        """Return the reader path on acceptance. None requests original SMB bytes."""
         link = await self._connected()
         stream_id = secrets.token_urlsafe(24)
         try:
-            await link.send(_open_message(stream_id, source, output))
-            reply = await link.answer(stream_id, self._accept_timeout_s)
+            message = _open_message(stream_id, source, output)
+            if playback is not None:
+                message.open.playback.CopyFrom(playback)
+            loop = asyncio.get_running_loop()
+            priority = playback is not None or output is None
+            deadline = loop.time() + _SLOT_RETRY_S
+            while True:
+                await link.send(message)
+                try:
+                    reply = await link.answer(stream_id, self._accept_timeout_s)
+                    break
+                except TranscodeRefused as error:
+                    # A cancelled graph can still be returning its decoder slot.
+                    if error.reason != "busy" or not priority or loop.time() >= deadline:
+                        raise
+                    await asyncio.sleep(0.01)
         except BaseException:
             await link.close_stream(stream_id)
             raise
@@ -228,6 +275,10 @@ class TranscoderClient:
         except BaseException:
             await socket.close()
             raise
+        if ready.ready.protocol != 2:
+            await socket.close()
+            logger.warning("Incompatible transcoder. Install the matching server bundle")
+            raise TranscoderUnavailable("Unsupported transcoder protocol")
         return _Link(socket, ready.ready.audio_port, self._lost)
 
     async def _keep_connected(self) -> None:
@@ -272,13 +323,16 @@ class _Link:
     def opened(self, stream: TranscodedStream) -> None:
         self._answers.pop(stream.stream_id, None)
         if self.lost:
-            stream.failure = _STOPPED
+            stream.fail(_STOPPED)
             return
         self._streams[stream.stream_id] = stream
 
     async def send(self, message: pb.Envelope) -> None:
         """Ask for a stream, whose answers are kept from now on."""
-        self._answers[message.open.stream_id] = asyncio.Queue()
+        if message.ByteSize() > _CONTROL_BYTES:
+            raise TranscodeRefused("unsupported", "The source description is too large")
+        if message.HasField("open"):
+            self._answers[message.open.stream_id] = asyncio.Queue()
         try:
             await self._socket.send(message.SerializeToString())
         except ConnectionClosed as exc:
@@ -303,6 +357,8 @@ class _Link:
         return reply
 
     async def close_stream(self, stream_id: str) -> None:
+        if stream_id not in self._answers and stream_id not in self._streams:
+            return
         self._answers.pop(stream_id, None)
         self._streams.pop(stream_id, None)
         message = pb.Envelope()
@@ -329,7 +385,7 @@ class _Link:
             for answers in self._answers.values():
                 answers.put_nowait(None)
             for stream in self._streams.values():
-                stream.failure = _STOPPED
+                stream.fail(_STOPPED)
             self._streams.clear()
 
     def _hear(self, message: pb.Envelope) -> None:
@@ -338,11 +394,15 @@ class _Link:
             answers = self._answers.get(getattr(message, kind).stream_id)
             if answers is not None:
                 answers.put_nowait(message)
+        elif kind == "boundary":
+            stream = self._streams.get(message.boundary.stream_id)
+            if stream is not None and not stream.boundaries.full():
+                stream.boundaries.put_nowait(message.boundary)
         elif kind == "failed":
             logger.warning("A transcoded stream broke off: %s", message.failed.detail)
             stream = self._streams.get(message.failed.stream_id)
             if stream is not None:
-                stream.failure = message.failed.detail
+                stream.fail(message.failed.detail)
 
 
 def default_socket_path() -> Path:
@@ -356,26 +416,15 @@ def _parsed(data: str | bytes) -> pb.Envelope:
 
 
 def _open_message(
-    stream_id: str, source: TranscodeSource, output: TranscodeOutput
+    stream_id: str, source: TranscodeSource, output: Optional[TranscodeOutput]
 ) -> pb.Envelope:
     message = pb.Envelope()
     request = message.open
     request.stream_id = stream_id
-    request.source.uri = source.uri
-    request.source.mime_type = source.mime_type
-    request.source.start_offset_ms = source.start_offset_ms
-    request.source.approximate_start = source.approximate_start
-    if source.length_ms is not None:
-        request.source.length_ms = source.length_ms
-    if source.frame_range is not None:
-        start, end, rate = source.frame_range
-        request.source.frame_range.start_frame = start
-        request.source.frame_range.end_frame = end
-        request.source.frame_range.sample_rate_hz = rate
-    if source.account is not None:
-        request.source.smb.username = source.account.username
-        request.source.smb.password = source.account.password
-        request.source.smb.domain = source.account.domain
+    describe_source(source, request.source)
+    if output is None:
+        request.smb_passthrough = True
+        return message
     request.output.media_type = output.media_type
     request.output.sample_rate_hz = output.sample_rate_hz or 0
     request.output.max_sample_rate_hz = output.max_sample_rate_hz or 0
@@ -386,3 +435,21 @@ def _open_message(
     request.output.dsd.filter = output.dsd.filter
     request.output.dsd.gain = output.dsd.gain
     return message
+
+
+def describe_source(source: TranscodeSource, target: pb.Source) -> None:
+    target.uri = source.uri
+    target.mime_type = source.mime_type
+    target.start_offset_ms = source.start_offset_ms
+    target.approximate_start = source.approximate_start
+    if source.length_ms is not None:
+        target.length_ms = source.length_ms
+    if source.frame_range is not None:
+        start, end, rate = source.frame_range
+        target.frame_range.start_frame = start
+        target.frame_range.end_frame = end
+        target.frame_range.sample_rate_hz = rate
+    if source.account is not None:
+        target.smb.username = source.account.username
+        target.smb.password = source.account.password
+        target.smb.domain = source.account.domain

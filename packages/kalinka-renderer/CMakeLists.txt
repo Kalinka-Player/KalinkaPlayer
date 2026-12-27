@@ -28,7 +28,6 @@ add_library(kalinka_native_player STATIC
   src/native_player/AlsaDeviceEnumeration.cpp
   src/native_player/AlsaVolumeControl.cpp
   src/native_player/AudioPlayer.cpp
-  src/native_player/AudioStreamSwitcher.cpp
   src/native_player/CardFixups.cpp
   src/native_player/DsdFormat.cpp
   src/native_player/PerfMon.cpp

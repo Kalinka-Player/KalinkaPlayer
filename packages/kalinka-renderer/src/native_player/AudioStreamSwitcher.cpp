@@ -13,7 +13,25 @@ StreamState about(AudioGraphNodeState state, std::optional<StreamId> id) {
 }
 } // namespace
 
-AudioStreamSwitcher::AudioStreamSwitcher() {}
+AudioStreamSwitcher::AudioStreamSwitcher() = default;
+
+AudioStreamSwitcher::~AudioStreamSwitcher() {
+  // Input callbacks take our mutex, so detach outside it while it is still alive.
+  std::unique_lock lock(mutex);
+  auto active = std::move(currentInputNode);
+  auto retired = std::move(finished);
+  const int callback = stateCallbackId;
+  lock.unlock();
+  if (active)
+    active->removeStateChangeCallback(callback);
+  for (const auto &source : retired)
+    source.node->removeStateChangeCallback(source.callbackId);
+}
+
+bool AudioStreamSwitcher::canSeek() const {
+  const auto source = current();
+  return source && source->canSeek();
+}
 
 std::optional<StreamId> AudioStreamSwitcher::nextStreamId() {
   return inputNodes.empty() ? std::nullopt : inputNodes.front().id;
@@ -277,9 +295,9 @@ size_t AudioStreamSwitcher::seekStream(StreamId stream, size_t position) {
 
   for (const Source &played : requeued) {
     played.node->removeStateChangeCallback(played.callbackId);
-    if (played.beganAt) {
-      played.node->seekTo(size_t(*played.beganAt));
-    }
+    if (played.beganAt &&
+        played.node->seekTo(size_t(*played.beganAt)) != size_t(*played.beganAt))
+      disconnect(played.node);
   }
   again.node->removeStateChangeCallback(again.callbackId);
   // Seeked before it is followed, or its FINISHED would retire it again.

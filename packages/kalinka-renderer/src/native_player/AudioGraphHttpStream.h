@@ -65,6 +65,8 @@ private:
   size_t contentLength = 0;
   bool lengthKnown = false;
   bool live = false;
+  bool music = false;
+  uint32_t musicHistoryFrames = 0;
   bool radio = false;
   bool restartRadioWithoutRange = false;
   std::atomic<size_t> offset = 0;

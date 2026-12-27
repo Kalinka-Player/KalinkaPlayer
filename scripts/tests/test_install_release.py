@@ -587,6 +587,29 @@ esac""",
                     self.assertTrue(install.endswith(self.TRANSCODERS[1]), install)
                     self.assertNotIn("transcoder", result.stderr)
 
+    def test_upgrade_adds_the_first_transcoder_by_default(self):
+        self.installed = {
+            "kalinka-server": "installed 5.27.0",
+            "kalinka-plugin-sdk": "installed 3.29.0",
+            "kalinka-plugin-localfiles": "installed 5.27.0",
+        }
+        self.release = self.asset_release(
+            "kalinka-v5.28.0",
+            [
+                "kalinka-server_5.28.0_all.deb",
+                "kalinka-plugin-sdk_3.30.0_all.deb",
+                "kalinka-plugin-localfiles_5.28.0_all.deb",
+            ],
+        )
+        self.feed()
+        self.publish_transcoder(*self.TRANSCODERS)
+        self.env.pop("KALINKA_TRANSCODER")
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("kalinka-v5.28.0 installed", result.stdout)
+        (install,) = self.transcoder_installs()
+        self.assertTrue(install.endswith(self.TRANSCODERS[1]), install)
+
     def test_a_transcoder_released_long_ago_is_still_found(self):
         self.publish_transcoder(*self.TRANSCODERS)
         releases = json.loads((self.root / "release.json").read_text())

@@ -80,6 +80,31 @@ TEST_F(AudioGraphHttpStreamTest,
   EXPECT_EQ(stream.getState().streamInfo->prebufferMs, 0u);
 }
 
+TEST_F(AudioGraphHttpStreamTest, PausedMusicSurvivesTheBroadcastTimeout) {
+  AudioGraphHttpStream stream(1, server.url("/music-held"), bufferSize, 0,
+                              stallTimeout);
+  ASSERT_GT(stream.waitForDataFor({}, std::chrono::seconds(2), 1), 0u);
+  const auto info = stream.getState().streamInfo;
+  ASSERT_TRUE(info && info->music);
+  EXPECT_EQ(info->prebufferMs, 40u);
+  std::this_thread::sleep_for(stallTimeout * 2);
+  server.release();
+  EXPECT_EQ(readToEnd(stream), fileContent(file));
+  EXPECT_EQ(stream.getState().state, AudioGraphNodeState::FINISHED);
+  EXPECT_EQ(server.requestsTo("/music-held"), 1u);
+}
+
+TEST_F(AudioGraphHttpStreamTest, ReportsStartupTimeWithoutTheAddress) {
+  CapturedLog log;
+  {
+    AudioGraphHttpStream stream(1, url, bufferSize);
+    EXPECT_EQ(readToEnd(stream), fileContent(file));
+  }
+  const auto lines = log.str();
+  EXPECT_THAT(lines, testing::HasSubstr("Audio HTTP response in "));
+  EXPECT_THAT(lines, testing::Not(testing::HasSubstr(url)));
+}
+
 TEST_F(AudioGraphHttpStreamTest, RadioCannotLoopOnARefusedContinuousRequest) {
   AudioGraphHttpStream stream(1, server.url("/radio-always-ranged"),
                               bufferSize);

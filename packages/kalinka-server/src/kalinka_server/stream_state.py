@@ -189,6 +189,7 @@ class StreamState:
     stream_id: Optional[int] = None
     # A STOPPED taken to apply a renderer setting, on a session that carries on.
     interrupted: bool = False
+    joined: Optional[object] = None
 
     def position_at(self, now_ns: int) -> int:
         """Where playback has reached: only a running stream advances."""

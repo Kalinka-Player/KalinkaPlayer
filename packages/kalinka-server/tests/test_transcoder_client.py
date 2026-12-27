@@ -26,6 +26,7 @@ SOURCE = TranscodeSource("file:///music/a.flac", "audio/flac")
 
 def ready() -> pb.Envelope:
     env = pb.Envelope()
+    env.ready.protocol = 2
     env.ready.audio_port = 8010
     return env
 
@@ -109,6 +110,18 @@ async def until(condition) -> None:
     async with asyncio.timeout(5):
         while not condition():
             await asyncio.sleep(0.01)
+
+
+async def test_passthrough_sends_no_conversion_or_playback_request(client, transcoder):
+    source = TranscodeSource("smb://nas/music/album.dsf", "audio/dsd")
+    stream = await (await client.begin(source, None)).opened()
+    request = transcoder.told[0].open
+    assert request.smb_passthrough
+    assert request.source.uri == source.uri
+    assert request.source.mime_type == "audio/dsd"
+    assert not request.HasField("output") and not request.HasField("playback")
+    await stream.aclose()
+    assert await transcoder.told_to_close() == request.stream_id
 
 
 async def test_an_open_track_comes_back_as_a_stream(client, transcoder):
@@ -233,6 +246,16 @@ async def test_one_that_does_not_greet_is_no_transcoder(client, transcoder, gree
     with pytest.raises(TranscoderUnavailable):
         await client.open(SOURCE)
     assert not client.available
+
+
+async def test_incompatible_service_is_diagnosed(client, transcoder, caplog):
+    incompatible = ready()
+    incompatible.ready.protocol = 1
+    transcoder.greeting = incompatible.SerializeToString()
+    with pytest.raises(TranscoderUnavailable, match="Unsupported transcoder protocol"):
+        await client.open(SOURCE)
+    assert not client.available
+    assert "matching server bundle" in caplog.text
 
 
 def test_the_socket_is_looked_for_under_the_prefix(monkeypatch):
@@ -373,3 +396,40 @@ async def test_nothing_secret_is_logged_or_shown(client, caplog):
     assert "BINARY" not in logged
     for text in (logged, repr(source), repr(stream)):
         assert password not in text and stream.stream_id not in text
+
+
+async def test_cancelled_admission_never_retries_a_replaced_generation(client, transcoder):
+    def busy(env):
+        reply = pb.Envelope()
+        reply.refused.stream_id = env.open.stream_id
+        reply.refused.reason = pb.Refused.REASON_BUSY
+        return reply
+
+    transcoder.takes_in = False
+    transcoder.answer = busy
+    pending = asyncio.create_task(client.begin(SOURCE, playback=pb.Playback(generation=1)))
+    await until(lambda: len(transcoder.told) >= 2)
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    await transcoder.told_to_close()
+    count = len(transcoder.told)
+    transcoder.takes_in = True
+    transcoder.answer = lambda env: opened(env.open.stream_id)
+    current = await client.begin(SOURCE, playback=pb.Playback(generation=2))
+    await current.opened()
+    await asyncio.sleep(0.03)
+    assert len(transcoder.told) == count + 1
+    assert transcoder.told[-1].open.playback.generation == 2
+    await current.aclose()
+
+
+async def test_oversized_history_cannot_disconnect_other_readers(client, transcoder):
+    stream = await client.open(SOURCE)
+    playback = pb.Playback(generation=2)
+    playback.history.add().source.uri = "a" * 65536
+    with pytest.raises(TranscodeRefused):
+        await client.begin(SOURCE, playback=playback)
+    assert client.available and not stream.failure
+    assert len(transcoder.told) == 1
+    await stream.aclose()

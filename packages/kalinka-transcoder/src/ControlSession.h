@@ -46,9 +46,14 @@ private:
   TranscodeStore &store;
   const Send send;
   const std::chrono::milliseconds unreadLimit;
-  /// The streams opened here, with what opens each.
-  std::map<std::string, std::jthread> streams;
+  /// An expired reader id can already belong to another control connection.
+  struct Opening {
+    std::weak_ptr<OpenTranscode> owner;
+    std::jthread worker;
+  };
+  std::map<std::string, Opening> streams;
 
+  std::shared_ptr<OpenTranscode> owned(const std::string &id) const;
   void open(const kalinka::transcoder::v1::Open &message);
   void close(const std::string &id);
   void forgetRefused();

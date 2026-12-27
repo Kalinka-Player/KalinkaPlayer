@@ -102,7 +102,15 @@ uint64_t SourceStreamDecoder::sourceLength() const {
   return length;
 }
 
+void SourceStreamDecoder::applyTransport(StreamInfo &info) const {
+  if (const auto source = input->seekStreamInfo(std::nullopt)) {
+    info.prebufferMs = source->prebufferMs;
+    info.music = source->music;
+    info.musicHistoryFrames = source->musicHistoryFrames;
+  }
+}
+
 unsigned SourceStreamDecoder::sourcePrebufferMs() const {
-  const auto info = input->getState().streamInfo;
+  const auto info = input->seekStreamInfo(std::nullopt);
   return info ? info->prebufferMs : 0;
 }

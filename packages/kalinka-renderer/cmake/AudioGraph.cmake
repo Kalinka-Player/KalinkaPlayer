@@ -63,6 +63,7 @@ add_library(kalinka_audio_graph STATIC
   ${KALINKA_RENDERER_DIR}/src/native_player/AudioFormat.cpp
   ${KALINKA_RENDERER_DIR}/src/native_player/AudioGraphHttpStream.cpp
   ${KALINKA_RENDERER_DIR}/src/native_player/AudioGraphNode.cpp
+  ${KALINKA_RENDERER_DIR}/src/native_player/AudioStreamSwitcher.cpp
   ${KALINKA_RENDERER_DIR}/src/native_player/PlaybackEvents.cpp
   ${KALINKA_RENDERER_DIR}/src/native_player/AudioSampleFormat.cpp
   ${KALINKA_RENDERER_DIR}/src/native_player/ByteRing.cpp

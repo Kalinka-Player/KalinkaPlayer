@@ -120,6 +120,40 @@ ln -s /etc/systemd/system/kalinka-test-absent.service \
   || fail "refused a unit that is not enabled"
 ROOTFS="$WORK/rootfs"
 
+echo "  -- server image services follow the installed bundle"
+(
+  ROOTFS="$WORK/units"
+  wants="$ROOTFS/etc/systemd/system/multi-user.target.wants"
+  mkdir -p "$ROOTFS/opt/kalinka/venv/bin"
+  touch "$ROOTFS/opt/kalinka/venv/bin/kalinka-server"
+  chmod 755 "$ROOTFS/opt/kalinka/venv/bin/kalinka-server"
+  in_chroot() {
+    case "$1" in
+      fpcalc) echo "FINGERPRINT=fixture" ;;
+      dpkg-query) dpkg-query --admindir="$WORK" "${@:2}" ;;
+    esac
+  }
+  cat > "$WORK/status" <<'EOF'
+Package: kalinka-server
+Status: install ok installed
+Architecture: all
+Version: 5.27.0
+Maintainer: Fixture <fixture@example.org>
+Depends: python3
+Recommends: kalinka-web
+Description: Image test
+EOF
+  ln -s /etc/systemd/system/kalinka.service "$wants/kalinka.service"
+  ( verify_kalinka ) >/dev/null 2>&1 && exit 1
+  ln -s /usr/lib/systemd/system/kalinka-renderer.service "$wants/kalinka-renderer.service"
+  verify_kalinka >/dev/null || exit 1
+
+  sed -i 's/^Recommends:.*/Recommends: kalinka-web, kalinka-transcoder/' "$WORK/status"
+  ( verify_kalinka ) >/dev/null 2>&1 && exit 1
+  ln -s /usr/lib/systemd/system/kalinka-transcoder.service "$wants/kalinka-transcoder.service"
+  verify_kalinka >/dev/null
+) || fail "require the transcoder only for server bundles that declare it"
+
 echo "  -- no compiler came in"
 ROOTFS="$WORK/clean"
 mkdir -p "$ROOTFS/usr/bin" "$ROOTFS/usr/lib/x86_64-linux-gnu"

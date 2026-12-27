@@ -119,6 +119,20 @@ TEST(FirFilterBankTest, HeadroomUsesTheTapsPreparedForThePlaybackRate) {
   EXPECT_NEAR(bank->at(44100)->automaticPreampDb, -20 * std::log10(sum), 1e-10);
 }
 
+TEST(FirFilterBankTest, SeekHistoryTracksActiveStereoTapsAtEachRate) {
+  FirFilterBank bank;
+  bank.add({48000, {std::vector{1., .25, 0., 0.}, std::vector{1., 0., .5}}});
+  bank.add({96000, {std::vector{1., 0., 0.}, {}}});
+  EXPECT_EQ(bank.historyBound(48000), 2u);
+  EXPECT_EQ(bank.historyBound(96000), 0u);
+  for (const auto rate : {44100u, 88200u, 176400u}) {
+    const auto converted = bank.at(rate);
+    ASSERT_TRUE(converted);
+    EXPECT_GE(bank.historyBound(rate), converted->filter->preparedHistory());
+    EXPECT_LE(bank.historyBound(rate), 650u);
+  }
+}
+
 TEST(FirFilterBankTest, ConvertedStereoPreservesTheGainAndPhaseOfBothFilters) {
   constexpr unsigned source = 44100;
   const auto bank = std::make_shared<FirFilterBank>();
@@ -539,6 +553,54 @@ TEST_F(FirGraph, CompatibleJoinPreservesTailAndSourceBoundary) {
   EXPECT_EQ(joins, (std::vector<size_t>{0, 997}));
   for (size_t i = 0; i < out.size(); ++i)
     ASSERT_NEAR(out[i], expected(input, i), 1e-12) << i;
+}
+
+TEST_F(FirGraph, MusicSeekProducesTheUninterruptedFirSuffixFromFrameZero) {
+  constexpr int32_t base = 500000000;
+  constexpr size_t frames = 4917;
+  const auto bank = std::make_shared<FirFilterBank>();
+  bank->add({48000, {ir, {}}});
+  const auto fir = std::make_shared<LiveFir>();
+  fir->select(bank);
+  stage = std::make_shared<DspStage>(fir);
+  stage->connectTo(switcher);
+  queue(1, base, frames);
+  const auto whole = read(frames + 1);
+  ASSERT_EQ(whole.size(), frames);
+  for (const unsigned target : {319u, 2313u, 4916u}) {
+    const auto lead = std::min<unsigned>(target, bank->historyBound(48000));
+    const auto begin = target - lead;
+    auto source = std::make_shared<CountingNode>(
+        target, base + begin, frames - begin,
+        CountingNode::Options{.music = true, .musicHistoryFrames = lead});
+    switcher->connectTo(source);
+    stage->acceptSourceChange();
+    ASSERT_TRUE(stage->getState().streamInfo);
+    EXPECT_EQ(stage->getState().streamInfo->musicHistoryFrames, 0u);
+    EXPECT_EQ(stage->getState().streamInfo->streamSize, frames - target);
+    ASSERT_GT(stage->waitForData({}, sizeof(Stereo)), 0u);
+    EXPECT_EQ(stage->streamReadPosition(), 0);
+    const auto suffix = read(frames + 1, 37);
+    ASSERT_EQ(suffix.size(), frames - target);
+    for (size_t i = 0; i < suffix.size(); ++i)
+      ASSERT_NEAR(suffix[i], whole[target + i], 1e-12) << target << " + " << i;
+  }
+}
+
+TEST_F(FirGraph, DisablingTheFirAfterSeekingStillHidesItsPrefix) {
+  auto fir = std::make_shared<LiveFir>();
+  const auto bank = std::make_shared<FirFilterBank>();
+  bank->add({48000, {ir, {}}});
+  fir->select(bank);
+  stage = std::make_shared<DspStage>(fir);
+  stage->connectTo(switcher);
+  auto node = std::make_shared<CountingNode>(
+      1, 10000, 1412,
+      CountingNode::Options{.music = true, .musicHistoryFrames = 700});
+  switcher->connectTo(node);
+  fir->select({});
+  auto input = samples(*node, 1412);
+  EXPECT_EQ(read(1413), std::vector<double>(input.begin() + 700, input.end()));
 }
 
 class UnseekableFloatNode final : public CountingNode {
