@@ -573,13 +573,17 @@ def _materialised(
     return [(kind, rows[kind][id]) for kind, id in page if id in rows[kind]]
 
 
+#: Every track whose file has an arrival date.
+_ARRIVED_TRACKS = (
+    "tracks t JOIN library_file lf ON lf.file_id = COALESCE(t.cue_file_id, t.id)"
+)
+
 #: Every track with the date its file arrived. Shared by the kinds, since the
 #: dates of all of them come from the same pass over the library.
-_ARRIVALS = """
+_ARRIVALS = f"""
     arrivals AS MATERIALIZED (
         SELECT t.id, t.title, t.album_id, t.artist_id, lf.first_indexed AS added
-        FROM tracks t
-        JOIN library_file lf ON lf.file_id = COALESCE(t.cue_file_id, t.id)
+        FROM {_ARRIVED_TRACKS}
     )"""
 
 #: Each kind as Recently Added selects it. An artist is narrowed by the albums
@@ -620,6 +624,25 @@ _RECENT_QUERIES: Dict[str, _KindQuery] = {
             " JOIN albums ad ON ad.id = td.album_id"
             f" WHERE td.artist_id IS NOT NULL AND {_decade_of('ad')} = ?)"
         ),
+    ),
+}
+
+
+#: Rows there are only while Recently Added lists something of the kind.
+#: Undated and ungrouped, unlike :data:`_RECENT_QUERIES`, so the first is enough.
+_RECENT_PRESENCE: Dict[str, str] = {
+    "album": (
+        f"{_ARRIVED_TRACKS} JOIN albums a ON a.id = t.album_id"
+        " JOIN artists ar ON ar.id = a.artist_id"
+        " WHERE t.album_id != 'unknown_album'"
+    ),
+    "track": (
+        f"{_ARRIVED_TRACKS} JOIN albums a ON a.id = t.album_id"
+        " JOIN artists ar ON ar.id = t.artist_id"
+    ),
+    "artist": (
+        f"{_ARRIVED_TRACKS} JOIN artists ar ON ar.id = t.artist_id"
+        " WHERE t.artist_id != 'unknown_artist'"
     ),
 }
 
@@ -1620,6 +1643,28 @@ class LocalFilesInputModuleDb:
     def get_kind_total(self, kind: str, filter: Optional[ListingFilter] = None) -> int:
         """How many of ``kind`` the filter leaves, fetching no rows."""
         return self.list_kind(kind, 0, 0, filter)[1]
+
+    def _any(self, source: str) -> bool:
+        """Whether ``source`` has a row, reading no further than its first."""
+        conn = self._get_connection()
+        try:
+            return bool(
+                conn.execute(f"SELECT EXISTS (SELECT 1 FROM {source})").fetchone()[0]
+            )
+        finally:
+            conn.close()
+
+    def has_kind(self, kind: str) -> bool:
+        """Whether :meth:`get_kind_total` is above zero, without counting."""
+        return self._any(_LISTED_KINDS[kind].source)
+
+    def has_recently_added(self, kind: str) -> bool:
+        """Whether :meth:`list_recently_added` lists any of ``kind``."""
+        return self._any(_RECENT_PRESENCE[kind])
+
+    def has_favorites(self, kind: str) -> bool:
+        """Whether :meth:`list_favorites` lists any of ``kind``."""
+        return self._any(FAVORITE_KINDS[kind].source)
 
     def get_library_listing(
         self,

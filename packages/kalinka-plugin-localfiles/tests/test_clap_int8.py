@@ -269,7 +269,7 @@ async def test_coverage_stays_fast_on_a_large_job_table():
                 "AND tbl_name='embedding_jobs'"
             )
             indexes = {r[0] for r in await cur.fetchall()}
-            assert "idx_jobs_stage_version" in indexes
+            assert "idx_jobs_coverage" in indexes
 
         start = time.monotonic()
         cov = await AsyncEmbedderDb(_config(db)).get_embedding_coverage()
