@@ -31,7 +31,15 @@ TranscodeStore::open(const std::string &id, TranscodeRequest request,
   std::lock_guard lock(mutex);
   if (open_.contains(id))
     return std::unexpected(Refusal{Unsupported, "This stream is already open"});
-  auto slot = open_.size() < kMaxOpen ? limit.take() : nullptr;
+  if (open_.size() >= kMaxOpen)
+    return std::unexpected(Refusal{Busy, "Too many streams are open"});
+  auto slot = limit.take();
+  if (!slot && (request.generation || request.passthrough)) {
+    for (const auto &[key, stream] : open_)
+      if (stream->releasePrefetch())
+        break;
+    slot = limit.take();
+  }
   if (!slot)
     return std::unexpected(Refusal{Busy, "Too many streams are open"});
   return open_
@@ -41,11 +49,13 @@ TranscodeStore::open(const std::string &id, TranscodeRequest request,
       .first->second;
 }
 
-void TranscodeStore::close(const std::string &id) {
+void TranscodeStore::close(const std::string &id,
+                           const std::shared_ptr<OpenTranscode> &owner) {
   std::shared_ptr<OpenTranscode> closed;
   {
     std::lock_guard lock(mutex);
-    if (const auto at = open_.find(id); at != open_.end())
+    if (const auto at = open_.find(id);
+        at != open_.end() && (!owner || owner == at->second))
       closed = std::move(open_.extract(at).mapped());
   }
   if (closed)

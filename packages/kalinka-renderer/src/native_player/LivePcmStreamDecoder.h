@@ -7,16 +7,18 @@
 #include <optional>
 #include <vector>
 
-/// @brief Reads framed PCM v1 and maps drift-corrected output to source frames.
+/// @brief Reads framed PCM. Only capture streams use a variable clock.
 class LivePcmStreamDecoder final : public SourceStreamDecoder {
 public:
-  explicit LivePcmStreamDecoder(std::optional<StreamId> id);
+  explicit LivePcmStreamDecoder(std::optional<StreamId> id,
+                                uint64_t musicEpoch = 0);
   ~LivePcmStreamDecoder() override;
   size_t read(void *dest, size_t bytes) override;
   std::optional<uint64_t> liveSourceFrame() const override;
 
 private:
-  std::string name() const override { return "Live PCM"; }
+  const uint64_t epoch;
+  std::string name() const override { return epoch ? "Music PCM" : "Live PCM"; }
   void forget() override;
   StreamInfo open() override;
   bool decodeNext() override;

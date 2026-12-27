@@ -12,8 +12,8 @@
  * @brief The one place between the stream switcher and the sink where audio
  * is processed.
  *
- * Without a processor it forwards every read, wait, seek and state untouched,
- * and adds no delay. With one, it hides the processor's latency: output frame
+ * Even without a processor it withholds the music transport's seek history.
+ * With a processor, it hides the processor's latency: output frame
  * n of a source is that source's input frame n, so positions need no
  * correction downstream. It reads that latency ahead of the sink, and at a
  * join between compatible input formats keeps the processor running. It
@@ -120,9 +120,9 @@ private:
   };
 
   const std::shared_ptr<DspProcessor> processor;
-  const std::unique_ptr<DspProcessor> fallback;
-  DspProcessor *processorFor(const StreamAudioFormat &format) const;
-  DspProcessor *runProcessor = nullptr;
+  const std::shared_ptr<DspProcessor> fallback;
+  std::shared_ptr<DspProcessor> processorFor(const StreamAudioFormat &format) const;
+  std::shared_ptr<DspProcessor> runProcessor;
   std::shared_ptr<AudioGraphOutputNode> upstream;
   int upstreamCallback = -1;
   Shared shared;

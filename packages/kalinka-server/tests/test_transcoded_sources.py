@@ -19,6 +19,7 @@ from kalinka_plugin_sdk.transcoder import (
     TranscodeRefused,
     TranscoderUnavailable,
 )
+from kalinka_server.media_formats import FLAC, MUSIC_PCM, OGG, WAV
 from kalinka_server.stream_state import (
     AudioFormatInfo,
     AudioGraphNodeState,
@@ -287,6 +288,80 @@ async def test_state_is_told_as_it_is_true_of_the_track(sources, transcoder):
     assert seen.stream_info.signal_path.latency_ms == 1.3
 
 
+async def test_renderer_decode_separates_the_sent_flac_from_renderer_dsp(sources):
+    route = await sources.bind(TRACK, TO_FLAC, SERVER)
+    stream = await route.opened()
+    stream.source_format = AudioFormatInfo(96000, 2, 24, "PCM24_LE")
+    stream.signal_path = SignalPath(
+        [_step("resample", False), _step("encode", True), _step("sent", True)], 0.7
+    )
+    decoded = AudioFormatInfo(192000, 2, 24, "PCM24_LE")
+    renderer = StreamInfo(
+        format=decoded,
+        device=DeviceInfo(decoded, DeviceAccess.EXCLUSIVE),
+        signal_path=SignalPath([_step("float", True), _step("integer", True)], 0.5),
+    )
+    state = StreamState(state=AudioGraphNodeState.STREAMING, stream_info=renderer)
+
+    for _ in range(2):
+        info = route.seen_from_track(state).stream_info
+        assert info.format == stream.source_format
+        assert info.as_received is renderer
+        assert not info.lossless_path
+        assert info.signal_path.latency_ms == 1.2
+        steps = info.signal_path.steps
+        assert [s.kind for s in steps] == [
+            "resample", "encode", "sent", "decode", "float", "integer"
+        ]
+        assert steps[2].name == "Sent to renderer"
+        assert steps[3] == SignalStep(
+            "decode", "Decoded by renderer", "FLAC to PCM · 192 kHz · 24-bit · Stereo", True
+        )
+    assert stream.signal_path.steps[-1].name == "sent"
+    assert renderer.signal_path.steps[0].kind == "float"
+
+
+@pytest.mark.parametrize(
+    "transport, decoded, summary, lossless",
+    [
+        (
+            FLAC,
+            AudioFormatInfo(44100, 1, 16, "PCM16_LE"),
+            "FLAC to PCM · 44.1 kHz · 16-bit · Mono",
+            True,
+        ),
+        (
+            OGG,
+            AudioFormatInfo(48000, 2, 32, "PCM_FLOAT32_LE"),
+            "Ogg Vorbis to PCM · 48 kHz · 32-bit float · Stereo",
+            False,
+        ),
+        (OGG, AudioFormatInfo(), "Ogg Vorbis to PCM", False),
+        (MUSIC_PCM, AudioFormatInfo(48000, 2, 16, "PCM16_LE"), None, True),
+        (WAV, AudioFormatInfo(48000, 2, 16, "PCM16_LE"), None, True),
+    ],
+)
+async def test_only_coded_transports_need_a_second_decode(
+    sources, transport, decoded, summary, lossless
+):
+    route = await sources.bind(TRACK, TO_FLAC, SERVER)
+    stream = await route.opened()
+    stream.media_type = transport
+    stream.signal_path = SignalPath([_step("sent", True)])
+    received = StreamInfo(format=decoded, device=DeviceInfo(decoded, DeviceAccess.EXCLUSIVE))
+    state = StreamState(state=AudioGraphNodeState.STREAMING, stream_info=received)
+    info = route.seen_from_track(state).stream_info
+    assert info.lossless_path is lossless
+    steps = info.signal_path.steps
+    if summary is None:
+        assert [s.kind for s in steps] == ["sent"]
+    else:
+        assert steps[1:] == [SignalStep("decode", "Decoded by renderer", summary, lossless)]
+        received.signal_path = SignalPath([_step("decode", lossless)])
+        steps = route.seen_from_track(state).stream_info.signal_path.steps
+        assert [s.name for s in steps] == ["Sent to renderer", "decode"]
+
+
 async def test_an_error_names_what_went_wrong_in_the_transcoder(sources, transcoder):
     route = await sources.bind(TRACK, TO_FLAC, SERVER)
     stream = await route.opened()
@@ -332,3 +407,23 @@ async def test_bits_are_kept_only_if_transcoder_and_renderer_both_keep_them(
         ),
     )
     assert route.seen_from_track(state).stream_info.lossless_path is bit_perfect
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+async def test_optional_share_discovery_falls_back_promptly(sources, modules, blocked, caplog):
+    cancelled = asyncio.Event()
+
+    class Unavailable:
+        async def get_content_info(self, asset_id):
+            if not blocked:
+                raise OSError("private-query-value")
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+    modules["library"] = Unavailable()
+    source = TrackSource(source=ModuleAsset(module="library", asset_id="file"), format="audio/flac")
+    assert await asyncio.wait_for(sources.passthrough(source, SERVER), 1) is None
+    assert cancelled.is_set() == blocked
+    assert "private-query-value" not in caplog.text

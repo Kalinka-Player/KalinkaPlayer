@@ -14,6 +14,7 @@ namespace {
 // Past it libFLAC works much harder for a percent or two of size.
 constexpr unsigned kFlacCompression = 3;
 
+/// Owns callback storage even when the reader leaves before the final block.
 class FlacEncoder final : public AudioEncoder, private FLAC::Encoder::Stream {
 public:
   FlacEncoder(const PcmFormat &format, std::optional<uint64_t> frames)
@@ -31,25 +32,25 @@ public:
 
   ~FlacEncoder() override {
     // The base class finishes too, but calls a write_callback() gone by then.
-    std::vector<uint8_t> unread;
-    sink = &unread;
     FLAC::Encoder::Stream::finish();
   }
 
   void encode(std::span<const int32_t> samples,
               std::vector<uint8_t> &out) override {
-    begin(out);
+    begin();
     aligned.assign(samples.begin(), samples.end());
     for (auto &sample : aligned)
       sample >>= shift;
     if (!process_interleaved(aligned.data(), aligned.size() / channels))
       fail();
+    append(out);
   }
 
   void finish(std::vector<uint8_t> &out) override {
-    begin(out);
+    begin();
     if (!FLAC::Encoder::Stream::finish())
       fail();
+    append(out);
   }
 
 private:
@@ -57,13 +58,21 @@ private:
   const unsigned shift;
   bool started = false;
   std::vector<int32_t> aligned;
-  std::vector<uint8_t> *sink = nullptr;
+  std::vector<uint8_t> encoded;
 
-  void begin(std::vector<uint8_t> &out) {
-    sink = &out;
+  void begin() {
     if (!std::exchange(started, true) &&
         init() != FLAC__STREAM_ENCODER_INIT_STATUS_OK)
       fail();
+  }
+
+  void append(std::vector<uint8_t> &out) {
+    if (out.empty())
+      out.swap(encoded);
+    else {
+      out.insert(out.end(), encoded.begin(), encoded.end());
+      encoded.clear();
+    }
   }
 
   [[noreturn]] void fail() {
@@ -74,9 +83,60 @@ private:
   FLAC__StreamEncoderWriteStatus write_callback(const FLAC__byte buffer[],
                                                 size_t bytes, uint32_t,
                                                 uint32_t) override {
-    sink->insert(sink->end(), buffer, buffer + bytes);
+    encoded.insert(encoded.end(), buffer, buffer + bytes);
     return FLAC__STREAM_ENCODER_WRITE_STATUS_OK;
   }
+};
+
+void put(std::vector<uint8_t> &out, uint64_t value, unsigned bytes) {
+  for (unsigned i = 0; i < bytes; ++i)
+    out.push_back(uint8_t(value >> (8 * i)));
+}
+
+/// @brief KALPCM2 records carry absolute frame numbers and an explicit end.
+class MusicEncoder final : public AudioEncoder {
+public:
+  MusicEncoder(PcmFormat format, uint64_t epoch, uint64_t origin)
+      : format(format), epoch(epoch), frame(origin) {}
+
+  void encode(std::span<const int32_t> samples,
+              std::vector<uint8_t> &out) override {
+    if (!std::exchange(started, true)) {
+      constexpr char magic[] = "KALPCM2";
+      out.insert(out.end(), magic, magic + 8);
+      put(out, format.sampleRate, 4);
+      put(out, format.channels, 2);
+      put(out, format.bits == 16 ? 1 : format.bits == 24 ? 2 : 4, 2);
+      put(out, epoch, 8);
+      put(out, frame, 8);
+    }
+    while (!samples.empty()) {
+      const size_t count =
+          std::min<size_t>(samples.size() / format.channels, 4096);
+      if (!count || count > UINT64_MAX - frame)
+        throw std::runtime_error("Invalid music frame count");
+      const size_t size = count * format.channels;
+      put(out, frame, 8);
+      put(out, count, 4);
+      put(out, size * (format.bits / 8), 4);
+      for (int32_t sample : samples.first(size))
+        put(out, uint32_t(sample) >> (32 - format.bits), format.bits / 8);
+      samples = samples.subspan(size);
+      frame += count;
+    }
+  }
+
+  void finish(std::vector<uint8_t> &out) override {
+    encode({}, out);
+    put(out, frame, 8);
+    put(out, 0, 8);
+  }
+
+private:
+  const PcmFormat format;
+  const uint64_t epoch;
+  uint64_t frame;
+  bool started = false;
 };
 
 class WavEncoder final : public AudioEncoder {
@@ -99,11 +159,6 @@ private:
   const PcmFormat format;
   const std::optional<uint64_t> frames;
   bool started = false;
-
-  static void put(std::vector<uint8_t> &out, uint32_t value, unsigned bytes) {
-    for (unsigned i = 0; i < bytes; ++i)
-      out.push_back(uint8_t(value >> (8 * i)));
-  }
 
   static void tag(std::vector<uint8_t> &out, const char (&name)[5]) {
     out.insert(out.end(), name, name + 4);
@@ -135,12 +190,15 @@ private:
 
 std::unique_ptr<AudioEncoder> makeEncoder(OutputCodec codec,
                                           const PcmFormat &format,
-                                          std::optional<uint64_t> frames) {
+                                          std::optional<uint64_t> frames,
+                                          uint64_t epoch, uint64_t origin) {
   switch (codec) {
   case OutputCodec::Flac:
     return std::make_unique<FlacEncoder>(format, frames);
   case OutputCodec::Vorbis:
     return std::make_unique<VorbisEncoder>(format);
+  case OutputCodec::Music:
+    return std::make_unique<MusicEncoder>(format, epoch, origin);
   case OutputCodec::Wav:
     break;
   }

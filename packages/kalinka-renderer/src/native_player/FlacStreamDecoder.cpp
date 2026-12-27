@@ -2,11 +2,14 @@
 
 #include "AudioSampleFormat.h"
 
+#include <algorithm>
 #include <span>
 #include <stdexcept>
 #include <string>
 
 namespace {
+constexpr size_t kProbeRadius = 32 * 1024;
+
 AudioSampleFormat bitsToFormat(unsigned bits) {
   switch (bits) {
   case 16:
@@ -34,6 +37,9 @@ void FlacStreamDecoder::forget() {
     throw std::runtime_error("FLAC decoder could not be initialised");
   }
   flacInfo.reset();
+  seekWindow.clear();
+  unread = 0;
+  probing = false;
   atEnd = false;
   converted.clear();
 }
@@ -50,13 +56,14 @@ StreamInfo FlacStreamDecoder::open() {
   // Probe without moving: libFLAC has read exactly up to here. Without a
   // length, every seek would be clamped to the start.
   setSeekable(flacInfo->total_samples && reposition(sourcePosition()));
-  return {.format = {.sampleRate = flacInfo->sample_rate,
-                     .channels = flacInfo->channels,
-                     .bitsPerSample = flacInfo->bits_per_sample,
-                     .sampleFormat = format},
-          .streamType = StreamType::FRAMES,
-          .streamSize = flacInfo->total_samples,
-          .prebufferMs = sourcePrebufferMs()};
+  StreamInfo info{.format = {.sampleRate = flacInfo->sample_rate,
+                             .channels = flacInfo->channels,
+                             .bitsPerSample = flacInfo->bits_per_sample,
+                             .sampleFormat = format},
+                  .streamType = StreamType::FRAMES,
+                  .streamSize = flacInfo->total_samples};
+  applyTransport(info);
+  return info;
 }
 
 bool FlacStreamDecoder::decodeNext() {
@@ -87,7 +94,12 @@ void FlacStreamDecoder::seekSource(uint64_t frame) {
       state == FLAC__STREAM_DECODER_ABORTED) {
     check(flush(), "flush");
   }
-  check(seek_absolute(frame), "seek");
+  seekWindow.clear();
+  unread = 0;
+  probing = true;
+  const bool ok = seek_absolute(frame);
+  probing = false;
+  check(ok, "seek");
 }
 
 ::FLAC__StreamDecoderWriteStatus
@@ -113,10 +125,45 @@ FlacStreamDecoder::write_callback(const ::FLAC__Frame *frame,
   }
 }
 
+bool FlacStreamDecoder::positionProbe(uint64_t offset) {
+  checkInterrupted();
+  const auto begin = sourcePosition() - seekWindow.size();
+  if (seekWindow.empty() || offset < begin || offset - begin >= 2 * kProbeRadius) {
+    if (!reposition(offset > kProbeRadius ? offset - kProbeRadius : 0))
+      return false;
+    seekWindow.clear();
+  }
+  if (offset > sourcePosition()) {
+    const auto extra = offset - sourcePosition();
+    const auto previous = seekWindow.size();
+    seekWindow.resize(previous + extra);
+    readExact(seekWindow.data() + previous, extra);
+  }
+  unread = sourcePosition() - offset;
+  return true;
+}
+
+size_t FlacStreamDecoder::readInput(FLAC__byte *buffer, size_t bytes) {
+  if (unread) {
+    checkInterrupted();
+    const auto count = std::min(bytes, unread);
+    std::copy_n(seekWindow.end() - unread, count, buffer);
+    unread -= count;
+    return count;
+  }
+  const auto count = readAvailable(buffer, bytes);
+  if (probing) {
+    if (seekWindow.size() + count > 3 * kProbeRadius)
+      seekWindow.clear();
+    seekWindow.insert(seekWindow.end(), buffer, buffer + count);
+  }
+  return count;
+}
+
 ::FLAC__StreamDecoderReadStatus
 FlacStreamDecoder::read_callback(FLAC__byte buffer[], size_t *bytes) {
   try {
-    *bytes = readAvailable(buffer, *bytes);
+    *bytes = readInput(buffer, *bytes);
     return *bytes ? FLAC__STREAM_DECODER_READ_STATUS_CONTINUE
                   : FLAC__STREAM_DECODER_READ_STATUS_END_OF_STREAM;
   } catch (...) {
@@ -145,7 +192,7 @@ void FlacStreamDecoder::metadata_callback(
 ::FLAC__StreamDecoderSeekStatus
 FlacStreamDecoder::seek_callback(FLAC__uint64 absolute_byte_offset) {
   try {
-    return reposition(absolute_byte_offset)
+    return positionProbe(absolute_byte_offset)
                ? FLAC__STREAM_DECODER_SEEK_STATUS_OK
                : FLAC__STREAM_DECODER_SEEK_STATUS_UNSUPPORTED;
   } catch (...) {
@@ -156,7 +203,7 @@ FlacStreamDecoder::seek_callback(FLAC__uint64 absolute_byte_offset) {
 
 ::FLAC__StreamDecoderTellStatus
 FlacStreamDecoder::tell_callback(FLAC__uint64 *absolute_byte_offset) {
-  *absolute_byte_offset = sourcePosition();
+  *absolute_byte_offset = decoderPosition();
   return FLAC__STREAM_DECODER_TELL_STATUS_OK;
 }
 
@@ -175,7 +222,7 @@ FlacStreamDecoder::length_callback(FLAC__uint64 *stream_length) {
 bool FlacStreamDecoder::eof_callback() {
   try {
     const auto length = sourceLength();
-    return length && sourcePosition() >= length;
+    return length && decoderPosition() >= length;
   } catch (...) {
     return false;
   }

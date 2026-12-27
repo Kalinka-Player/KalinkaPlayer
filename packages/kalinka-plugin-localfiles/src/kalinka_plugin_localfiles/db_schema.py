@@ -93,8 +93,8 @@ FAVORITE_ALBUM_MEMBERS_DDL = """
 """
 
 
-#: Indexes that answer a listing without its table's rows, which embeddings
-#: make too large to read a whole library of.
+#: Indexes that answer a listing or a count without its table's rows, which
+#: embeddings make too large to read a whole library of.
 _LISTING_INDEXES = {
     # Recently Added: every track's file, album and artist.
     "idx_tracks_arrival": "tracks (id, cue_file_id, album_id, artist_id, title)",
@@ -108,6 +108,8 @@ _LISTING_INDEXES = {
     "idx_tracks_artist_title": (
         "tracks (artist_id, title COLLATE NOCASE, album_id, image_url)"
     ),
+    # Enrichment progress, which clients poll while the library is worked on.
+    "idx_tracks_enriched": "tracks (enriched)",
 }
 
 
@@ -558,21 +560,24 @@ async def init_db(db_path: str) -> None:
             """
         )
 
+        # A stage's pending jobs oldest first, as they are claimed.
         await cursor.execute(
             """
-            CREATE INDEX IF NOT EXISTS idx_jobs_pending
-                ON embedding_jobs(status, stage)
-                WHERE status IN ('pending', 'failed')
+            CREATE INDEX IF NOT EXISTS idx_jobs_claim
+                ON embedding_jobs(stage) WHERE status = 'pending'
             """
         )
+        await cursor.execute("DROP INDEX IF EXISTS idx_jobs_pending")
 
-        # get_embedding_coverage()'s MAX-per-stage subquery is O(n²) without this.
+        # get_embedding_coverage() is polled: its MAX-per-stage subquery is O(n²)
+        # without this, and its counts would read every job's row.
         await cursor.execute(
             """
-            CREATE INDEX IF NOT EXISTS idx_jobs_stage_version
-                ON embedding_jobs(stage, model_version)
+            CREATE INDEX IF NOT EXISTS idx_jobs_coverage
+                ON embedding_jobs(stage, model_version, status, entity_id)
             """
         )
+        await cursor.execute("DROP INDEX IF EXISTS idx_jobs_stage_version")
 
         # ---------------------------------------------------------------
         # Model version registry
@@ -737,6 +742,8 @@ async def init_db(db_path: str) -> None:
         # Existing disc numbers remain authoritative.
         if "folder_disc_number" not in track_cols:
             await cursor.execute("ALTER TABLE tracks ADD COLUMN folder_disc_number INTEGER")
+        if "enriched" not in track_cols:
+            await cursor.execute("ALTER TABLE tracks ADD COLUMN enriched INTEGER DEFAULT 0")
         for col in ("cue_segment", "cue_signature", "cue_file_id"):
             if col not in track_cols:
                 await cursor.execute(f"ALTER TABLE tracks ADD COLUMN {col} TEXT")

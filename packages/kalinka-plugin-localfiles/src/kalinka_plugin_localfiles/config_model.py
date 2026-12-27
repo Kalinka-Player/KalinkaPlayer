@@ -161,6 +161,14 @@ class AiSearchConfig(BaseModel):
     )
 
 
+class MusicBrainzSource(str, Enum):
+    """Where MusicBrainz matches come from. The settings page shows the values."""
+
+    AUTOMATIC = "Automatic"
+    WEB = "Web"
+    LOCAL = "Local copy"
+
+
 class MusicBrainzConfig(BaseModel):
     enabled: bool = Field(default=True, title="Enable MusicBrainz")
     artist_threshold: int = Field(
@@ -181,6 +189,39 @@ class MusicBrainzConfig(BaseModel):
     debug_matching: bool = Field(
         default=False, title="Enable detailed matching logs",
     )
+
+
+class MusicBrainzDatabaseConfig(BaseModel):
+    """Which MusicBrainz is asked, and the local copy it may be."""
+
+    source: MusicBrainzSource = Field(
+        default=MusicBrainzSource.AUTOMATIC,
+        title="MusicBrainz database",
+        json_schema_extra={
+            "help": (
+                "Automatic downloads a copy of the database, about 2.2 GB, when "
+                "the disk has 4 GB to spare beside it, and uses musicbrainz.org "
+                "otherwise."
+            ),
+            "help_details": (
+                "A local copy is much faster and does not depend on the web "
+                "service, which is often busy. **Local copy** downloads it "
+                "however little space that leaves for your library. It is "
+                "replaced by a new one every three months or so. Changing to "
+                "**Web** keeps a copy that is already here."
+            ),
+            **_SIMPLE,
+        },
+    )
+    local_copy: str = Field(
+        default_factory=lambda: os.path.join(paths.state_dir(), "musicbrainz.db"),
+        title="Local copy file",
+        json_schema_extra={"widget": "path"},
+    )
+
+    @property
+    def copy_path(self) -> Path:
+        return Path(os.path.expanduser(self.local_copy))
 
 
 def _bundled_application_key() -> str:
@@ -300,6 +341,11 @@ def _moved_user_agent(user_agent: str) -> str:
 class PluginsConfig(BaseModel):
     musicbrainz: MusicBrainzConfig = Field(
         default_factory=MusicBrainzConfig, title="MusicBrainz"
+    )
+    musicbrainz_database: MusicBrainzDatabaseConfig = Field(
+        default_factory=MusicBrainzDatabaseConfig,
+        title="MusicBrainz database",
+        json_schema_extra={"inline": True},
     )
     acoustid: AcoustIDConfig = Field(
         default_factory=AcoustIDConfig,

@@ -19,6 +19,8 @@ from .db_schema import (
 )
 from .enricher.acoustid_keys import STATE_KEY as ACOUSTID_REFUSAL_KEY
 from .enricher.acoustid_keys import AcoustIdRefusal, refusal_on_record
+from .enricher.mb_copy_state import STATE_KEY as MUSICBRAINZ_COPY_KEY
+from .enricher.mb_copy_state import CopyStatus, status_on_record
 from .kept_connections import KeptConnections
 from .play_history import PlayRecord
 from .utils.id_generator import generate_track_id
@@ -571,13 +573,17 @@ def _materialised(
     return [(kind, rows[kind][id]) for kind, id in page if id in rows[kind]]
 
 
+#: Every track whose file has an arrival date.
+_ARRIVED_TRACKS = (
+    "tracks t JOIN library_file lf ON lf.file_id = COALESCE(t.cue_file_id, t.id)"
+)
+
 #: Every track with the date its file arrived. Shared by the kinds, since the
 #: dates of all of them come from the same pass over the library.
-_ARRIVALS = """
+_ARRIVALS = f"""
     arrivals AS MATERIALIZED (
         SELECT t.id, t.title, t.album_id, t.artist_id, lf.first_indexed AS added
-        FROM tracks t
-        JOIN library_file lf ON lf.file_id = COALESCE(t.cue_file_id, t.id)
+        FROM {_ARRIVED_TRACKS}
     )"""
 
 #: Each kind as Recently Added selects it. An artist is narrowed by the albums
@@ -618,6 +624,25 @@ _RECENT_QUERIES: Dict[str, _KindQuery] = {
             " JOIN albums ad ON ad.id = td.album_id"
             f" WHERE td.artist_id IS NOT NULL AND {_decade_of('ad')} = ?)"
         ),
+    ),
+}
+
+
+#: Rows there are only while Recently Added lists something of the kind.
+#: Undated and ungrouped, unlike :data:`_RECENT_QUERIES`, so the first is enough.
+_RECENT_PRESENCE: Dict[str, str] = {
+    "album": (
+        f"{_ARRIVED_TRACKS} JOIN albums a ON a.id = t.album_id"
+        " JOIN artists ar ON ar.id = a.artist_id"
+        " WHERE t.album_id != 'unknown_album'"
+    ),
+    "track": (
+        f"{_ARRIVED_TRACKS} JOIN albums a ON a.id = t.album_id"
+        " JOIN artists ar ON ar.id = t.artist_id"
+    ),
+    "artist": (
+        f"{_ARRIVED_TRACKS} JOIN artists ar ON ar.id = t.artist_id"
+        " WHERE t.artist_id != 'unknown_artist'"
     ),
 }
 
@@ -1072,13 +1097,19 @@ class LocalFilesInputModuleDb:
 
     def acoustid_refusal(self) -> Optional[AcoustIdRefusal]:
         """Why AcoustID has turned the enricher's lookups away, if it has."""
+        return refusal_on_record(self._enricher_state(ACOUSTID_REFUSAL_KEY))
+
+    def musicbrainz_copy(self) -> Optional[CopyStatus]:
+        """How the local copy of MusicBrainz stands, None without a use for it."""
+        return status_on_record(self._enricher_state(MUSICBRAINZ_COPY_KEY))
+
+    def _enricher_state(self, key: str) -> Optional[str]:
         conn = self._get_connection()
         try:
             row = conn.execute(
-                "SELECT value FROM enricher_state WHERE key = ?",
-                (ACOUSTID_REFUSAL_KEY,),
+                "SELECT value FROM enricher_state WHERE key = ?", (key,)
             ).fetchone()
-            return refusal_on_record(row[0] if row else None)
+            return row[0] if row else None
         except sqlite3.Error:
             return None
         finally:
@@ -1612,6 +1643,28 @@ class LocalFilesInputModuleDb:
     def get_kind_total(self, kind: str, filter: Optional[ListingFilter] = None) -> int:
         """How many of ``kind`` the filter leaves, fetching no rows."""
         return self.list_kind(kind, 0, 0, filter)[1]
+
+    def _any(self, source: str) -> bool:
+        """Whether ``source`` has a row, reading no further than its first."""
+        conn = self._get_connection()
+        try:
+            return bool(
+                conn.execute(f"SELECT EXISTS (SELECT 1 FROM {source})").fetchone()[0]
+            )
+        finally:
+            conn.close()
+
+    def has_kind(self, kind: str) -> bool:
+        """Whether :meth:`get_kind_total` is above zero, without counting."""
+        return self._any(_LISTED_KINDS[kind].source)
+
+    def has_recently_added(self, kind: str) -> bool:
+        """Whether :meth:`list_recently_added` lists any of ``kind``."""
+        return self._any(_RECENT_PRESENCE[kind])
+
+    def has_favorites(self, kind: str) -> bool:
+        """Whether :meth:`list_favorites` lists any of ``kind``."""
+        return self._any(FAVORITE_KINDS[kind].source)
 
     def get_library_listing(
         self,

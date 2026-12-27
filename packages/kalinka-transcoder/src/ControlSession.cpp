@@ -36,6 +36,7 @@ std::string refused(const std::string &id, const Refusal &refusal) {
 
 std::string ready(uint16_t audioPort) {
   transcoder_pb::Envelope envelope;
+  envelope.mutable_ready()->set_protocol(2);
   envelope.mutable_ready()->set_audio_port(audioPort);
   return envelope.SerializeAsString();
 }
@@ -60,6 +61,7 @@ std::string opened(const std::string &id, OutputCodec codec,
   output.set_sample_rate_hz(description.output.sampleRate);
   output.set_channels(description.output.channels);
   output.set_bits_per_sample(description.output.bits);
+  message.set_seek_history_frames(description.seekHistoryFrames);
   if (description.durationMs)
     message.set_duration_ms(*description.durationMs);
   if (description.lastStartOffsetMs)
@@ -84,7 +86,14 @@ ControlSession::ControlSession(TranscodeStore &store, Send send,
 ControlSession::~ControlSession() {
   // All of them before waiting for any.
   for (const auto &[id, opening] : streams)
-    store.close(id);
+    if (const auto owner = opening.owner.lock())
+      store.close(id, owner);
+}
+
+std::shared_ptr<OpenTranscode>
+ControlSession::owned(const std::string &id) const {
+  const auto at = streams.find(id);
+  return at == streams.end() ? nullptr : at->second.owner.lock();
 }
 
 void ControlSession::greet(uint16_t audioPort) { send(ready(audioPort)); }
@@ -96,6 +105,31 @@ void ControlSession::onMessage(const std::string &data) {
     return;
   }
   switch (envelope.payload_case()) {
+  case transcoder_pb::Envelope::kHold: {
+    const auto &hold = envelope.hold();
+    if (auto stream = owned(hold.stream_id()))
+      stream->pause(hold.paused());
+    break;
+  }
+  case transcoder_pb::Envelope::kSuccessor: {
+    const auto &offer = envelope.successor();
+    const auto &id = offer.stream_id();
+    auto stream = owned(id);
+    if (!stream || !stream->request.generation)
+      return;
+    Successor next{offer.occurrence(), offer.revision()};
+    if (offer.has_source()) {
+      auto parsed = parseWholeInput(offer.source());
+      if (!parsed || !next.occurrence)
+        return send(failed(id, "Invalid successor source"));
+      parsed->output = stream->request.output;
+      next.request.emplace(std::move(*parsed));
+    } else if (next.occurrence) {
+      return send(failed(id, "Missing successor source"));
+    }
+    stream->offer(offer.after(), std::move(next));
+    break;
+  }
   case transcoder_pb::Envelope::kOpen:
     open(envelope.open());
     break;
@@ -122,26 +156,58 @@ void ControlSession::open(const transcoder_pb::Open &message) {
   if (!taken)
     return send(refused(id, taken.error()));
 
+  if (message.has_playback()) {
+    (*taken)->startPlayback([send = send, id](const Crossing &event) {
+      transcoder_pb::Envelope envelope;
+      auto &boundary = *envelope.mutable_boundary();
+      boundary.set_stream_id(id);
+      boundary.set_after(event.after);
+      boundary.set_occurrence(event.occurrence);
+      boundary.set_revision(event.revision);
+      boundary.set_frame(event.frame);
+      boundary.set_input_frame(event.inputFrame);
+      if (event.lastStartOffsetMs)
+        boundary.set_last_start_offset_ms(*event.lastStartOffsetMs);
+      if (event.durationMs)
+        boundary.set_duration_ms(*event.durationMs);
+      boundary.set_error(event.error);
+      send(envelope.SerializeAsString());
+    });
+  }
   (*taken)->willPrepare();
   send(accepted(id));
   try {
-    streams[id] = std::jthread([this, id, transcode = std::move(*taken)] {
+    auto &opening = streams[id];
+    opening.owner = *taken;
+    opening.worker = std::jthread([this, id, transcode = *taken] {
       try {
-        const auto description = transcode->prepare();
-        send(opened(id, transcode->request.output.codec, description));
+        if (const auto &type = transcode->request.passthrough) {
+          transcode->prepareRelay();
+          transcoder_pb::Envelope reply;
+          reply.mutable_opened()->set_stream_id(id);
+          reply.mutable_opened()->set_media_type(*type);
+          send(reply.SerializeAsString());
+        } else {
+          const auto description = transcode->prepare();
+          send(opened(id, transcode->request.output.codec, description));
+        }
         if (!transcode->awaitReader(unreadLimit)) {
           spdlog::warn("Closing a stream nobody read");
-          store.close(id);
+          store.close(id, transcode);
           transcode->failed("Nobody read the stream");
         }
       } catch (const Transcode::Cancelled &) {
-      } catch (const std::exception &error) {
-        store.close(id);
-        send(refused(id, {Refusal::Reason::Unreadable, error.what()}));
+      } catch (const std::exception &) {
+        if (transcode->ended().stop_requested())
+          return;
+        store.close(id, transcode);
+        send(refused(
+            id, {Refusal::Reason::Unreadable, "Cannot open the audio source"}));
       }
     });
   } catch (const std::system_error &error) {
-    store.close(id);
+    store.close(id, *taken);
+    streams.erase(id);
     send(refused(id, {Refusal::Reason::Busy, error.what()}));
   }
 }
@@ -150,12 +216,14 @@ void ControlSession::close(const std::string &id) {
   const auto at = streams.find(id);
   if (at == streams.end())
     return;
-  store.close(id);
+  if (const auto owner = at->second.owner.lock())
+    store.close(id, owner);
   streams.erase(at);
 }
 
 void ControlSession::forgetRefused() {
-  std::erase_if(streams, [this](const auto &stream) {
-    return !store.find(stream.first);
+  std::erase_if(streams, [](const auto &stream) {
+    auto owner = stream.second.owner.lock();
+    return !owner || owner->ended().stop_requested();
   });
 }

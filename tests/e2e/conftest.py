@@ -11,6 +11,7 @@ Jamendo and the release check are off.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -30,19 +31,38 @@ INDEX_TIMEOUT_S = 120.0
 
 
 @pytest.fixture(scope="session")
-def kalinka(tmp_path_factory, report_server_log) -> KalinkaInstance:
+def kalinka(tmp_path_factory, report_server_log, request) -> KalinkaInstance:
     prefix = tmp_path_factory.mktemp("kalinka")
     # Outside the throwaway prefix, so the next run finds a killed run's server.
     instance = KalinkaInstance(
         REPO_ROOT, prefix, free_port(), Path(sys.prefix), REPO_ROOT / "tmp" / "e2e"
     )
     report_server_log(instance)
+    library = {"input_modules.localfiles.music_folders": [str(instance.music_dir)]}
+    if os.getenv("KALINKA_SEEK_SMB"):
+        from tests.system.samba import SambaShare
+
+        port = free_port()
+        share = SambaShare(instance.music_dir, port, name=f"kalinka-seek-{port}")
+        share.start()
+        request.addfinalizer(share.stop)
+        library = {
+            "input_modules.localfiles.music_folders": [],
+            "input_modules.localfiles.music_sources": [
+                {
+                    "id": "samba",
+                    "kind": "smb",
+                    "location": {"host": "127.0.0.1", "port": port, "path": "public"},
+                    "authentication": {"mode": "guest"},
+                }
+            ],
+        }
     instance.configure(
         {
             "base_config.server.plugin_catalog_enabled": False,
             "base_config.server.update_check": False,
             "base_config.queue.keep_playing": False,
-            "input_modules.localfiles.music_folders": [str(instance.music_dir)],
+            **library,
             "input_modules.localfiles.ai_search.enabled": False,
             "input_modules.localfiles.enricher.enabled": False,
             "input_modules.jamendo.enabled": False,

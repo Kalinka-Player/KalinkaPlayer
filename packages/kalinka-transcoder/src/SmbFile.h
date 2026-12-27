@@ -71,7 +71,7 @@ public:
   uint64_t size() const;
   /// Asks for the piece at @p offset, which is before the end, without waiting
   /// for it.
-  void ask(uint64_t offset);
+  void ask(uint64_t offset, size_t maximum = kPieceBytes);
   /// The bytes asked for that next() is yet to bring.
   size_t asked() const;
   /**

@@ -1,11 +1,13 @@
 # kalinka-transcoder
 
-A process that reads a track, converts it and serves the result over HTTP. It
-runs the renderer's audio graph, so it decodes whatever the renderer decodes,
-but has no sound card, no queue and nothing to do with gapless playback.
+The transcoder serves original SMB files, one continuous conversion for
+compatible tracks and independent responses for analysis jobs. It shares
+source nodes, decoders, `AudioStreamSwitcher` and the DSD processor with
+the native renderer. Core chooses successors. The output owns the device
+and its clock. See [continuous playback](../../docs/continuous-playback.md).
 
-It runs on the server's own machine and never calls anyone: the server connects
-to it. It keeps no name, state or settings. Its protocol is
+It runs on the server host. Core opens a local control connection and owns the
+lifetime of every stream on it. The private protocol is
 [`transcoder.proto`](proto/kalinka/transcoder/v1/transcoder.proto), which shares
 only the [description of audio](../kalinka-renderer/proto/kalinka/audio/v1/audio.proto)
 with the renderer's.
@@ -15,7 +17,7 @@ with the renderer's.
 | | |
 |---|---|
 | Reads from | `http`, `https`, `file` and `smb` addresses, and MPEG-DASH over HTTP |
-| Puts out | FLAC (16 or 24 bits), WAV (16, 24 or 32 bits) or Ogg Vorbis (about 256 kbit/s), mono or stereo |
+| Puts out | Framed music PCM, FLAC (16 or 24 bits), WAV (16, 24 or 32 bits) or Ogg Vorbis (about 256 kbit/s), mono or stereo |
 | Converts | sample rate, bit depth, stereo to mono and back, DSD to PCM |
 
 Whatever is not asked for stays as the source has it, and audio that needs no
@@ -23,9 +25,12 @@ converting comes out sample for sample, except as Vorbis. A sample rate can be
 fixed, an upper limit or one of a list. A track can start at an offset and stop
 after a given length, and can be one stretch of a longer FLAC or WAV file. DSD
 is converted with the same rate, filter and level choices as in the renderer.
-All of this is asked for per track, and nothing is kept between tracks.
+The switcher joins decoded inputs before DSD conversion or resampling.
+A continuous generation holds its output format, decimator, resampler, dither
+position and encoder across compatible joins. PCM, FLAC and Ogg Vorbis
+use one response each. Only the end of a run drains the encoder.
 
-To take a few fragments of a track, for analysis, the server opens a stream for each, with an offset and a length. They decode side by side, and none reads much more of the source than its own part. An MP3 or Musepack file does not say where an offset is, so it is read up to there, an MP3 all the way through. For an MP3 the server can accept a start near the offset instead (`approximate_start`), and then only that part is read.
+Analysis uses a separate stream for each fragment with its own offset and length. Each fragment starts with a fresh decoder and converter. An MP3 or Musepack file does not say where an offset is, so it is read up to there, an MP3 all the way through. For an MP3 the server can accept a start near the offset instead (`approximate_start`), and then only that part is read.
 
 ## How a stream works
 
@@ -39,8 +44,25 @@ The transcoder listens in two places:
   renderer to read from directly. It serves open streams to whoever knows their
   unguessable path, and nothing else. A firewall has to let it through.
 
-The server connects to the socket (WebSocket, path `/v1`) and sends `Open` with a
-track. The transcoder answers `Accepted` at once with the path of the stream,
+Core connects over WebSocket at `/v1` and checks `Ready.protocol == 2`.
+
+### SMB passthrough
+
+Core sends `Open` with a whole SMB source and `smb_passthrough = true`,
+omitting output and playback settings. One slot holds a file connection.
+`Accepted` provides the HTTP path. `Opened` reports the original media type.
+No decoder or encoder runs. HEAD reports the length. GET returns the file
+or one requested byte range, including suffix and open-ended ranges. Each
+read batches up to four 64 KiB SMB requests. Concurrent HTTP requests share
+the handle and a stalled HTTP writer releases it between batches.
+
+The renderer uses the same path for seeks and owns track transitions.
+Closing the route or disconnecting Core cancels readers. A route without
+a GET expires after 30 seconds.
+
+### Audio conversion
+
+Core sends `Open` with a source and output. The transcoder answers `Accepted` at once with the path of the stream,
 which can be read from then on: a reader who comes early waits. It opens the
 source, starts decoding and buffering it, and answers `Opened` with the formats
 going in and out, the duration and the signal path: every step the samples are
@@ -48,13 +70,15 @@ taken through, then the stream as it is sent. A source that cannot be read or
 converted is refused, with the reason. Reading the stream is a plain
 `GET`:
 
-- The first `GET` takes the audio already buffered. Each later one runs the
-  track from the start again, on a graph and threads of its own.
-- Streams share nothing, so a slow or broken source holds up only its own.
-- The body is chunked, since its size is not known in advance, and byte ranges
-  are not supported. The same stream gives the same bytes every time. To seek,
-  open another stream at an offset, up to the last one `Opened` names; it names
-  none for a source that cannot be sought.
+- A playback generation admits a single reader. A second GET returns 409.
+  Core follows each `Successor` with the next decision after `Boundary`.
+  An empty successor ends the run. `Hold` pauses or resumes production.
+- A standalone conversion has independent source, interval and output settings.
+  Each additional reader of that job requires its own free conversion slot.
+- HTTP/1.1 bodies use chunked transfer without ranges. A seek opens a fresh
+  reader at byte zero. The converter resolves the requested output frame and
+  sends only the suffix. `Opened` omits the last allowed offset on unseekable
+  sources.
 - A stream nobody reads within 30 seconds of being opened is closed, and the
   server is told with `Failed`, so a forgotten one does not keep its place.
 - A stream that fails midway ends without the last chunk, so a client can tell
@@ -82,7 +106,8 @@ packages/kalinka-transcoder/build/kalinka-transcoder
 ```
 
 `--max-streams` sets how many streams may be open and unread, or being read, at
-once (8). `--port` serves the audio elsewhere, which the server is told.
+once (8 by default). Each prefetched decoder also occupies one slot. With one
+slot the producer replaces the decoder at the join. `--port` serves the audio elsewhere, which the server is told.
 `--socket` listens elsewhere, but the server looks only in the place above, under
 `$KALINKA_PREFIX` when that is set. `--help` lists the rest.
 

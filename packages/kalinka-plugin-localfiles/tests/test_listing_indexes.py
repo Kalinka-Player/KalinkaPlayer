@@ -4,12 +4,15 @@ on an existing library answer them without its rows."""
 import asyncio
 import itertools
 import random
+import re
 import sqlite3
 
 import pytest
 
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_schema import _LISTING_INDEXES, init_db
+from kalinka_plugin_localfiles.embedder.embedder_db import AsyncEmbedderDb
+from kalinka_plugin_localfiles.enricher.enricher_db import AsyncEnricherDb
 from kalinka_plugin_localfiles.input_module_db import (
     ListingFilter,
     LocalFilesInputModuleDb,
@@ -183,6 +186,37 @@ def test_recent_totals_match_the_listings(config):
     }
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        None,
+        "DELETE FROM tracks",
+        "DELETE FROM library_file",
+        "UPDATE tracks SET album_id = 'unknown_album'",
+        "UPDATE tracks SET artist_id = 'unknown_artist'",
+        "UPDATE tracks SET album_id = 'gone', artist_id = 'gone'",
+        "DELETE FROM favorites WHERE kind = 'album'",
+        "UPDATE favorites SET item_id = 'gone'",
+    ],
+)
+def test_a_kind_is_there_exactly_when_its_count_is_above_zero(config, change):
+    db = LocalFilesInputModuleDb(config)
+    with sqlite3.connect(config.db_path) as conn:
+        _fill(conn, 8)
+        conn.executemany(
+            "INSERT INTO favorites (kind, item_id, marked_at_ms) VALUES (?, ?, 5)",
+            [("track", "t1"), ("album", "al1"), ("artist", "ar1")],
+        )
+        if change:
+            conn.execute(change)
+    recent = db.recently_added_totals()
+    for kind in ("album", "track", "artist"):
+        assert db.has_recently_added(kind) == (recent[kind] > 0), kind
+    for kind in ("album", "track", "artist", "playlist"):
+        assert db.has_kind(kind) == (db.get_kind_total(kind) > 0), kind
+        assert db.has_favorites(kind) == (db.list_favorites((kind,), limit=0)[1] > 0), kind
+
+
 def _index_names(path):
     with sqlite3.connect(path) as conn:
         return {
@@ -205,6 +239,15 @@ def _as_released_in_5_26_1(path):
             conn.execute(f"DROP INDEX {name}")
         conn.execute("CREATE INDEX idx_tracks_file_path ON tracks (file_path)")
         conn.execute("CREATE INDEX idx_tracks_artist_id ON tracks (artist_id)")
+        conn.execute("DROP INDEX idx_jobs_coverage")
+        conn.execute("DROP INDEX idx_jobs_claim")
+        conn.execute(
+            "CREATE INDEX idx_jobs_pending ON embedding_jobs (status, stage)"
+            " WHERE status IN ('pending', 'failed')"
+        )
+        conn.execute(
+            "CREATE INDEX idx_jobs_stage_version ON embedding_jobs (stage, model_version)"
+        )
 
 
 def test_an_existing_library_gains_the_indexes_and_keeps_its_rows(config, caplog):
@@ -224,6 +267,8 @@ def test_an_existing_library_gains_the_indexes_and_keeps_its_rows(config, caplog
     assert set(_LISTING_INDEXES) <= names
     assert "idx_tracks_file_path" not in names
     assert "idx_tracks_artist_id" not in names
+    assert {"idx_jobs_coverage", "idx_jobs_claim"} <= names
+    assert not {"idx_jobs_stage_version", "idx_jobs_pending"} & names
     assert _contents(config.db_path) == before
     assert "Library indexes built" in caplog.text
 
@@ -291,6 +336,8 @@ def test_artist_tracks_are_counted_in_the_index_and_paged_without_sorting(config
         lambda db: db.list_recently_added(filter=ListingFilter(text="blue")),
         lambda db: db.list_recently_added(filter=ListingFilter(genre_any=("rock",))),
         lambda db: db.recently_added_totals(),
+        lambda db: [db.has_recently_added(k) for k in ("album", "track", "artist")],
+        lambda db: [db.has_kind(k) for k in ("album", "track", "artist")],
         lambda db: db.list_kind("artist", alphabetical=True),
         lambda db: db.get_artist_covers("ar1", 4),
         lambda db: db.list_kind("track", alphabetical=True),
@@ -310,3 +357,34 @@ def test_a_listing_of_the_library_reads_no_track_rows_but_the_page(config, read)
     with sqlite3.connect(config.db_path) as conn:
         _fill(conn, 7)
     assert _row_scans(config, read) == []
+
+
+@pytest.mark.parametrize(
+    "count",
+    [
+        lambda config: AsyncEnricherDb(config).get_enrichment_coverage(),
+        lambda config: AsyncEmbedderDb(config).get_embedding_coverage(),
+    ],
+)
+def test_polled_progress_reads_no_track_or_job_rows(config, count, monkeypatch):
+    statements = []
+    connect = sqlite3.connect
+
+    def traced(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", traced)
+        asyncio.run(count(config))
+    with connect(config.db_path) as conn:
+        steps = [
+            row[3]
+            for statement in statements
+            if statement.lstrip().upper().startswith("SELECT")
+            for row in conn.execute("EXPLAIN QUERY PLAN " + statement)
+        ]
+    read = [step for step in steps if re.match(r"(SCAN|SEARCH) (tracks|t|j2?)\b", step)]
+    assert read
+    assert [step for step in read if "COVERING INDEX" not in step] == []

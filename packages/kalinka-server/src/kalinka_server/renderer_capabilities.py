@@ -12,7 +12,7 @@ from typing import Optional
 from kalinka_plugin_sdk.direct_playback import OutputCapabilities
 from kalinka_plugin_sdk.events import RendererOutputDevice
 
-from .media_formats import PlayableFormats
+from .media_formats import FLAC, OGG, WAV, PlayableFormats
 
 
 @dataclass(frozen=True)
@@ -49,6 +49,14 @@ class RendererCapabilities:
     #: DSD rates that reach the sound card as DSD; None from a renderer too old
     #: to say, which converts the others itself.
     dsd_rates: Optional[tuple[int, ...]] = None
+    music_pcm: int = 0
+    music_history_by_rate: tuple[tuple[int, int], ...] = ()
+
+    def supports_continuous(self, media_type: str) -> bool:
+        """Whether this transport carries a single run with playout feedback."""
+        if media_type == OGG:
+            return self.music_pcm >= 2
+        return self.music_pcm >= 1 and media_type in (WAV, FLAC)
 
     @property
     def direct(self) -> bool:

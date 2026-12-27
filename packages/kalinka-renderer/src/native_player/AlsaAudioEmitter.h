@@ -128,8 +128,8 @@ private:
   PlayedFramesCounter playedFramesCounter;
   // Absolute in the source's timeline, which need not begin at zero, and
   // ahead of what has been heard by whatever ALSA still has queued.
-  snd_pcm_sframes_t currentSourceTotalFramesWritten = 0;
-  snd_pcm_sframes_t currentSourceStartFrames = 0;
+  int64_t currentSourceTotalFramesWritten = 0;
+  int64_t currentSourceStartFrames = 0;
   std::chrono::milliseconds pollTimeout = std::chrono::milliseconds(100);
   PlaybackPcm pcm;
   // When the device has played out what it held as it was last closed.
@@ -196,7 +196,7 @@ private:
   /// Applies a pause or resume that lands before the device started: nothing
   /// is playing out, so the new state holds at once.
   void pauseBeforeStart(bool paused, const StreamInfo &streamInfo,
-                        snd_pcm_uframes_t position);
+                        int64_t position);
   /// Where playback stands with nothing queued on the device.
   long reachedPositionMs();
 
@@ -248,13 +248,17 @@ private:
   snd_pcm_sframes_t readIntoAlsaFromStream(std::stop_token stopToken,
                                            snd_pcm_sframes_t framesToRead);
   size_t waitForInputData(std::stop_token stopToken, snd_pcm_uframes_t frames);
-  void startPcmStream(const StreamInfo &streamInfo, snd_pcm_uframes_t position);
+  void startPcmStream(const StreamInfo &streamInfo, int64_t position);
+  /// The cursor is the next frame due at the device.
+  void reportPosition(AudioGraphNodeState state, int64_t frame,
+                      const std::optional<StreamInfo> &info);
+  void reportClock();
   /// Ends the run: what the device holds plays out, or is dropped when a
   /// pause holds it or it was abandoned. The reports waiting on it run as
   /// their frames play.
   void drainPcm();
 
-  inline std::chrono::milliseconds framesToTimeMs(snd_pcm_sframes_t frames);
+  inline std::chrono::milliseconds framesToTimeMs(int64_t frames);
 
   void start();
   /// Returns once the device is silent.

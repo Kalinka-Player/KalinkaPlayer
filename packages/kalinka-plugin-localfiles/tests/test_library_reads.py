@@ -1,6 +1,7 @@
 """Library reads: bounded, joined when repeated, and off the event loop."""
 
 import asyncio
+import re
 import threading
 
 import pytest
@@ -167,3 +168,48 @@ async def test_closing_refuses_new_reads_and_drops_waiting_ones(query):
         await reads.run(query, "new")
     query.released.set()
     assert await running == ["running"]
+
+
+def _slow_reads(caplog):
+    return [r.getMessage() for r in caplog.records if r.name == "library_reads"]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_read_is_logged_with_its_wait_and_its_run_apart(query, caplog):
+    caplog.set_level("INFO")
+    reads = LibraryReads(threads=1, slow_s=0.2)
+    first = asyncio.create_task(reads.run(query, "secret words", name="first"))
+    await _until(query.started.is_set)
+    second = asyncio.create_task(reads.run(query, "secret words 2", name="second"))
+    await asyncio.sleep(0.3)
+    query.released.set()
+    await asyncio.gather(first, second)
+    logged = _slow_reads(caplog)
+    assert len(logged) == 2
+    assert re.search(r"first waited 0\.0s, ran 0\.[3-9]s", logged[0])
+    assert re.search(r"second waited 0\.[3-9]s, ran 0\.0s", logged[1])
+    assert "secret" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_slow_read_is_logged_though_its_request_gave_up(query, caplog):
+    caplog.set_level("INFO")
+    reads = LibraryReads(threads=1, slow_s=0.05)
+    running = asyncio.create_task(reads.run(query, 1, name="running"))
+    await _until(query.started.is_set)
+    waiting = asyncio.create_task(reads.run(query, 2, name="waiting"))
+    await asyncio.sleep(0.1)
+    await _give_up(waiting)
+    await _give_up(running)
+    query.released.set()
+    await _until(lambda: len(_slow_reads(caplog)) == 2)
+    never_ran, ran = _slow_reads(caplog)
+    assert re.search(r"waiting waited 0\.\ds, never ran", never_ran)
+    assert re.search(r"running waited 0\.0s, ran 0\.\ds", ran)
+
+
+@pytest.mark.asyncio
+async def test_a_quick_read_is_not_logged(caplog):
+    caplog.set_level("INFO")
+    assert await LibraryReads().run(len, ("a",)) == 1
+    assert _slow_reads(caplog) == []

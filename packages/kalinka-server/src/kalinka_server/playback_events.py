@@ -44,8 +44,13 @@ class PlaybackEventRelay:
         if session.renderer_id != self._registry.serving_id():
             return
         token = event["source_token"]
-        if token is not None and token != session.snapshot.get("source_token"):
-            return
+        if token is not None:
+            physical, logical = session.playing_occurrence or (
+                session.snapshot.get("source_token"), token
+            )
+            if token != physical:
+                return
+            token = logical
         self._dispatch(
             PlaybackEventReport(
                 play_id=token_to_play_id(token),

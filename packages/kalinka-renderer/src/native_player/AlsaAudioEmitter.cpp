@@ -214,12 +214,14 @@ StreamState AlsaAudioEmitter::waitForInputToBeReady(std::stop_token token) {
       break;
     case AudioGraphNodeState::STREAMING:
       return inputNodeState;
-    case AudioGraphNodeState::FINISHED:
-      setState(
-          StreamState(AudioGraphNodeState::FINISHED,
-                      framesToTimeMs(currentSourceTotalFramesWritten).count(),
-                      inputNodeState.streamInfo));
+    case AudioGraphNodeState::FINISHED: {
+      const auto &info = inputNodeState.streamInfo;
+      const auto heard = getState();
+      reportPosition(AudioGraphNodeState::FINISHED,
+                     currentSourceTotalFramesWritten,
+                     !info && heard.playoutFrame ? heard.streamInfo : info);
       break;
+    }
     case AudioGraphNodeState::ERROR:
       setState({AudioGraphNodeState::ERROR, *inputNodeState.error});
       break;
@@ -294,11 +296,11 @@ bool AlsaAudioEmitter::handleSeekSignal() {
 
 void AlsaAudioEmitter::pauseBeforeStart(bool paused,
                                         const StreamInfo &streamInfo,
-                                        snd_pcm_uframes_t position) {
+                                        int64_t position) {
   this->paused = paused;
-  setState({paused ? AudioGraphNodeState::PAUSED
-                   : AudioGraphNodeState::PREPARING,
-            framesToTimeMs(position).count(), streamInfo});
+  reportPosition(paused ? AudioGraphNodeState::PAUSED
+                        : AudioGraphNodeState::PREPARING,
+                 position, streamInfo);
 }
 
 long AlsaAudioEmitter::reachedPositionMs() {
@@ -328,14 +330,14 @@ void AlsaAudioEmitter::handlePauseSignal(bool paused) {
 }
 
 void AlsaAudioEmitter::reportOnceHeard(AudioGraphNodeState state) {
-  const long position = framesToTimeMs(currentSourceTotalFramesWritten).count();
+  const auto position = currentSourceTotalFramesWritten;
   const unsigned report = ++pauseReports;
   auto heard = [this, state, position, report](snd_pcm_sframes_t) {
     // A pause a later resume overtook: the device holds what followed.
     if (report == pauseReports)
       holdsSilence = state == AudioGraphNodeState::PAUSED;
     // What the device plays by then, which a gapless join may have changed.
-    setState({state, position, getState().streamInfo});
+    reportPosition(state, position, getState().streamInfo);
   };
   snd_pcm_sframes_t delay = 0;
   if (const int err = snd_pcm_delay(pcm.handle, &delay); err < 0) {
@@ -586,9 +588,8 @@ bool AlsaAudioEmitter::handleInputNodeStateChange() {
             pendingSourceReport.reset();
             setStreamId(incomingStreamId);
             setState(StreamState(AudioGraphNodeState::SOURCE_CHANGED));
-            setState(StreamState{AudioGraphNodeState::STREAMING,
-                                 framesToTimeMs(start + frames).count(),
-                                 streamInfo});
+            reportPosition(AudioGraphNodeState::STREAMING, start + frames,
+                           streamInfo);
           });
     }
   } else if (inputNodeState.state == AudioGraphNodeState::FINISHED ||
@@ -763,7 +764,7 @@ size_t AlsaAudioEmitter::waitForInputData(std::stop_token stopToken,
 }
 
 std::chrono::milliseconds
-AlsaAudioEmitter::framesToTimeMs(snd_pcm_sframes_t frames) {
+AlsaAudioEmitter::framesToTimeMs(int64_t frames) {
   const auto sampleRate = currentStreamAudioFormat.sampleRate;
   if (sampleRate == 0) {
     spdlog::warn("framesToTimeMs called with sampleRate=0; returning 0ms");
@@ -783,12 +784,48 @@ void AlsaAudioEmitter::timeMetered() {
 }
 
 void AlsaAudioEmitter::startPcmStream(const StreamInfo &streamInfo,
-                                      snd_pcm_uframes_t position) {
+                                      int64_t position) {
   spdlog::info("Starting playback");
   throw_on_error(snd_pcm_start(pcm.handle));
   timeMetered();
-  setState({AudioGraphNodeState::STREAMING, framesToTimeMs(position).count(),
-            streamInfo});
+  reportPosition(AudioGraphNodeState::STREAMING, position, streamInfo);
+}
+
+void AlsaAudioEmitter::reportPosition(AudioGraphNodeState state, int64_t frame,
+                                      const std::optional<StreamInfo> &info) {
+  StreamState report{state, framesToTimeMs(frame).count(), info};
+  if (info && info->music && state != AudioGraphNodeState::PREPARING) {
+    report.playoutFrame = frame;
+    if (state == AudioGraphNodeState::STREAMING)
+      report.queuedFrames = queuedFrames();
+  }
+  setState(report);
+}
+
+void AlsaAudioEmitter::reportClock() {
+  const auto heard = getState();
+  // Across a gapless switch the writer can be several sources ahead.
+  if (heard.state != AudioGraphNodeState::STREAMING ||
+      heard.streamId != readingStream || !heard.streamInfo)
+    return;
+  const auto &info = *heard.streamInfo;
+  if (!info.music && !info.live)
+    return;
+  const auto queued = queuedFrames();
+  const auto audible = std::max(currentSourceStartFrames,
+                                currentSourceTotalFramesWritten - queued);
+  // After resume the device delay can still include queued silence.
+  if (heard.playoutFrame && uint64_t(audible) < *heard.playoutFrame)
+    return;
+  StreamState report{AudioGraphNodeState::STREAMING,
+                     framesToTimeMs(audible).count(), info};
+  if (info.music) {
+    report.playoutFrame = audible;
+    report.queuedFrames = queued;
+  } else if (auto frame = inputNode->liveSourceFrame()) {
+    report.liveSourceFrame = *frame > uint64_t(queued) ? *frame - queued : 0;
+  }
+  setState(report);
 }
 
 void AlsaAudioEmitter::drainPcm() {
@@ -856,7 +893,7 @@ void AlsaAudioEmitter::workerThread(std::stop_token token) {
 
       // What has been heard, rather than what has been handed over, and never
       // further back than this run began however much the device claims.
-      snd_pcm_uframes_t streamStartPosition = std::max(
+      const auto streamStartPosition = std::max(
           currentSourceStartFrames, currentSourceTotalFramesWritten - queued);
       // Zero would rewind a live producer's credit for what already played.
       StreamState prepared{AudioGraphNodeState::PREPARING,
@@ -869,7 +906,7 @@ void AlsaAudioEmitter::workerThread(std::stop_token token) {
       if (std::exchange(pauseCarried, false)) {
         pauseBeforeStart(true, streamInfo.value(), streamStartPosition);
       }
-      auto lastLiveReport = std::chrono::steady_clock::now();
+      auto lastReport = std::chrono::steady_clock::now();
 
       while (!token.stop_requested()) {
         auto combinedToken =
@@ -946,21 +983,12 @@ void AlsaAudioEmitter::workerThread(std::stop_token token) {
           startPcmStream(streamInfo.value(), streamStartPosition);
           started = true;
         }
-        // Feedback uses the device's audible frame position. Comparing clocks
-        // from the two hosts would conflate network delay and clock offsets.
         const auto now = std::chrono::steady_clock::now();
-        if (streamInfo->live && !paused &&
-            now - lastLiveReport >= std::chrono::milliseconds(250)) {
-          const auto audible = std::max<snd_pcm_sframes_t>(
-              0, currentSourceTotalFramesWritten - queuedFrames());
-          StreamState report{AudioGraphNodeState::STREAMING,
-                             framesToTimeMs(audible).count(), streamInfo};
-          if (auto frame = inputNode->liveSourceFrame()) {
-            const auto queued = uint64_t(std::max<snd_pcm_sframes_t>(0, queuedFrames()));
-            report.liveSourceFrame = *frame > queued ? *frame - queued : 0;
-          }
-          setState(report);
-          lastLiveReport = now;
+        if (!paused && !pendingSourceReport &&
+            now - lastReport >=
+                std::chrono::milliseconds(currentLivePolicy ? 250 : 40)) {
+          reportClock();
+          lastReport = now;
         }
       }
     }

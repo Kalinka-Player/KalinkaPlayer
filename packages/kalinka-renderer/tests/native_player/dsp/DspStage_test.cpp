@@ -180,6 +180,65 @@ TEST_P(DspStageTest, SourcesShorterThanTheLatencyStillJoinInOrder) {
   EXPECT_EQ(played.events[2].id, std::optional<StreamId>(3));
 }
 
+TEST_P(DspStageTest, HidesTransportHistoryAcrossJoinsWithOrWithoutAProcessor) {
+  auto first = queue(1, 412);
+  auto warm = queue(2, 45117, {.music = true, .musicHistoryFrames = 45000});
+  auto last = queue(3, 211);
+  const auto played = pull(*stage, 157);
+  EXPECT_EQ(played.left,
+            joined({counting(*first, 0, 412), counting(*warm, 45000, 45117),
+                    counting(*last, 0, 211)}));
+  ASSERT_EQ(played.changesAt(), (std::vector<size_t>{0, 412, 529}));
+  EXPECT_EQ(played.events[1].position, 0);
+  EXPECT_EQ(played.events[2].position, 0);
+  EXPECT_EQ(played.events.back().state, AudioGraphNodeState::FINISHED);
+}
+
+TEST_P(DspStageTest, CutInsideTransportHistoryLeavesTheNextSourceIntact) {
+  queue(1, 170, {.music = true, .musicHistoryFrames = 5000});
+  auto second = queue(2, 4097);
+  const auto played = pull(*stage, 211);
+  EXPECT_EQ(played.left, counting(*second, 0, 4097));
+  EXPECT_EQ(played.changesAt(), (std::vector<size_t>{0, 0}));
+  EXPECT_EQ(played.events.back().state, AudioGraphNodeState::FINISHED);
+}
+
+TEST_P(DspStageTest, DiscardingAPrimedReaderDropsItsBufferedPresentation) {
+  auto first = queue(1, 62000, {.music = true, .musicHistoryFrames = 11100});
+  auto second = queue(2, 4011, {.music = true, .musicHistoryFrames = 12});
+  stage->acceptSourceChange();
+  ASSERT_GT(stage->waitForData({}, 64), 0u);
+  EXPECT_EQ(stage->streamReadPosition(), 0);
+  switcher->disconnect(first);
+  stage->discard(1);
+  const auto played = pull(*stage);
+  EXPECT_EQ(played.left, counting(*second, 12, 4011));
+  EXPECT_EQ(played.events.back().state, AudioGraphNodeState::FINISHED);
+}
+
+TEST_P(DspStageTest, CancellingWarmupInterruptsAnAlreadyBufferedPrefix) {
+  class CancellingSource final : public CountingNode {
+  public:
+    CancellingSource()
+        : AudioGraphNode(1),
+          CountingNode(1, 1000, 45017,
+                       {.music = true, .musicHistoryFrames = 45000}) {}
+    size_t read(void *data, size_t size) override {
+      const auto bytes = CountingNode::read(data, size);
+      cancelled.request_stop();
+      return bytes;
+    }
+    std::stop_source cancelled;
+  };
+  auto source = std::make_shared<CancellingSource>();
+  switcher->connectTo(source);
+  stage->acceptSourceChange();
+  EXPECT_EQ(stage->waitForData(source->cancelled.get_token(), 8), 0u);
+  EXPECT_LT(source->streamReadPosition(), 45000);
+  EXPECT_EQ(stage->streamReadPosition(), 0);
+  EXPECT_EQ(pull(*stage).left, counting(*source, 45000, 45017));
+}
+
 TEST_P(DspStageTest, AJoinBetweenFormatsPlaysTheTailOutFirst) {
   auto first = queue(1, 6000);
   auto second = queue(2, 4410, {.rate = 44100});

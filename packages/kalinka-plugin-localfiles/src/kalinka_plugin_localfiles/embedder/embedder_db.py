@@ -482,7 +482,7 @@ class AsyncEmbedderDb(LibraryDb):
 
     async def claim_batch(self, stage: str, limit: int) -> list[dict]:
         """
-        Atomically claim up to *limit* pending/failed jobs for *stage*.
+        Atomically claim up to *limit* pending jobs for *stage*, oldest first.
         Returns the claimed jobs as dicts.
         """
         async with self._open() as conn:
@@ -496,6 +496,7 @@ class AsyncEmbedderDb(LibraryDb):
                 FROM embedding_jobs
                 WHERE stage = ?
                   AND status = 'pending'
+                ORDER BY id
                 LIMIT ?
                 """,
                 (stage, limit),

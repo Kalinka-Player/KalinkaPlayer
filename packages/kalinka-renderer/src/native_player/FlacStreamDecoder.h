@@ -29,6 +29,14 @@ private:
   bool atEnd = false;
   std::vector<uint8_t> converted;
 
+  // libFLAC can probe the same few KiB hundreds of times near silence.
+  std::vector<uint8_t> seekWindow;
+  size_t unread = 0;
+  bool probing = false;
+  uint64_t decoderPosition() const { return sourcePosition() - unread; }
+  bool positionProbe(uint64_t offset);
+  size_t readInput(FLAC__byte *buffer, size_t bytes);
+
   std::string name() const override { return "FLAC"; }
   StreamInfo open() override;
   bool decodeNext() override;

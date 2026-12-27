@@ -112,6 +112,8 @@ class SimRenderer:
         # updates are recorded but never acknowledged (the caller times out).
         self.configs = None
         # What Hello says it can play; None plays a renderer too old to say.
+        self.music_pcm = 0
+        self.music_history_by_rate = ()
         self.capabilities: Optional[OutputCapabilities] = OutputCapabilities(
             dsd=False
         )
@@ -152,6 +154,8 @@ class SimRenderer:
             return None
         return RendererCapabilities(
             output=self.capabilities,
+            music_pcm=self.music_pcm,
+            music_history_by_rate=self.music_history_by_rate,
             dsp=self.dsp,
             levels=self.levels,
             spectrum=self.spectrum,
@@ -439,9 +443,11 @@ class SimRenderer:
         if self.signal_path is not None:
             out.signal_path.CopyFrom(self.signal_path)
 
-    def _emit_state(self, state_value, token: Optional[str]) -> None:
+    def _emit_state(self, state_value, token: Optional[str], frame=None) -> None:
         state = pb.PlaybackStateChanged()
         state.state = state_value
+        if frame is not None:
+            state.playout.frame = frame
         if self.format_known:
             self._fill_format(state.format)
             self._fill_device_info(state.device_info)
@@ -461,6 +467,8 @@ class SimRenderer:
     def _snapshot(self) -> pb.StateSnapshot:
         snapshot = pb.StateSnapshot()
         if self.current is not None:
+            if self.music_pcm:
+                snapshot.current_source.source_token = self.current
             snapshot.playback_state = pb.PLAYBACK_STATE_PLAYING
         elif self.finished:
             snapshot.playback_state = pb.PLAYBACK_STATE_FINISHED

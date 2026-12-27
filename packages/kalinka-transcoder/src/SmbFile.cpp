@@ -100,8 +100,7 @@ struct SmbFile::Connection {
   }
 
   [[noreturn]] void fail(const char *action) {
-    throw std::runtime_error(std::string("SMB ") + action +
-                             " failed: " + smb2_get_error(context.get()));
+    throw std::runtime_error(std::string("SMB ") + action + " failed");
   }
 
   static void fill(smb2_context *, int status, void *, void *self) {
@@ -210,8 +209,9 @@ SmbFile::~SmbFile() = default;
 
 uint64_t SmbFile::size() const { return connection->stat.smb2_size; }
 
-void SmbFile::ask(uint64_t offset) {
-  const auto bytes = std::min<uint64_t>(kPieceBytes, size() - offset);
+void SmbFile::ask(uint64_t offset, size_t maximum) {
+  const auto bytes =
+      std::min<uint64_t>(std::min(maximum, kPieceBytes), size() - offset);
   // Kept before libsmb2 is given its address.
   connection->asked.push_back(std::make_unique<Connection::Piece>(
       Connection::Piece{offset, std::vector<uint8_t>(bytes)}));

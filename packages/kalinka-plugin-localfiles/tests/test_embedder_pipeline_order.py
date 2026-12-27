@@ -144,3 +144,38 @@ async def test_interrupted_upgrade_claims_only_current_generation():
         assert sorted((j["entity_id"], j["model_version"]) for j in jobs) == [
             ("t1", 5), ("t2", 5)
         ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["clap_audio", "clap_text"])
+async def test_jobs_are_claimed_in_the_order_they_were_queued(stage):
+    queued = ["t5", "t1", "t4", "t2", "t3"]
+    db = await _seed([(track_id, 1) for track_id in queued])
+    async with aiosqlite.connect(db.db_path) as conn:
+        await conn.executemany(
+            "INSERT INTO embedding_jobs (entity_type, entity_id, stage, model_version)"
+            " VALUES ('track', ?, ?, ?)",
+            [(track_id, stage, 5 - n % 2) for n, track_id in enumerate(queued)],
+        )
+        await conn.commit()
+    claimed = [await db.claim_batch(stage, 2) for _ in range(3)]
+    assert [[job["entity_id"] for job in batch] for batch in claimed] == [
+        ["t5", "t1"],
+        ["t4", "t2"],
+        ["t3"],
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_claim_reads_no_more_of_a_long_queue_than_it_takes():
+    db = await _seed([])
+    async with aiosqlite.connect(db.db_path) as conn:
+        steps = [
+            row[3]
+            for row in await conn.execute_fetchall(
+                "EXPLAIN QUERY PLAN SELECT id, entity_id FROM embedding_jobs"
+                " WHERE stage = ? AND status = 'pending' ORDER BY id LIMIT ?",
+                ("clap_text", 4),
+            )
+        ]
+    assert steps == ["SEARCH embedding_jobs USING INDEX idx_jobs_claim (stage=?)"]

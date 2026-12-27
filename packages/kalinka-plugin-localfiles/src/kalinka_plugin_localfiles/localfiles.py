@@ -816,6 +816,8 @@ class LocalFilesInputModule(InputModule):
             _filtered_kinds(filter, RECENT_KINDS)
             if endpoint == RECENT_ENDPOINT
             else _filtered_kinds(filter),
+            # A folder's id spells out its path, which the log can do without.
+            name=f"catalog {endpoint.partition('.')[0]}",
         )
 
     def _list_catalog(
@@ -873,11 +875,21 @@ class LocalFilesInputModule(InputModule):
 
         return {section.endpoint: total(section) for section in sections}
 
+    def _holds_any(self, section: _LibrarySection) -> bool:
+        """Whether the section lists anything: all a card needs to know, where
+        counting it can take seconds on a large library."""
+        has = {
+            _Shelf.ALL: self.db_manager.has_kind,
+            _Shelf.RECENT: self.db_manager.has_recently_added,
+            _Shelf.FAVOURITES: self.db_manager.has_favorites,
+        }[section.shelf]
+        return has(section.kind)
+
     def _section_card(
-        self, section: _LibrarySection, total: int, *, root: bool = False
+        self, section: _LibrarySection, *, root: bool = False
     ) -> Optional[BrowseItem]:
         """The section as a browsable shelf, or None when it holds nothing."""
-        if total == 0:
+        if not self._holds_any(section):
             return None
 
         id = catalog_id(section.endpoint)
@@ -891,7 +903,7 @@ class LocalFilesInputModule(InputModule):
             name=section.title,
             can_browse=True,
             can_add=False,
-            subname=description if root else f"{total} {section.noun}",
+            subname=description,
             catalog=Catalog(
                 id=id,
                 title=section.title,
@@ -972,10 +984,7 @@ class LocalFilesInputModule(InputModule):
     ) -> BrowseItem:
         """A catalog opening on one shelf per section, those holding nothing
         left out."""
-        totals = self._section_totals(sections)
-        shelves = [
-            self._section_card(section, totals[section.endpoint]) for section in sections
-        ]
+        shelves = [self._section_card(section) for section in sections]
         id = catalog_id(endpoint)
         return BrowseItem(
             id=id,
@@ -1049,26 +1058,18 @@ class LocalFilesInputModule(InputModule):
             logger.warning("Database is not initialized or corrupted")
             return EmptyList(0, 0)
         items = [self._library_card()]
-        shown = ("albums", "artists", "tracks", "playlists")
-        totals = self._section_totals(
-            tuple(SECTION_BY_ENDPOINT[endpoint] for endpoint in shown)
+        albums, artists, tracks, playlists = (
+            self._section_card(SECTION_BY_ENDPOINT[endpoint], root=True)
+            for endpoint in ("albums", "artists", "tracks", "playlists")
         )
-        if totals["tracks"] > 0:
-            for endpoint in ("albums", "artists", "tracks"):
-                card = self._section_card(
-                    SECTION_BY_ENDPOINT[endpoint], totals[endpoint], root=True
-                )
-                if card is not None:
-                    items.append(card)
+        if tracks is not None:
+            items += [card for card in (albums, artists, tracks) if card is not None]
             items.append(self._recent_card())
             if self._has_searcher():
                 items.append(self._for_you_card())
         favourites = self._favourites_card()
         if favourites is not None:
             items.append(favourites)
-        playlists = self._section_card(
-            SECTION_BY_ENDPOINT["playlists"], totals["playlists"], root=True
-        )
         if playlists is not None:
             items.append(playlists)
         return BrowseItemList(

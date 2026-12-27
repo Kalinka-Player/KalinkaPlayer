@@ -1,4 +1,5 @@
 #include "dsp/DspStage.h"
+#include "dsp/DelayLine.h"
 
 #include <algorithm>
 #include <cstring>
@@ -79,10 +80,6 @@ void DspStage::disconnect(std::shared_ptr<AudioGraphOutputNode> source) {
 }
 
 void DspStage::onUpstreamState(const StreamState &state) {
-  if (!processor) {
-    setState(state);
-    return;
-  }
   updateState([this, &state](const StreamState &) -> std::optional<StreamState> {
     shared.upstream = state;
     ++shared.upstreamChanges;
@@ -103,7 +100,14 @@ StreamState DspStage::shown(const Shared &shared) const {
 
 StreamState DspStage::presented(StreamState state,
                                 bool upstreamPosition) const {
-  const auto *selected =
+  if (state.streamInfo && state.streamInfo->musicHistoryFrames) {
+    const auto prefix = std::exchange(state.streamInfo->musicHistoryFrames, 0u);
+    auto &size = state.streamInfo->streamSize;
+    size -= std::min<unsigned long>(size, prefix);
+    if (upstreamPosition)
+      state.position = std::max(0L, state.position - long(prefix));
+  }
+  const auto selected =
       state.streamInfo ? processorFor(state.streamInfo->format) : nullptr;
   if (!selected) {
     return state;
@@ -120,19 +124,20 @@ StreamState DspStage::presented(StreamState state,
   return state;
 }
 
-DspProcessor *DspStage::processorFor(const StreamAudioFormat &format) const {
+std::shared_ptr<DspProcessor>
+DspStage::processorFor(const StreamAudioFormat &format) const {
   if (processor && processor->handles(format))
-    return processor.get();
-  return fallback && fallback->handles(format) ? fallback.get() : nullptr;
+    return processor;
+  return fallback && fallback->handles(format) ? fallback : nullptr;
 }
 
 SignalPath DspStage::describe(const StreamAudioFormat &format) const {
-  const auto *selected = processorFor(format);
+  const auto selected = processorFor(format);
   return selected ? selected->describe(format) : SignalPath{};
 }
 
 StreamAudioFormat DspStage::handsOn(const StreamAudioFormat &format) const {
-  const auto *selected = processorFor(format);
+  const auto selected = processorFor(format);
   return selected ? selected->output(format).format : format;
 }
 
@@ -352,7 +357,8 @@ bool DspStage::startRun(std::optional<long> position) {
   // A source still buffering may already hold frames, and they are processed.
   const bool live = upstreamSeen.state == AudioGraphNodeState::STREAMING ||
                     upstreamSeen.state == AudioGraphNodeState::PREPARING;
-  if (!live || !info || !processorFor(info->format)) {
+  if (!live || !info ||
+      (!processorFor(info->format) && !info->musicHistoryFrames)) {
     return false;
   }
   endRun();
@@ -364,6 +370,10 @@ bool DspStage::startRun(std::optional<long> position) {
   if (afterSeek) {
     lead = leadIn->frames;
     start = leadIn->target;
+  } else if (info->musicHistoryFrames) {
+    const auto prefix = long(info->musicHistoryFrames);
+    lead = std::max(0L, prefix - position.value_or(0));
+    start = std::max(0L, position.value_or(0) - prefix);
   }
   leadIn.reset();
   segments.push_back({upstreamSeen.streamId, *info, start, lead, lead});
@@ -373,6 +383,8 @@ bool DspStage::startRun(std::optional<long> position) {
 
 void DspStage::prepareProcessor(const StreamAudioFormat &format) {
   runProcessor = processorFor(format);
+  if (!runProcessor)
+    runProcessor = std::make_shared<DelayLine>(std::chrono::milliseconds::zero());
   const auto out = runProcessor->output(format);
   ratio = out.ratio;
   inFrameBytes = format.channels * sampleSize(format.sampleFormat);
@@ -442,7 +454,8 @@ void DspStage::join(std::optional<StreamId> id, std::optional<long> position,
   // Ended inside a seek's lead-in: the next source's frames would be passed.
   const bool leadingIn = fedIn / ratio < tail.begin;
   if (!idle && playing && !leadingIn && !tail.cut &&
-      now.streamInfo.has_value() && now.streamInfo->live == tail.info.live &&
+      now.streamInfo.has_value() && !now.streamInfo->musicHistoryFrames &&
+      now.streamInfo->live == tail.info.live &&
       continueIn(now.streamInfo->format)) {
     segments.push_back(
         {id, *now.streamInfo,
@@ -566,11 +579,16 @@ size_t DspStage::fill(std::stop_token token, size_t bytes, bool wait,
   bool waited = false;
   while (true) {
     sync();
+    if (token.stop_requested())
+      return readable();
     if (segments.empty()) {
       if (boundary) {
         return 0;
       }
       if (!startRun(upstream->streamReadPosition())) {
+        if (!wait && upstreamSeen.state == AudioGraphNodeState::PREPARING &&
+            !upstreamSeen.streamInfo)
+          return 0;
         return kPassThrough;
       }
       continue;
@@ -622,9 +640,6 @@ size_t DspStage::fill(std::stop_token token, size_t bytes, bool wait,
 
 size_t DspStage::read(void *data, size_t size) {
   lastUnsettled = 0;
-  if (!processor) {
-    return passRead(data, size);
-  }
   const size_t ready = fill(std::stop_token(), size, false, std::nullopt);
   if (ready == kPassThrough) {
     return passRead(data, size);
@@ -648,9 +663,6 @@ size_t DspStage::read(void *data, size_t size) {
 }
 
 size_t DspStage::waitForData(std::stop_token stopToken, size_t size) {
-  if (!processor) {
-    return upstream ? upstream->waitForData(stopToken, size) : 0;
-  }
   const size_t ready = fill(stopToken, size, true, std::nullopt);
   if (ready == kPassThrough) {
     return upstream->waitForData(stopToken, size);
@@ -661,9 +673,6 @@ size_t DspStage::waitForData(std::stop_token stopToken, size_t size) {
 size_t DspStage::waitForDataFor(std::stop_token stopToken,
                                 std::chrono::milliseconds timeout,
                                 size_t size) {
-  if (!processor) {
-    return upstream ? upstream->waitForDataFor(stopToken, timeout, size) : 0;
-  }
   const size_t ready = fill(stopToken, size, true,
                             std::chrono::steady_clock::now() + timeout);
   if (ready == kPassThrough) {
@@ -687,7 +696,7 @@ size_t DspStage::seek(std::optional<StreamId> stream, size_t position) {
     return stream ? upstream->seekStream(*stream, frame)
                   : upstream->seekTo(frame);
   };
-  if (!processor)
+  if (!processor && segments.empty())
     return upstreamSeek(position);
   sync();
   if (!stream && (boundary || (!segments.empty() && segments.front().left)))
@@ -723,7 +732,7 @@ size_t DspStage::seek(std::optional<StreamId> stream, size_t position) {
   if (atEnd)
     position = info->streamSize / r;
   size_t early = 0;
-  const auto *filtered = info ? processorFor(info->format) : nullptr;
+  const auto filtered = info ? processorFor(info->format) : nullptr;
   if (filtered && !atEnd) {
     const size_t history = info->format == runFormat
                                ? filtered->history()
@@ -759,21 +768,19 @@ size_t DspStage::seek(std::optional<StreamId> stream, size_t position) {
 }
 
 unsigned DspStage::ratioOf(const std::optional<StreamInfo> &info) const {
-  const auto *selected = info ? processorFor(info->format) : nullptr;
+  const auto selected = info ? processorFor(info->format) : nullptr;
   return selected ? selected->output(info->format).ratio : 1;
 }
 
 std::optional<long> DspStage::streamReadPosition() const {
-  if (processor) {
-    for (const Segment &segment : segments) {
-      if (!segment.dropped) {
-        if (!segment.start) {
-          return std::nullopt;
-        }
-        const uint64_t within =
-            std::clamp(handed, segment.begin, segment.end) - segment.begin;
-        return *segment.start + long(within);
+  for (const Segment &segment : segments) {
+    if (!segment.dropped) {
+      if (!segment.start) {
+        return std::nullopt;
       }
+      const uint64_t within =
+          std::clamp(handed, segment.begin, segment.end) - segment.begin;
+      return *segment.start + long(within);
     }
   }
   if (leadIn) {
@@ -800,12 +807,6 @@ std::optional<uint64_t> DspStage::liveSourceFrame() const {
 }
 
 void DspStage::acceptSourceChange() {
-  if (!processor) {
-    if (upstream) {
-      upstream->acceptSourceChange();
-    }
-    return;
-  }
   sync();
   if (segments.empty()) {
     if (boundary || upstreamSeen.state == AudioGraphNodeState::SOURCE_CHANGED)
@@ -833,9 +834,6 @@ void DspStage::acceptSourceChange() {
 }
 
 void DspStage::discard(StreamId id) {
-  if (!processor) {
-    return;
-  }
   updateState([this, id](const StreamState &) -> std::optional<StreamState> {
     shared.discards.push_back(id);
     if (shared.playing == id) {
@@ -852,9 +850,6 @@ void DspStage::discard(StreamId id) {
 }
 
 void DspStage::discardAll() {
-  if (!processor) {
-    return;
-  }
   updateState([this](const StreamState &) -> std::optional<StreamState> {
     shared.discards.clear();
     shared.discardEverything = true;

@@ -31,7 +31,7 @@ private:
   using Callback = std::stop_callback<std::function<void()>>;
   std::array<std::stop_token, N> stopTokens_;
   std::stop_source combinedSource_;
-  std::array<std::unique_ptr<Callback>, N> callbacks_;
+  std::array<std::optional<Callback>, N> callbacks_;
 
   template <std::size_t... Is>
   void registerCallbacks(std::index_sequence<Is...>) {
@@ -40,8 +40,7 @@ private:
 
   template <std::size_t I> void registerCallback() {
     auto &token = stopTokens_[I];
-    callbacks_[I] = std::make_unique<Callback>(
-        token, [this]() { combinedSource_.request_stop(); });
+    callbacks_[I].emplace(token, [this] { combinedSource_.request_stop(); });
   }
 };
 

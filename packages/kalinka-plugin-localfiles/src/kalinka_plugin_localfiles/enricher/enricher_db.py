@@ -13,6 +13,8 @@ from ..resolution.resolver import FILENAME, GUESSED, OBSERVED, TAG_CONSENSUS
 from ..worker_utils import retry_db_locked, stage_status
 from .acoustid_keys import STATE_KEY as ACOUSTID_REFUSAL_KEY
 from .acoustid_keys import AcoustIdRefusal, refusal_on_record
+from .mb_copy_state import STATE_KEY as MUSICBRAINZ_COPY_KEY
+from .mb_copy_state import CopyStatus
 
 logger = logging.getLogger(__name__.split(".")[-1])
 
@@ -165,6 +167,22 @@ class AsyncEnricherDb(ProvenanceDb, AlbumStatsDb):
                     "INSERT INTO enricher_state (key, value) VALUES (?, ?) "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                     (ACOUSTID_REFUSAL_KEY, refusal.value),
+                )
+            await conn.commit()
+
+    async def set_musicbrainz_copy(self, status: Optional[CopyStatus]) -> None:
+        """Record how the local copy of MusicBrainz stands, for the settings
+        page; None when it has no use."""
+        async with self._open() as conn:
+            if status is None:
+                await conn.execute(
+                    "DELETE FROM enricher_state WHERE key = ?", (MUSICBRAINZ_COPY_KEY,)
+                )
+            else:
+                await conn.execute(
+                    "INSERT INTO enricher_state (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (MUSICBRAINZ_COPY_KEY, status.to_record()),
                 )
             await conn.commit()
 

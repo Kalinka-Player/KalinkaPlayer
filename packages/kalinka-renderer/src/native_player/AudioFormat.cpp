@@ -52,6 +52,7 @@ AudioFormat audioFormatOf(const std::string &mimeType, const std::string &uri) {
              ? std::string_view{}
              : mime.substr(first, mime.find_last_not_of(" \t\r\n") - first + 1);
   static const std::unordered_map<std::string_view, AudioFormat> declared = {
+      {"application/vnd.kalinka.music-pcm", AudioFormat::FormatMusicPcm},
       {"application/vnd.kalinka.pcm", AudioFormat::FormatLivePcm},
       {"application/dash+xml", AudioFormat::FormatDash},
       {"audio/mp4", AudioFormat::FormatMp4},

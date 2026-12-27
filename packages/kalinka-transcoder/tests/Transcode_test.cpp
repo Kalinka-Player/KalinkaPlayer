@@ -1,12 +1,15 @@
 #include "Transcode.h"
 
 #include "DashTestData.h"
+#include "FramePlan.h"
 #include "LocalHttpServer.h"
+#include "CapturedLog.h"
 #include "SigmaDelta.h"
 #include "Signals.h"
 #include "TestAudio.h"
 
 #include <algorithm>
+#include <future>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -29,6 +32,16 @@ TEST(Transcode, FlacToFlacKeepsEverySample) {
   EXPECT_EQ(out.info.format, source.info.format);
   EXPECT_EQ(out.info.streamSize, source.info.streamSize);
   EXPECT_EQ(out.pcm, source.pcm);
+}
+
+TEST(Transcode, ReportsSeekTimeWithoutTheSourceAddress) {
+  CapturedLog log;
+  auto request = fileRequest(testData("ladder.flac"), FormatFlac);
+  request.startOffsetMs = 1000;
+  const Transcode stream(request, {});
+  const auto lines = log.str();
+  EXPECT_NE(lines.find("Decoder seek to 1000 ms took "), std::string::npos);
+  EXPECT_EQ(lines.find(request.uri), std::string::npos);
 }
 
 TEST(Transcode, EveryRunGivesTheSameBytes) {
@@ -435,7 +448,294 @@ TEST(Transcode, EncodesToVorbisAndSaysSo) {
             source.info.streamSize);
   const auto steps = Transcode(request, {}).description().path.steps;
   ASSERT_GE(steps.size(), 2u);
-  EXPECT_EQ(steps[steps.size() - 2].summary, "Ogg Vorbis, about 256 kbit/s");
+  EXPECT_EQ(steps[steps.size() - 2].summary,
+            "Ogg Vorbis, lossy, about 256 kbit/s");
   EXPECT_FALSE(steps[steps.size() - 2].bitPerfect);
   EXPECT_EQ(steps.back().summary, "Ogg Vorbis, 44.1 kHz");
+}
+
+TEST(Continuous, RationalAnchorIsBeforeHistoryAndAligned) {
+  const auto plan = FramePlan::seek(48001, 44100, 48000, 4096);
+  EXPECT_EQ(plan.input, 39984u);
+  EXPECT_EQ(plan.output, 43520u);
+  EXPECT_EQ(plan.discard, 4481u);
+  EXPECT_THROW(FramePlan::seek(UINT64_MAX, 48000, 44100, 0),
+               std::overflow_error);
+}
+
+TEST(Continuous, UnalignedDsdJoinIsOneConversionIncludingFilterTail) {
+  ScratchDir dir;
+  for (const unsigned rate : {2822400u, 5644800u}) {
+    auto left = harness::SigmaDelta(7, 64).modulate(
+        harness::sine(1000, rate, rate / 2, 0.5));
+    auto right = harness::SigmaDelta(7, 64).modulate(
+        harness::sine(1700, rate, rate / 2, 0.3));
+    const auto track = [&](const char *name, size_t from, size_t to) {
+      const std::vector<std::vector<uint8_t>> bits{
+          {left.begin() + from, left.begin() + to},
+          {right.begin() + from, right.begin() + to}};
+      return fileRequest(dir.write(name, harness::dsfFile(bits, rate)),
+                         FormatDsd);
+    };
+    for (const auto split : {20001u * 8, 20000u * 8}) {
+      auto first = track("a.dsf", 0, split);
+      auto second = track("b.dsf", split, left.size());
+      auto whole = track("whole.dsf", 0, left.size());
+      for (const auto &[codec, hz] : {std::pair{OutputCodec::Flac, 176400u},
+                                      std::pair{OutputCodec::Flac, 48000u},
+                                      std::pair{OutputCodec::Vorbis, 44100u},
+                                      std::pair{OutputCodec::Vorbis, 48000u}}) {
+        SCOPED_TRACE(::testing::Message()
+                     << rate << " Hz, " << split << " bits, "
+                     << mediaTypeOf(codec) << " at " << hz);
+        whole.output.codec = codec;
+        whole.output.sampleRate = hz;
+        if (rate == 5644800) {
+          whole.output.dsd.filter =
+              hz == 48000 ? DsdFilter::Wide : DsdFilter::Cut50k;
+          whole.output.dsd.gainDb = hz == 48000 ? 0 : 6;
+        }
+        first.output = whole.output;
+        first.occurrence = 1;
+        const auto decode = [codec](const Bytes &wire) {
+          return codec == OutputCodec::Flac ? decodeFlac(wire)
+                                            : decodeVorbis(wire);
+        };
+        const auto reference = decode(transcodeAll(whole));
+        std::vector<Crossing> crossings;
+        std::shared_ptr<Playback> playback;
+        playback = std::make_shared<Playback>(1, [&](const Crossing &event) {
+          crossings.push_back(event);
+          if (event.occurrence)
+            playback->offer(2, {0, 3});
+        });
+        playback->offer(1, {2, 2, second});
+        playback->offer(1, {0, 1});
+        Transcode run(first, {}, playback);
+        Bytes bytes;
+        while (run.next(bytes, {})) {
+        }
+        const auto result = decode(bytes);
+        ASSERT_EQ(crossings.size(), 2);
+        EXPECT_EQ(crossings.front().occurrence, 2u);
+        EXPECT_TRUE(crossings.front().lastStartOffsetMs.has_value());
+        EXPECT_EQ(crossings.back().frame, hz / 2);
+        const auto width = 2 * sampleSize(result.info.format.sampleFormat);
+        EXPECT_EQ(result.pcm.size(), hz / 2 * width);
+        EXPECT_EQ(result.pcm, reference.pcm);
+        for (const auto delta : {0u, 1u, 4095u, 10000u}) {
+          auto seek = second;
+          seek.output = first.output;
+          seek.inputFrame = split / 8;
+          seek.history.push_back(first);
+          seek.outputFrame = delta;
+          const auto suffix = decode(transcodeAll(seek));
+          const auto at = (crossings.front().frame + delta) * width;
+          EXPECT_EQ(suffix.pcm.size(), reference.pcm.size() - at);
+          if (codec == OutputCodec::Vorbis)
+            continue;
+          EXPECT_EQ(suffix.pcm,
+                    Bytes(reference.pcm.begin() + at, reference.pcm.end()));
+          if (delta == 1) {
+            seek.generation = 2;
+            seek.historyByRate[hz] = 701;
+            const auto warm = decodeFlac(transcodeAll(seek));
+            EXPECT_EQ(warm.pcm, Bytes(reference.pcm.begin() + at - 701 * width,
+                                      reference.pcm.end()));
+          }
+        }
+        EXPECT_FALSE(std::equal(result.pcm.begin() + width, result.pcm.end(),
+                                reference.pcm.begin()));
+      }
+    }
+  }
+}
+
+TEST(Continuous, SeeksMatchTheDrainedReferenceAtTheRequestedFrame) {
+  for (const unsigned rate : {44100u, 48000u, 96000u}) {
+    auto request = fileRequest(testData("ladder.flac"), FormatFlac);
+    request.output.sampleRate = rate;
+    request.output.codec = OutputCodec::Wav;
+    request.output.bits = 24;
+    const auto whole = transcodeAll(request);
+    const size_t frames = (whole.size() - kWavHeader) / 6;
+    for (const size_t target :
+         std::vector<size_t>{0, 1, 4095, 4096, 4097, 48001, 47999, 48000,
+                             103337, frames - 1, frames}) {
+      SCOPED_TRACE(std::to_string(rate) + " at " + std::to_string(target));
+      request.outputFrame = target;
+      const auto cut = transcodeAll(request);
+      ASSERT_EQ(cut.size(), whole.size() - target * 6);
+      EXPECT_TRUE(std::equal(cut.begin() + kWavHeader, cut.end(),
+                             whole.begin() + kWavHeader + target * 6));
+    }
+  }
+}
+
+TEST(Continuous, HistoryIsLimitedToAvailableStereoMusic) {
+  auto request = fileRequest(testData("ladder.flac"), FormatFlac);
+  request.outputFrame = 31;
+  request.historyByRate[22050] = 7100;
+  EXPECT_EQ(Transcode(request, {}).description().historyFrames, 0u);
+  request.generation = 1;
+  const auto source = decodeFlac(testData("ladder.flac"));
+  for (const auto begin : {0u, 44099u}) {
+    request.inputFrame = begin;
+    EXPECT_EQ(Transcode(request, {}).description().historyFrames, 31u);
+    EXPECT_EQ(decodeFlac(transcodeAll(request)).pcm, source.pcm);
+  }
+  request.inputFrame = 0;
+  request.output.channels = 1;
+  EXPECT_EQ(Transcode(request, {}).description().historyFrames, 0u);
+  request.output.channels = 2;
+  request.output.sampleRate = 48000;
+  EXPECT_EQ(Transcode(request, {}).description().historyFrames, 0u);
+  request.output.sampleRate.reset();
+  request.output.codec = OutputCodec::Wav;
+  EXPECT_EQ(Transcode(request, {}).description().historyFrames, 0u);
+}
+
+TEST(Continuous, SeekInCueRangeOnlyAddsItsStartOnce) {
+  auto request = fileRequest(testData("ladder.flac"), FormatFlac);
+  request.range = FrameRange{1137, 130001, 22050};
+  request.output.sampleRate = 48000;
+  request.output.codec = OutputCodec::Wav;
+  request.output.bits = 24;
+  const auto whole = transcodeAll(request);
+  request.startOffsetMs = 1001;
+  request.lengthMs = 200;
+  const auto cut = transcodeAll(request);
+  ASSERT_EQ(cut.size(), kWavHeader + 9600u * 6);
+  EXPECT_TRUE(std::equal(cut.begin() + kWavHeader, cut.end(),
+                         whole.begin() + kWavHeader + 48048u * 6));
+  request.outputFrame = 1;
+  EXPECT_THROW(Transcode(request, {}), std::invalid_argument);
+  request.startOffsetMs = 0;
+  request.outputFrame = 300000;
+  EXPECT_THROW(Transcode(request, {}), std::runtime_error);
+}
+
+TEST(Continuous, AHalfFrameAtEofRoundsTheSameAfterASeek) {
+  ScratchDir dir;
+  for (const auto &[rate, end, target] :
+       {std::tuple{48000u, 71440u, 52508u}, {96000u, 60000u, 22050u}}) {
+    auto input = fileRequest(testData("ladder.flac"), FormatFlac);
+    input.output.sampleRate = rate;
+    auto request = fileRequest(dir.write("input.flac", transcodeAll(input)),
+                               FormatFlac);
+    request.range = FrameRange{0, end, rate};
+    request.output.sampleRate = 44100;
+    request.output.codec = OutputCodec::Wav;
+    request.output.bits = 24;
+    const auto reference = transcodeAll(request);
+    ASSERT_EQ(wavDataSize(reference), reference.size() - kWavHeader);
+    request.outputFrame = target;
+    const auto part = transcodeAll(request);
+    EXPECT_EQ(wavDataSize(part), part.size() - kWavHeader);
+    EXPECT_EQ(part.size(), reference.size() - target * 6);
+    EXPECT_TRUE(std::equal(part.begin() + kWavHeader, part.end(),
+                           reference.begin() + kWavHeader + target * 6,
+                           reference.end()));
+  }
+}
+
+TEST(Continuous, PausedJoinDoesNotConsumeTheSuccessorUntilResume) {
+  Playback playback(1, [](const Crossing &) {});
+  playback.pause(true);
+  playback.offer(1, {2, 1});
+  std::stop_source stop;
+  auto next = std::async(std::launch::async,
+                         [&] { return playback.take(stop.get_token()); });
+  EXPECT_EQ(next.wait_for(20ms), std::future_status::timeout);
+  playback.offer(1, {3, 2});
+  playback.pause(false);
+  ASSERT_EQ(next.wait_for(1s), std::future_status::ready);
+  EXPECT_EQ(next.get().occurrence, 3u);
+  stop.request_stop();
+  EXPECT_THROW(playback.take(stop.get_token()), Transcode::Cancelled);
+}
+
+TEST(Continuous, AReaderLeavingDuringSuccessorOpenInterruptsTheWait) {
+  LocalHttpServer stalled(testFile("tone440.flac"));
+  auto first = fileRequest(testFile("tone440.flac"), FormatFlac);
+  first.occurrence = 1;
+  auto next = first;
+  next.uri = stalled.url("/silent-once");
+  auto playback = std::make_shared<Playback>(1, [](const Crossing &) {
+    ADD_FAILURE() << "An abandoned reader cannot commit a boundary";
+  });
+  playback->offer(1, {2, 1, next});
+  Transcode run(first, {}, playback);
+  const auto start = std::chrono::steady_clock::now();
+  const auto connected = [&] { return !stalled.requestsTo("/silent-once"); };
+  Bytes bytes;
+  EXPECT_THROW(while (run.next(bytes, {}, connected)) {}, std::runtime_error);
+  EXPECT_EQ(stalled.requestsTo("/silent-once"), 1u);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 3s);
+}
+
+TEST(Continuous, SeeksOnEitherSideOfAPhasePeriodMatchTheOriginal) {
+  ScratchDir dir;
+  for (const auto &[from, to] : {std::pair{44100u, 48000u},
+                                 {48000u, 44100u},
+                                 {192000u, 48000u},
+                                 {192000u, 44100u}}) {
+    auto input = fileRequest(testData("ladder.flac"), FormatFlac);
+    input.output.sampleRate = from;
+    auto request = fileRequest(dir.write("input.flac", transcodeAll(input)),
+                               FormatFlac);
+    request.output.sampleRate = to;
+    request.output.codec = OutputCodec::Wav;
+    request.output.bits = 24;
+    const auto reference = transcodeAll(request);
+    for (const auto target : {to - 1, to, to + 1, 48001u, 120403u}) {
+      SCOPED_TRACE(std::to_string(from) + " to " + std::to_string(to) +
+                   " at " + std::to_string(target));
+      request.outputFrame = target;
+      request.lengthMs = 100;
+      const auto part = transcodeAll(request);
+      ASSERT_EQ(part.size(), kWavHeader + to / 10 * 6);
+      ASSERT_LE(part.size() + target * 6, reference.size());
+      EXPECT_TRUE(std::equal(part.begin() + kWavHeader, part.end(),
+                             reference.begin() + kWavHeader + target * 6));
+    }
+  }
+}
+
+TEST(Transcode, RebuildsResamplerPhaseAcrossSeventeenTinyPredecessors) {
+  auto whole = fileRequest(testFile("tone440.flac"), FormatFlac);
+  whole.output.sampleRate = 48000;
+  const auto reference = decodeFlac(transcodeAll(whole));
+  auto part = whole;
+  constexpr unsigned boundary = 17 * 441;
+  const auto frames = decodeFlac(testFile("tone440.flac")).info.streamSize;
+  part.range = FrameRange{boundary, frames, 44100};
+  part.inputFrame = boundary;
+  part.outputFrame = 1;
+  for (unsigned begin = 0; begin < boundary; begin += 441) {
+    auto previous = whole;
+    previous.inputFrame = begin;
+    previous.range = FrameRange{begin, begin + 441, 44100};
+    part.history.push_back(previous);
+  }
+  EXPECT_GT(Transcode(part, {}).description().seekHistoryFrames, boundary);
+  const auto result = decodeFlac(transcodeAll(part));
+  const auto width = reference.info.format.channels *
+                     sampleSize(reference.info.format.sampleFormat);
+  const auto start = (17 * 480 + 1) * width;
+  EXPECT_EQ(result.pcm, Bytes(reference.pcm.begin() + start, reference.pcm.end()));
+  part.history.erase(part.history.begin());
+  EXPECT_THROW(Transcode(part, {}), std::runtime_error);
+}
+
+TEST(Transcode, CancellationAfterInputAttachmentUnwindsTheReader) {
+  auto request = fileRequest(testFile("tone440.flac"), FormatFlac);
+  std::stop_source stop;
+  const auto cancel = [&](const TranscodeRequest &source) {
+    auto opened = openInput(source);
+    stop.request_stop();
+    return opened;
+  };
+  EXPECT_THROW(Transcode(request, stop.get_token(), {}, cancel),
+               Transcode::Cancelled);
 }

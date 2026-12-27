@@ -415,3 +415,15 @@ async def test_profile_selection_uses_the_core_address_of_the_connection():
         f"http://[2001:db8::4]:8000/dsp/profiles/{digest}"
     )
     assert clear.config_update.dsp_profile_url == ""
+
+
+async def test_room_history_is_negotiated_with_the_music_reader():
+    hello = _hello()
+    hello.hello.capabilities.music_pcm = 1
+    hello.hello.capabilities.music_history_by_rate.update(
+        {96000: 12800, 48000: 6400, 1: 32, 44100: 1 << 31}
+    )
+    _, registry = await _run([hello])
+    capabilities = registry.get("old-rid").capabilities
+    assert capabilities.music_pcm == 1
+    assert capabilities.music_history_by_rate == ((48000, 6400), (96000, 12800))

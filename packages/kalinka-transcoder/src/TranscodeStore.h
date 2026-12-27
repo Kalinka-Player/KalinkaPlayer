@@ -24,12 +24,13 @@ public:
   explicit TranscodeStore(unsigned maxRuns) : limit(maxRuns) {}
   ~TranscodeStore();
 
-  /// Takes a track in, with the right to run it once. Nothing is read yet.
+  /// Reserves one run without waiting for a retiring graph to return its slot.
   std::expected<std::shared_ptr<OpenTranscode>, Refusal> open(
       const std::string &id, TranscodeRequest request,
       OpenTranscode::OnFailed onFailed = [](const std::string &) {});
-  /// Ends one and every run of it; an unknown id is ignored.
-  void close(const std::string &id);
+  /// An optional owner guards against id reuse on another control connection.
+  void close(const std::string &id,
+             const std::shared_ptr<OpenTranscode> &owner = {});
   /// Null when @p id is not open.
   std::shared_ptr<OpenTranscode> find(std::string_view id) const;
 

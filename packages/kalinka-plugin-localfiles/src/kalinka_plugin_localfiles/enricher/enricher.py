@@ -24,11 +24,13 @@ from ..worker_utils import nudge
 from .enricher_plugin import (
     EnricherPlugin,
     EntityEnrichmentError,
+    EntityOutageError,
     TransientEnrichmentError,
     has_real_cover,
 )
 from .service_backoff import ServiceBackoff
 from .service_timings import ServiceTimings
+from .mb_copy_keeper import LocalCopyKeeper
 from .musicbrainz_plugin import MusicBrainzPlugin
 from .acoustid_plugin import AcoustIdPlugin
 from .wikidata_plugin import WikidataPlugin, is_name_match
@@ -143,6 +145,12 @@ MAX_DEFERRALS = 5
 OUTAGE_WORTH_WAITING_S = 1800.0
 
 
+def _setup_changed() -> None:
+    """Have the worker look again at what is unmatched."""
+    if _enricher_queue is not None:
+        _enricher_queue.put_nowait("setup_changed")
+
+
 class _RetryLedger:
     """What the next :meth:`MetadataEnricher.save_retries` writes down."""
 
@@ -202,9 +210,19 @@ class MetadataEnricher:
         # replaces it.
         self.plugins.append(FolderArtistImagePlugin(config, self.db_manager))
 
+        musicbrainz = None
         if config.enricher.plugins.musicbrainz.enabled:
             logger.info("Loading MusicBrainzPlugin")
-            self.plugins.append(MusicBrainzPlugin(config, self.db_manager))
+            musicbrainz = MusicBrainzPlugin(config, self.db_manager)
+            self.plugins.append(musicbrainz)
+        #: Decides what MusicBrainzPlugin asks; for the worker to run.
+        self.musicbrainz_copy = LocalCopyKeeper(
+            config.enricher.plugins.musicbrainz_database,
+            musicbrainz,
+            self.db_manager,
+            self._backoff,
+            _setup_changed,
+        )
 
         if config.enricher.plugins.wikidata.enabled:
             logger.info("Loading WikidataPlugin")
@@ -573,6 +591,10 @@ class MetadataEnricher:
                     service, entity_id, e,
                 )
                 deferred = True
+                if isinstance(e, EntityOutageError):
+                    outage = self._backoff.failing_for(e.service)
+                    awaited |= outage < OUTAGE_WORTH_WAITING_S
+                    self._retries.outage.add(updated.get("id"))
                 continue
 
             self._backoff.record_success(service)
@@ -1226,7 +1248,9 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
 
     enricher_instance = MetadataEnricher(config, db_manager)
 
+    await enricher_instance.musicbrainz_copy.start()
     await enricher_instance.retry_after_config_change()
+    keeping = asyncio.create_task(enricher_instance.musicbrainz_copy.run())
 
     async def run_pass() -> Optional[float]:
         """Run one enrichment pass; returns seconds until deferred rows are
@@ -1275,12 +1299,13 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
                     logger.info("Stopping enricher task")
                     _shutdown_event.set()
                     break
-                elif command in ("enrich", "acoustid"):
+                elif command in ("enrich", "acoustid", "setup_changed"):
                     if command == "acoustid":
                         if not await enricher_instance.refresh_acoustid():
                             continue
+                    if command != "enrich":
                         await enricher_instance.retry_after_config_change()
-                    logger.debug("Manual enrichment triggered")
+                    logger.debug("Enrichment triggered: %s", command)
                     delay = await run_pass()
                     retry_at = None if delay is None else time.monotonic() + delay
 
@@ -1314,6 +1339,7 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
         except Exception as e:
             logger.exception(f"Error in enricher worker: {str(e)}")
             await asyncio.sleep(5)  # Sleep longer on errors
+    keeping.cancel()
 
 
 def start_enricher(config, db_manager: AsyncEnricherDb) -> Optional[asyncio.Task]:

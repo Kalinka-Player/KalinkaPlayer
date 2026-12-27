@@ -7,6 +7,9 @@
 #include <optional>
 #include <string>
 
+/// Maximum PCM prefix a music reader may carry to prime local convolution.
+inline constexpr uint32_t kMaxMusicHistoryFrames = 4194944;
+
 /// A half-open interval of decoded frames in the original file.
 struct FrameRange {
   uint64_t start;
@@ -124,6 +127,9 @@ struct StreamInfo {
   /// Whether streamSize is only near what will come out, as where a container
   /// states a rounded duration or none and it was reckoned from the bit rate.
   bool sizeEstimated = false;
+  bool music = false;
+  /// Frames before presentation zero. Only the first DSP stage consumes these.
+  uint32_t musicHistoryFrames = 0;
 
   bool operator==(const StreamInfo &other) const = default;
   bool operator!=(const StreamInfo &other) const = default;

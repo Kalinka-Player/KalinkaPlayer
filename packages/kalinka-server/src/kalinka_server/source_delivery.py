@@ -44,7 +44,9 @@ def playable_image(source: TrackSource, renderer: RendererRecord) -> Optional[Di
     return image
 
 
-def unplayable_reason(source: TrackSource, renderer: RendererRecord) -> Optional[str]:
+def unplayable_reason(
+    source: TrackSource, renderer: RendererRecord, *, smb_available: bool = False
+) -> Optional[str]:
     """Why ``renderer`` cannot play ``source``, fit for the user.
 
     @return None when it can, and when there is no telling: a renderer too
@@ -54,7 +56,7 @@ def unplayable_reason(source: TrackSource, renderer: RendererRecord) -> Optional
     if isinstance(source.source, LiveAudioRef) or playable_image(source, renderer):
         return None
     name = renderer.friendly_name or "This renderer"
-    if isinstance(source.source, SmbUrl):
+    if isinstance(source.source, SmbUrl) and not smb_available:
         return f"{name} needs the transcoder to play from a network share, and it is off or not running"
     if renderer.capabilities is None:
         return None
@@ -122,7 +124,7 @@ def _pcm_rate(source: TrackSource) -> Optional[int]:
         codec is None and media_type in (MP4, DASH)
     ):
         return None
-    rate = source.sample_rate
+    rate = source.disc_image.sample_rate_hz if source.disc_image else source.sample_rate
     # Renderers are asked only about multiples of these.
     return rate if rate and (rate % 4000 == 0 or rate % 11025 == 0) else None
 
@@ -153,7 +155,11 @@ def _suits_output(source: TrackSource, renderer: RendererRecord) -> bool:
 
 
 def transcode_output(
-    source: TrackSource, renderer: RendererRecord, settings: TranscodingSettings
+    source: TrackSource,
+    renderer: RendererRecord,
+    settings: TranscodingSettings,
+    *,
+    continuing_pcm: bool = False,
 ) -> Optional[TranscodeOutput]:
     """The conversion ``source`` needs, or None to send it as it is."""
     if (
@@ -164,7 +170,7 @@ def transcode_output(
     ):
         return None
     readable = (
-        unplayable_reason(source, renderer) is None
+        unplayable_reason(source, renderer, smb_available=True) is None
         or repackaged_format(source, renderer) is not None
     )
     if renderer.capabilities is not None and renderer.capabilities.direct:
@@ -173,6 +179,7 @@ def transcode_output(
         settings.mode is TranscodeMode.automatic
         and readable
         and _suits_output(source, renderer)
+        and not (continuing_pcm and canonical_media_type(source.format) in (FLAC, WAV))
     ):
         return None
     chosen = settings.in_effect
@@ -183,6 +190,14 @@ def transcode_output(
     if media_type is None:
         return None
     rate, limit, rates = _output_rates(renderer, chosen, media_type)
+    if (
+        readable
+        and not continuing_pcm
+        and chosen.format.media_type == media_type
+        and _matches_format(source, renderer, media_type)
+        and _keeps_rate(_pcm_rate(source), rate, limit, rates)
+    ):
+        return None
     return TranscodeOutput(
         media_type=media_type,
         sample_rate_hz=rate,
@@ -194,6 +209,24 @@ def transcode_output(
             gain=chosen.dsd_gain_db.value,
         ),
     )
+
+
+def _matches_format(source: TrackSource, renderer: RendererRecord, media_type: str) -> bool:
+    """Compare the file the renderer would read, including a playable CUE image."""
+    direct = playable_image(source, renderer) or source
+    if canonical_media_type(direct.format) != media_type:
+        return False
+    return media_type != OGG or canonical_codec(direct.audio_codec) == "vorbis"
+
+
+def _keeps_rate(
+    own: Optional[int], requested: Optional[int], limit: Optional[int], accepted: tuple[int, ...]
+) -> bool:
+    if accepted and own not in accepted:
+        return False
+    if requested is not None:
+        return requested == own
+    return limit is None or (own is not None and own <= limit)
 
 
 def _unaltered(
@@ -223,11 +256,8 @@ def _applied(source: TrackSource, output: TranscodeOutput) -> TranscodeOutput:
     """``output`` without what makes no difference to ``source``."""
     if canonical_media_type(source.format) not in (DSD, None):
         output = replace(output, dsd=DsdToPcm())
-    own, limit = _pcm_rate(source), output.max_sample_rate_hz
-    if own is None or (output.sample_rates_hz and own not in output.sample_rates_hz):
-        return output
-    if (output.sample_rate_hz or own) == own and (
-        output.sample_rate_hz or limit is None or own <= limit
+    if _keeps_rate(
+        _pcm_rate(source), output.sample_rate_hz, output.max_sample_rate_hz, output.sample_rates_hz
     ):
         return replace(output, sample_rate_hz=None, max_sample_rate_hz=None)
     return output
@@ -239,13 +269,18 @@ def _reads_open_ended_wav(renderer: RendererRecord) -> bool:
     capabilities = renderer.capabilities
     # Renderers learnt both in the same release.
     return capabilities is not None and bool(
-        capabilities.output_rates or capabilities.accepted_rates
+        capabilities.music_pcm or capabilities.output_rates or capabilities.accepted_rates
     )
 
 
 def _format_it_plays(renderer: RendererRecord, preferred: str) -> Optional[str]:
     capabilities = renderer.capabilities
-    if capabilities is None or not capabilities.formats.listed:
+    if capabilities is None:
+        return preferred
+    rates = capabilities.accepted_rates
+    if preferred == OGG and rates and min(rates) > _VORBIS_MAX_RATE:
+        preferred = FLAC
+    if not capabilities.formats.listed:
         return preferred
     return next(
         (
@@ -269,6 +304,11 @@ def _output_rates(
     rate = limit = None
     if chosen.sample_rate is TranscodeRate.output:
         limit = max(played, default=None)
+    elif chosen.sample_rate is TranscodeRate.match_output:
+        if len(played) == 1:
+            rate = played[0]
+        elif played:
+            accepted = tuple(r for r in played if not accepted or r in accepted) or accepted
     elif chosen.sample_rate is not TranscodeRate.source:
         rate = int(chosen.sample_rate.value)
     if media_type == OGG:

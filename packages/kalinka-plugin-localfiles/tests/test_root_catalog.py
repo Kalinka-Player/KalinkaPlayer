@@ -20,7 +20,9 @@ from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_schema import init_db
 from kalinka_plugin_localfiles.enricher.enricher_db import AsyncEnricherDb
 from kalinka_plugin_localfiles.indexer.indexer_db import AsyncIndexerDb
+from kalinka_plugin_localfiles.folder_ids import encode_folder_id
 from kalinka_plugin_localfiles.input_module_db import LocalFilesInputModuleDb
+from kalinka_plugin_localfiles.library_reads import LibraryReads
 from kalinka_plugin_localfiles.localfiles import LocalFilesInputModule
 
 
@@ -115,6 +117,51 @@ def test_root_categories_have_stable_ids_and_page_without_duplicates(module):
     ] == ids(root)
     assert browse(module, "root", limit=0).total == root.total
     assert not browse(module, "root", offset=20).items
+
+
+def test_opening_the_root_takes_no_longer_in_a_larger_library(module):
+    db = module.db_manager
+
+    def instructions():
+        ran = 0
+
+        def step():
+            nonlocal ran
+            ran += 1
+
+        conn = db._get_connection()
+        conn.set_progress_handler(step, 1)
+        conn.close()
+        assert ids(module._browse_root(0, 50))[-2:] == ["recent", "playlists"]
+        return ran
+
+    small = instructions()
+    with sqlite3.connect(db.db_path) as conn:
+        conn.executemany(
+            "INSERT INTO tracks (id,title,album_id,artist_id,file_path,format)"
+            " VALUES (?,?,'zebra','z',?,'flac')",
+            [(f"more{n}", f"More {n}", f"/music/more{n}.flac") for n in range(3000)],
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO library_file (file_id, current_path, first_indexed)"
+            " SELECT id, file_path, 700 FROM tracks"
+        )
+    assert 0 < instructions() < 2 * small
+
+
+def test_a_slow_browse_is_logged_by_its_catalog_without_a_folders_path(module, caplog):
+    caplog.set_level("INFO")
+    module._reads = LibraryReads(slow_s=0)
+    folder = encode_folder_id("/music/private")
+    browse(module, "root")
+    browse(module, f"folder.{folder}")
+    assert "Slow library read: catalog root waited" in caplog.text
+    assert "Slow library read: catalog folder waited" in caplog.text
+    assert not any(
+        folder in record.getMessage()
+        for record in caplog.records
+        if record.name == "library_reads"
+    )
 
 
 def test_root_opens_as_cards_of_its_catalogs(module):

@@ -1893,6 +1893,8 @@ void NativePlayer::fillSnapshot(renderer_pb::StateSnapshot &out) const {
   out.set_playback_state(translated.state());
   out.set_position_ms(translated.position_ms());
   out.set_position_valid(translated.position_valid());
+  if (translated.has_playout())
+    *out.mutable_playout() = translated.playout();
   if (translated.has_error()) {
     *out.mutable_error() = translated.error();
   }
@@ -1984,6 +1986,17 @@ void NativePlayer::fillCapabilities(renderer_pb::Capabilities &out) const {
   if (player_)
     player_->probeUnknownOutput();
   out.set_dsd(settings_.at("output.dsd_mode") != "disabled");
+  out.set_music_pcm(2);
+  out.clear_music_history_by_rate();
+  if (firFilter_ && !direct() && !dsp_->bypassed()) {
+    auto &history = *out.mutable_music_history_by_rate();
+    for (const auto rate : pcmProbeRates()) {
+      if (rate > 768000)
+        break;
+      if (const auto frames = firFilter_->historyBound(rate))
+        history[rate] = frames;
+    }
+  }
   out.set_live_pcm(1);
   for (const unsigned rate : outputRates())
     out.add_output_rates_hz(rate);
