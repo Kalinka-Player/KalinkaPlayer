@@ -100,6 +100,11 @@ def test_recent_card_declares_three_sections_and_filters_in_wire_format(module):
         "recent-artists",
     ]
     assert [s["name"] for s in wire["sections"]] == ["Albums", "Tracks", "Artists"]
+    assert [s["subname"] for s in wire["sections"]] == [
+        "Recently added albums",
+        "Recently added tracks",
+        "Recently added artists",
+    ]
     assert [
         s["catalog"]["preview_config"]["content_type"] for s in wire["sections"]
     ] == ["album", "track", "artist"]
