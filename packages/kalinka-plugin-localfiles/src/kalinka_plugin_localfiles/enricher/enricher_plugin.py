@@ -24,6 +24,17 @@ class EntityEnrichmentError(Exception):
     """
 
 
+class EntityOutageError(EntityEnrichmentError):
+    """What one entity needs is on ``service``, which cannot be reached and
+    which the source does without for the others. The row is asked about again
+    on the outage's schedule, however long that lasts.
+    """
+
+    def __init__(self, service: str, reason: str) -> None:
+        super().__init__(f"{service} is unavailable, and {reason}")
+        self.service = service
+
+
 def raise_musicbrainz_unreachable(error) -> None:
     """Re-raise a ``musicbrainzngs.NetworkError`` as transient. Verdicts
     (400/404/411) arrive as ``ResponseError``; a NetworkError wrapping an

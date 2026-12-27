@@ -19,6 +19,8 @@ from .db_schema import (
 )
 from .enricher.acoustid_keys import STATE_KEY as ACOUSTID_REFUSAL_KEY
 from .enricher.acoustid_keys import AcoustIdRefusal, refusal_on_record
+from .enricher.mb_copy_state import STATE_KEY as MUSICBRAINZ_COPY_KEY
+from .enricher.mb_copy_state import CopyStatus, status_on_record
 from .kept_connections import KeptConnections
 from .play_history import PlayRecord
 from .utils.id_generator import generate_track_id
@@ -1072,13 +1074,19 @@ class LocalFilesInputModuleDb:
 
     def acoustid_refusal(self) -> Optional[AcoustIdRefusal]:
         """Why AcoustID has turned the enricher's lookups away, if it has."""
+        return refusal_on_record(self._enricher_state(ACOUSTID_REFUSAL_KEY))
+
+    def musicbrainz_copy(self) -> Optional[CopyStatus]:
+        """How the local copy of MusicBrainz stands, None without a use for it."""
+        return status_on_record(self._enricher_state(MUSICBRAINZ_COPY_KEY))
+
+    def _enricher_state(self, key: str) -> Optional[str]:
         conn = self._get_connection()
         try:
             row = conn.execute(
-                "SELECT value FROM enricher_state WHERE key = ?",
-                (ACOUSTID_REFUSAL_KEY,),
+                "SELECT value FROM enricher_state WHERE key = ?", (key,)
             ).fetchone()
-            return refusal_on_record(row[0] if row else None)
+            return row[0] if row else None
         except sqlite3.Error:
             return None
         finally:
