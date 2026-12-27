@@ -5,8 +5,9 @@ from __future__ import annotations
 import logging
 import re
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Iterable, Iterator, Mapping, Optional
 
 from flash import write_over_network
 from machine import SERVER_PORT, CommandFailed, Login, Machine, write_card
@@ -16,10 +17,27 @@ logger = logging.getLogger(__name__)
 
 #: The name :meth:`Login.card_settings` gives a box, as the network knows it.
 DEFAULT_ADDRESS = "kalinka-test.local"
+_APART = "kalinka-release-test-apart.service"
 _TARGETS = {
     r"Raspberry Pi (Compute Module )?5": "rpi5-arm64",
     r"Raspberry Pi (Compute Module )?[34]|Raspberry Pi Zero 2": "rpi234-arm64",
 }
+
+
+def apart_unit(networks: Iterable[str], allowed: Iterable[str]) -> str:
+    """A unit that has the box reach nobody in ``networks`` but ``allowed``,
+    from before its network is up until it is stopped. IPv6 goes altogether."""
+    rules = [f"-4 rule %s to {address} lookup main priority 100" for address in allowed]
+    rules += [f"-4 rule %s to {network} unreachable priority 101" for network in networks]
+    rules.append("-6 rule %s unreachable priority 101")
+    # Left over from a start before, a rule would be there twice.
+    start = "".join(f"ExecStart=-/usr/sbin/ip {rule % 'del'}\nExecStart=/usr/sbin/ip {rule % 'add'}\n" for rule in rules)
+    stop = "".join(f"ExecStop=-/usr/sbin/ip {rule % 'del'}\n" for rule in rules)
+    return (
+        "[Unit]\nDescription=Keep this box apart from others during the release test\nDefaultDependencies=no\n"
+        "Before=network-pre.target\nWants=network-pre.target\n\n"
+        f"[Service]\nType=oneshot\nRemainAfterExit=yes\n{start}{stop}\n[Install]\nWantedBy=multi-user.target\n"
+    )
 
 
 def target_of(model: str) -> str:
@@ -77,6 +95,28 @@ class Board(Machine):
             write_over_network(self, prepared)
         finally:
             prepared.unlink(missing_ok=True)
+
+    @contextmanager
+    def apart(self) -> Iterator[None]:
+        """Someone's own streamer may be on this network. Every renderer
+        connects to every server it finds, and a server upgrades them all
+        before itself."""
+        here = self.run("echo ${SSH_CONNECTION%% *}").strip()
+        if ":" in here:
+            raise SystemExit(f"{self.host} is reached over IPv6: name it by its IPv4 address")
+        networks = self.run("ip -4 route show proto kernel scope link | cut -d' ' -f1").split()
+        routers = self.run("ip -4 route show default | sed -n 's/.* via \\([0-9.]*\\).*/\\1/p'").split()
+        resolvers = self.run("sed -n 's/^nameserver \\([0-9.]*\\)$/\\1/p' /etc/resolv.conf").split()
+        try:
+            self.write(f"/etc/systemd/system/{_APART}",
+                       apart_unit(networks, sorted({here, *routers, *resolvers})).encode())
+            self.run(f"systemctl daemon-reload && systemctl enable --now {_APART}")
+            # What was connected before would stay so.
+            self.run("systemctl restart kalinka-renderer.service")
+            yield
+        finally:
+            self.run(f"systemctl disable --now {_APART}; rm -f /etc/systemd/system/{_APART}; systemctl daemon-reload",
+                     check=False)
 
     def listen(self) -> None:
         self._recorder.start()

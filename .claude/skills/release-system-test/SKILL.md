@@ -50,7 +50,9 @@ Run it in the background with its output in a file. Add `--acoustid-app-key <fil
 It needs no one at the Pi: the board is recognised, writes its own card and is listened to over the network. Don't hand the user steps the tool does.
 
 - **It erases the Pi's card.** Name the address and the board, and get a yes for that Pi before the first run in a conversation. A box that lacks the test's login is refused; never work around that.
+- **With `--as-found` nothing is written to its card**: the installation it has is used and upgraded, and the new image is not tested. Use it when the user wants the upgrade without re-flashing. Afterwards the Pi keeps the candidate and the test's music and settings, plays into the loopback device and holds a made-up AcoustID key. Say so, and offer to undo it.
 - **If it says the Pi does not answer to the test's login**, the Pi has not been introduced. Run `run.py card` and tell the user to copy the one file it names onto the card's boot partition and start the Pi. That is needed once.
+- **Other streamers on the network stay out of it.** While a stage runs, the Pi reaches only this computer, the router and the internet. If the upgrade stops because another device's renderer is connected, find out why it got through; never upgrade past it, as that device would be upgraded too.
 - **There is no baseline on a Pi.** Look for a failure in the report of a run on virtual machines before calling it a regression.
 - **If it stopped while the card was being written**, the Pi still answers from memory. Tell the user to leave it switched on, and run `seed` or `fresh` again, whichever it was. Only a Pi that lost its power meanwhile needs a card written by hand.
 

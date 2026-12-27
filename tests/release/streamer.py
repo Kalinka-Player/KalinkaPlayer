@@ -15,6 +15,7 @@ _LIBRARY_TIMEOUT_S = 900.0
 #: The embedder's first look at its queue comes 300 s after it starts.
 _RETRY_AFTER_S = 360.0
 _EMBED_TIMEOUT_S = 1800.0
+_ENRICHMENT_TIMEOUT_S = 1800.0
 _EVERYTHING = 500
 
 
@@ -39,6 +40,12 @@ class Streamer(ServerApi):
         """The renderer on the streamer itself, once it has connected."""
         renderers = self.get("/renderer/list")["renderers"]
         return next((r for r in renderers if r["local"] and r["status"] == "connected"), None)
+
+    def visiting_renderers(self) -> list[str]:
+        """The names of the devices elsewhere that have connected their renderer to this streamer."""
+        renderers = self.get("/renderer/list")["renderers"]
+        return [r["friendly_name"] or r["renderer_id"] for r in renderers
+                if r["kind"] == "native" and not r["local"] and r["status"] == "connected"]
 
     def await_own_renderer(self, timeout: float = 120.0) -> dict[str, Any]:
         wait_until(lambda: self.own_renderer() is not None, timeout=timeout, what="the streamer's renderer to connect")
@@ -102,7 +109,8 @@ class Streamer(ServerApi):
 
     def await_smart_search(self, *, retried: bool = False) -> None:
         """Wait until every track has been listened to for Smart Search. The
-        other half, which reads the tracks' details, waits for enrichment.
+        other half, which reads the tracks' details, comes with
+        :meth:`await_enrichment`.
 
         @param retried Also give the server the time it takes before it tries
         again what an earlier version could not listen to.
@@ -118,3 +126,23 @@ class Streamer(ServerApi):
 
         wait_until(listened, timeout=_EMBED_TIMEOUT_S, interval=5.0,
                    what="Smart Search to analyse the library", progress=lambda: describe_stage(stage()))
+
+    def musicbrainz_status(self) -> str:
+        """What the settings page says about the local copy of MusicBrainz."""
+        return self.settings()[f"input_modules.{SOURCE}.musicbrainz.status_view"]
+
+    def await_enrichment(self) -> None:
+        """Wait until the local copy of MusicBrainz is in use, everything has
+        been looked up and Smart Search has read what was found."""
+        def settled() -> bool:
+            status = self.indexer_status()
+            return (self.musicbrainz_status().startswith("**Ready**")
+                    and all(stage_settled(status.get(name)) for name in ("enrichment", "clap_text"))
+                    and status["clap_text"]["total"] > 0)
+
+        def progress() -> str:
+            status = self.indexer_status()
+            return (f"{self.musicbrainz_status()} Looked up: {describe_stage(status.get('enrichment'))}."
+                    f" Read: {describe_stage(status.get('clap_text'))}")
+
+        wait_until(settled, timeout=_ENRICHMENT_TIMEOUT_S, interval=3.0, what="the library to be looked up", progress=progress)

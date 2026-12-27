@@ -17,9 +17,10 @@ import signal
 import socket
 import subprocess
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Callable, Mapping, Optional
+from typing import IO, Callable, Iterator, Mapping, Optional
 
 import httpx
 
@@ -218,6 +219,12 @@ class Machine:
 
     def listen(self) -> None:
         """Have :attr:`sound` hear what the box plays from here on, if anything can."""
+
+    @contextmanager
+    def apart(self) -> Iterator[None]:
+        """Keep the box and the Kalinka devices around it from reaching each
+        other for the length of the block. A virtual machine has none around it."""
+        yield
 
     def stop(self) -> None:
         """Leave the box as someone's to use again, or switched off if this started it."""

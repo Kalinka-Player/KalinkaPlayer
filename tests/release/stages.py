@@ -26,6 +26,7 @@ from checking import run_checks
 from compare import new_faults
 from image import build_board_image, build_image
 from machine import CARD_SETTINGS, Login, Machine, first_boot
+from musicbrainz import publish_copy
 from owner import Belongings
 from published import published_image
 from release_host import ReleaseHost
@@ -109,6 +110,10 @@ class Workspace:
         return built
 
     @property
+    def musicbrainz(self) -> Path:
+        return self.root / "musicbrainz"
+
+    @property
     def baseline_version(self) -> Path:
         return self.root / "baseline-version"
 
@@ -181,6 +186,7 @@ class Bench:
         self._share = SambaShare(w.share, free_port(), name)
         self._share.start()
         self._resources.callback(self._share.stop)
+        self._musicbrainz = publish_copy(w.musicbrainz, w.music, w.share)
         return self
 
     def __exit__(self, *exc_info) -> None:
@@ -190,7 +196,7 @@ class Bench:
         """A host of its own for each stage: one that has not released the candidate yet."""
         w = self._workspace
         return ReleaseHost(self._candidate, self._checkout, w.root, CACHE / "upstream",
-                           promote_installer=self._options.promote_installer)
+                           promote_installer=self._options.promote_installer, musicbrainz=self._musicbrainz)
 
     @contextmanager
     def _connected(self, machine: Machine, *, released: bool = False) -> Iterator[tuple[ReleaseHost, Streamer]]:
@@ -200,7 +206,7 @@ class Bench:
             if released:
                 host.publish()
             machine.open_tunnel(owner.SHARE_PORT, self._share.port)
-            with host.answering(machine):
+            with machine.apart(), host.answering(machine):
                 yield host, Streamer(machine.base_url)
 
     @contextmanager
@@ -330,6 +336,8 @@ class Bench:
             build_image(host.candidate, self._checkout, host, self._published_image(), w.image(target), self._login)
 
     def fresh(self) -> None:
+        if not self._boxes.takes_images:
+            raise SystemExit("this box is tested as it was found: a new image is not written to it")
         w = self._workspace
         self._begin(FRESH, RESTORED)
         with self._first_started("fresh", w.built_image(self._boxes.target), restoring=True) as (machine, _):

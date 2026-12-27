@@ -61,6 +61,9 @@ def upgrade_through_kalinka(machine: Machine, streamer: Streamer, host: ReleaseH
                progress=lambda: str(streamer.get("/server/update")))
     streamer.await_own_renderer()
     offer = streamer.get("/server/update")
+    visiting = streamer.visiting_renderers()
+    if visiting:
+        raise RuntimeError(f"{', '.join(visiting)} would be upgraded as well: keep other devices away from this box")
     wrong = streamer.raw("PUT", "/server/upgrade", json={"version": "999.0.0"}).status_code
 
     since = machine.run("date '+%Y-%m-%d %H:%M:%S'").strip()

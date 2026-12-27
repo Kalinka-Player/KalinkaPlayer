@@ -69,6 +69,9 @@ class CopyBuilder:
         self._db.commit()
         self._db.close()
 
+    def genre(self, number, name):
+        self._db.execute("INSERT INTO genre VALUES (?, ?)", (number, name))
+
     def damage_records(self):
         """Cut the end off every release group's record."""
         self._db.execute("UPDATE rg SET data = substr(data, 1, length(data) - 9)")

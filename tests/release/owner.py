@@ -30,7 +30,7 @@ SETTINGS: dict[str, Any] = {
     "input_modules.localfiles.daily_rescan": False,
     "input_modules.localfiles.ai_search.enabled": True,
     "input_modules.localfiles.ai_search.mood.weight": 0.5,
-    # Left out of this test for now: how long it takes depends on MusicBrainz's day.
+    # Before 5.28.0 how long it takes depends on MusicBrainz's day. check_6_enrichment.py switches it on.
     "input_modules.localfiles.enricher.enabled": False,
     "input_modules.localfiles.enricher.concurrency": 4,
     "input_modules.localfiles.enricher.plugins.deezer.enabled": False,

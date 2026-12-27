@@ -18,6 +18,8 @@ class Boxes(ABC):
     target: str
     #: Whether a box can be had again as a stage left it, after others have changed it.
     keeps_states: bool
+    #: Whether an image can be put on them.
+    takes_images: bool
 
     @abstractmethod
     def new(self, name: str, image: Path, files: Mapping[str, bytes]) -> Machine:
@@ -31,6 +33,7 @@ class Boxes(ABC):
 class VirtualBoxes(Boxes):
     target = "amd64"
     keeps_states = True
+    takes_images = True
 
     def __init__(self, disks: Path, login: Login) -> None:
         self._disks = disks
@@ -50,6 +53,7 @@ class VirtualBoxes(Boxes):
 
 class OneBoard(Boxes):
     keeps_states = False
+    takes_images = True
 
     def __init__(self, board: Board) -> None:
         self._board = board
@@ -60,4 +64,15 @@ class OneBoard(Boxes):
         return self._board
 
     def again(self, name: str, left_as: str) -> Machine:
+        return self._board
+
+
+class BoardAsFound(OneBoard):
+    """A Raspberry Pi with the installation it has: used and upgraded, and
+    never written an image to. It is to be as new, as the checks count what
+    its library holds."""
+
+    takes_images = False
+
+    def new(self, name: str, image: Path, files: Mapping[str, bytes]) -> Machine:
         return self._board

@@ -1,11 +1,12 @@
-"""GitHub and kalinkaplayer.com as a streamer sees them, the moment the
-candidate has been released.
+"""GitHub, kalinkaplayer.com and MusicBrainz as a streamer sees them, the
+moment the candidate has been released.
 
 A streamer under test resolves those names to this server. It hands on what
 the real sites say, with the candidate's releases put first once they are
 :meth:`published <ReleaseHost.publish>`: so the box is offered the update,
 fetches the installer and picks its packages exactly as every user's will,
-and nobody else is offered anything.
+and nobody else is offered anything. The copy of MusicBrainz it offers is the
+test's own, and musicbrainz.org is down.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import http.server
+import io
 import json
 import logging
 import re
@@ -25,6 +27,7 @@ import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from email.message import Message
 from pathlib import Path
 from typing import Iterator, Optional
 from urllib.parse import unquote, urlsplit
@@ -32,13 +35,21 @@ from xml.sax.saxutils import escape
 
 from candidate import Candidate, CandidateRelease
 from machine import Machine
+from musicbrainz import SNAPSHOT_REPO, MusicBrainzCopy
 from trains import PLAYER_REPO
 
 logger = logging.getLogger(__name__)
 
-HOSTS = ("github.com", "api.github.com", "raw.githubusercontent.com", "kalinkaplayer.com")
+#: Down for as long as a box is sent here, as it often is: what the box looks up has to come from its own copy.
+MUSICBRAINZ = "musicbrainz.org"
+HOSTS = ("github.com", "api.github.com", "raw.githubusercontent.com", "kalinkaplayer.com", MUSICBRAINZ)
 _INSTALLERS = {"/install.sh": "install-release.sh", "/install-renderer.sh": "install-renderer.sh"}
 _CERTIFICATE_DAYS = "30"
+# Python has refused a certificate without its authority's identifier since 3.13.
+_EXTENSIONS = (
+    "basicConstraints=critical,CA:FALSE\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n"
+    "subjectAltName=" + ",".join(f"DNS:{host}" for host in HOSTS) + "\n"
+)
 _LONGEST_RUN_S = 2 * 86400
 _CHUNK = 1 << 20
 _FRESH_FOR_S = 600.0
@@ -55,24 +66,22 @@ class Certificates:
         self.authority = directory / "ca.crt"
         self.certificate = directory / "hosts.crt"
         self.key = directory / "hosts.key"
+        self._names = directory / "hosts.ext"
         if not self._lasts():
             self._create(directory)
 
     def _lasts(self) -> bool:
-        """Whether there is a certificate, good for longer than a run takes."""
-        return self.certificate.exists() and subprocess.run(
+        """Whether there is a certificate for every host, good for longer than a run takes."""
+        if not self.certificate.exists() or self._names.read_text() != _EXTENSIONS:
+            return False
+        return subprocess.run(
             ["openssl", "x509", "-checkend", str(_LONGEST_RUN_S), "-noout", "-in", str(self.certificate)],
             capture_output=True,
         ).returncode == 0
 
     def _create(self, directory: Path) -> None:
         authority_key, request = directory / "ca.key", directory / "hosts.csr"
-        names = directory / "hosts.ext"
-        # Python has refused a certificate without its authority's identifier since 3.13.
-        names.write_text(
-            "basicConstraints=critical,CA:FALSE\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n"
-            "subjectAltName=" + ",".join(f"DNS:{host}" for host in HOSTS) + "\n"
-        )
+        self._names.write_text(_EXTENSIONS)
         new_key = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"]
         for command in (
             ["req", "-x509", *new_key, "-days", _CERTIFICATE_DAYS, "-subj", "/CN=Kalinka release test",
@@ -80,7 +89,7 @@ class Certificates:
              "-keyout", str(authority_key), "-out", str(self.authority)],
             ["req", *new_key, "-subj", "/CN=github.com", "-keyout", str(self.key), "-out", str(request)],
             ["x509", "-req", "-in", str(request), "-CA", str(self.authority), "-CAkey", str(authority_key),
-             "-days", _CERTIFICATE_DAYS, "-extfile", str(names), "-out", str(self.certificate)],
+             "-days", _CERTIFICATE_DAYS, "-extfile", str(self._names), "-out", str(self.certificate)],
         ):
             subprocess.run(["openssl", *command], check=True, capture_output=True)
 
@@ -185,11 +194,13 @@ class ReleaseHost:
     @param promote_installer Whether the website serves the candidate's
         installer. Until someone promotes it after a release, users upgrade
         with the one published before.
+    @param musicbrainz The copy of MusicBrainz a streamer finds published.
     """
 
     def __init__(self, candidate: Candidate, checkout: Path, state: Path, cache: Path, *,
-                 promote_installer: bool = True) -> None:
+                 musicbrainz: MusicBrainzCopy, promote_installer: bool = True) -> None:
         self.candidate = candidate
+        self.musicbrainz = musicbrainz
         self.certificates = Certificates(state / "certificates")
         self.log = state / "release-host.jsonl"
         self._checkout = checkout
@@ -270,10 +281,15 @@ class ReleaseHost:
 
     def answer(self, host: str, target: str) -> tuple[bytes | Path, str, str]:
         """What ``host`` says to a GET of ``target``: the body, its type, and
-        whether the ``candidate`` or the ``published`` site it came from."""
+        whether it is the ``candidate``'s, the ``test``'s own or what the
+        ``published`` site says."""
         url = f"https://{host}{target}"
         parts = [unquote(part) for part in urlsplit(target).path.split("/")[1:]]
         repo = "/".join(parts[:2])
+        if host == MUSICBRAINZ:
+            raise urllib.error.HTTPError(url, 503, "Service Unavailable", Message(), io.BytesIO(b"down for the test"))
+        if host == "github.com" and repo == SNAPSHOT_REPO:
+            return self.musicbrainz.file(parts[-1]), "application/octet-stream", "test"
         if host == "github.com" and parts[2:] == ["releases.atom"]:
             feed = self._upstream.text(url).decode()
             releases = self._releases(repo)
@@ -339,7 +355,7 @@ class ReleaseHost:
 
             def _respond(self, send_body: bool) -> None:
                 host = (self.headers.get("Host") or "").split(":")[0].lower()
-                origin = "published"
+                origin = "test" if host == MUSICBRAINZ else "published"
                 try:
                     if host not in HOSTS:
                         raise FileNotFoundError(f"this host does not stand in for {host!r}")

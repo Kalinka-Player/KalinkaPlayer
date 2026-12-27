@@ -6,12 +6,13 @@ import hashlib
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import flash
 from board import Board, target_of
-from boxes import OneBoard, VirtualBoxes
+from boxes import BoardAsFound, OneBoard, VirtualBoxes
 from machine import CommandFailed, Login, boot_partition_offset, write_card
 from run import DEFAULT_BOARD_WORK, DEFAULT_WORK, _arguments, _stages
 from stages import Bench, Options, Workspace
@@ -187,6 +188,47 @@ def test_the_renderer_asks_for_the_rates_only_once_they_are_those_recorded(tmp_p
     assert board.done == ["stop recording", "reboot", "record", "systemctl restart kalinka-renderer.service"]
 
 
+class _OnSomeonesNetwork(Board):
+    def __init__(self, folder: Path, here: str = "10.0.0.2") -> None:
+        super().__init__("box", Login(folder / "key", "secret"), folder)
+        self.done: list[str] = []
+        self.files: dict[str, str] = {}
+        self._answers = {"echo ${SSH": here, "ip -4 route show proto": "10.0.0.0/24\n", "ip -4 route show default": "10.0.0.1\n",
+                         "sed -n 's/^nameserver": "10.0.0.1\n9.9.9.9\n"}
+
+    def run(self, command: str, **_) -> str:
+        self.done.append(command)
+        return next((answer for start, answer in self._answers.items() if command.startswith(start)), "")
+
+    def write(self, path: str, content: bytes, mode: str = "644") -> None:
+        self.files[path] = content.decode()
+
+
+def test_a_board_is_kept_apart_from_the_streamers_around_it(tmp_path: Path):
+    board = _OnSomeonesNetwork(tmp_path)
+    with pytest.raises(RuntimeError):
+        with board.apart():
+            (unit,) = board.files.values()
+            assert board.done[-1] == "systemctl restart kalinka-renderer.service"
+            raise RuntimeError("a stage failed")
+    added = [line.split("ip ", 1)[1] for line in unit.splitlines() if line.startswith("ExecStart=/")]
+    assert added == [
+        "-4 rule add to 10.0.0.1 lookup main priority 100", "-4 rule add to 10.0.0.2 lookup main priority 100",
+        "-4 rule add to 9.9.9.9 lookup main priority 100", "-4 rule add to 10.0.0.0/24 unreachable priority 101",
+        "-6 rule add unreachable priority 101",
+    ]
+    assert unit.count("ExecStop=-") == len(added)
+    assert board.done[-1].startswith("systemctl disable --now kalinka-release-test-apart.service")
+
+
+def test_a_board_reached_in_a_way_that_would_be_cut_is_left_alone(tmp_path: Path):
+    board = _OnSomeonesNetwork(tmp_path, here="fe80::1")
+    with pytest.raises(SystemExit, match="IPv4"):
+        with board.apart():
+            pytest.fail("the connection was cut")
+    assert not board.files
+
+
 @pytest.fixture
 def boxes(tmp_path: Path) -> OneBoard:
     board = Board("box", Login(tmp_path / "key", "secret"), tmp_path / "board")
@@ -198,6 +240,25 @@ def test_everything_but_the_baseline_runs_on_one_card(tmp_path: Path, boxes: One
     assert _stages(["all"], boxes) == ["build", "seed", "upgrade", "image", "fresh"]
     assert "baseline" in _stages(["all"], VirtualBoxes(tmp_path, Login(tmp_path / "key", "secret")))
     assert _stages(["fresh", "seed"], boxes) == ["seed", "fresh"]
+
+
+def test_a_board_as_found_is_never_written_to(tmp_path: Path, monkeypatch):
+    board = Board("box", Login(tmp_path / "key", "secret"), tmp_path / "board")
+    board._target = "rpi5-arm64"
+    monkeypatch.setattr(Board, "install", lambda *_: pytest.fail("its card was written"))
+    boxes = BoardAsFound(board)
+    assert boxes.new("published", tmp_path / "published.img", {}) is board
+    assert _stages(["all"], boxes) == ["build", "seed", "upgrade"]
+    monkeypatch.setattr(Workspace, "load_candidate", lambda _: SimpleNamespace(arch="arm64"))
+    bench = Bench(Workspace(tmp_path), Options("v1"), tmp_path, Login(tmp_path / "key", "secret"), boxes)
+    with pytest.raises(SystemExit, match="as it was found"):
+        bench.fresh()
+
+
+def test_only_a_named_board_can_be_taken_as_found():
+    assert _arguments(["all", "--box", "--as-found"]).as_found
+    with pytest.raises(SystemExit):
+        _arguments(["all", "--as-found"])
 
 
 def test_a_board_does_not_take_the_virtual_machines_folder(tmp_path: Path):

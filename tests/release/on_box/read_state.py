@@ -16,6 +16,8 @@ from pathlib import Path
 
 STATE_DIR = Path("/var/lib/kalinka")
 CONFIG = Path("/etc/kalinka/kalinka_conf.cfg")
+#: Downloaded, 2.2 GB as published, and nobody's own data.
+MUSICBRAINZ_COPY = "musicbrainz.db"
 
 
 def load_vector_tables(connection):
@@ -98,7 +100,7 @@ def main():
         {
             "server_id": salt,
             "databases": {str(path.relative_to(STATE_DIR)): read_database(path)
-                          for path in sorted(STATE_DIR.rglob("*.db"))},
+                          for path in sorted(STATE_DIR.rglob("*.db")) if path.name != MUSICBRAINZ_COPY},
             "settings": read_saved_settings(salt),
             "files": files,
         },

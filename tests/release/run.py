@@ -31,9 +31,11 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 sys.path[:0] = [str(HERE), str(HERE.parent / "harness"), str(HERE.parent / "system")]
 sys.path[:0] = [str(path) for path in sorted(REPO_ROOT.glob("packages/kalinka-*/src"))]
+# The plugin's own tests know how a copy of MusicBrainz is laid out.
+sys.path.append(str(REPO_ROOT / "packages/kalinka-plugin-localfiles/tests"))
 
 from board import DEFAULT_ADDRESS, Board  # noqa: E402
-from boxes import Boxes, OneBoard, VirtualBoxes  # noqa: E402
+from boxes import BoardAsFound, Boxes, OneBoard, VirtualBoxes  # noqa: E402
 from candidate import Builder, find_checkouts  # noqa: E402
 from machine import CARD_SETTINGS, Login  # noqa: E402
 from stages import Bench, Options, Workspace  # noqa: E402
@@ -78,8 +80,12 @@ def _arguments(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--box", metavar="ADDRESS", nargs="?", const=DEFAULT_ADDRESS,
                         help="run on this Raspberry Pi instead of virtual machines, ERASING ITS CARD"
                              f" (default: {DEFAULT_ADDRESS})")
+    parser.add_argument("--as-found", action="store_true",
+                        help="with --box: upgrade the installation it has, and never write to its card")
     parser.add_argument("-k", dest="only", metavar="EXPRESSION", help="only the checks pytest selects by this")
     arguments = parser.parse_args(argv)
+    if arguments.as_found and not arguments.box:
+        parser.error("--as-found is about a Raspberry Pi: name it with --box")
     if arguments.work is None:
         arguments.work = DEFAULT_BOARD_WORK if arguments.box else DEFAULT_WORK
     return arguments
@@ -88,7 +94,8 @@ def _arguments(argv: Optional[list[str]] = None) -> argparse.Namespace:
 def _stages(named: list[str], boxes: Boxes) -> list[str]:
     """The stages to run, in their order. A box with one card has no baseline to spare."""
     if "all" in named:
-        return [stage for stage in STAGES if stage != "baseline" or boxes.keeps_states]
+        left_out = {*(() if boxes.keeps_states else ("baseline",)), *(() if boxes.takes_images else ("image", "fresh"))}
+        return [stage for stage in STAGES if stage not in left_out]
     return [stage for stage in STAGES if stage in named]
 
 
@@ -126,7 +133,7 @@ def main() -> int:
         login = Login.create(BOARD_ACCESS / "login")
         board = Board(arguments.box, login, workspace.root / "board")
         board.let_in()
-        boxes: Boxes = OneBoard(board)
+        boxes: Boxes = BoardAsFound(board) if arguments.as_found else OneBoard(board)
         logger.info("%s runs %s", arguments.box, board.target)
     else:
         login = Login.create(workspace.root / "login")

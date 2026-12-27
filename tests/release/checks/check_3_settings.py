@@ -94,6 +94,15 @@ def test_the_old_acoustid_key_is_kept(subject: Subject):
     assert subject.after["settings"].get(f"{_ACOUSTID}.api_key"), "the key is not saved any more"
 
 
+@pytest.mark.item("S9", "AcoustID offers to connect an account, in a build with the application key")
+@pytest.mark.since("5.28.0")
+def test_acoustid_offers_an_account(subject: Subject, streamer: Streamer):
+    if not subject.candidate.acoustid_key:
+        pytest.skip("this candidate was built without AcoustID's application key")
+    offered = streamer.get("/server/config")["enum_options"][f"{_ACOUSTID}.account"]
+    assert "Connect to AcoustID" in [option["label"] for option in offered]
+
+
 @pytest.mark.item("S8", "A setting saved now is used, and is still there after the server restarts")
 def test_a_setting_can_still_be_saved(subject: Subject, streamer: Streamer):
     path = "base_config.queue.tracks_per_source"
