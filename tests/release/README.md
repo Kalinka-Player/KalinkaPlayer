@@ -34,7 +34,7 @@ On virtual machines every state is a disk of its own, so a stage can be run agai
 | `run.py upgrade` | Upgrades it through Kalinka's own update and checks it |
 | `run.py image` | Builds the candidate's PC image with the release's own image build |
 | `run.py fresh` | Starts that image, checks it, restores the old box's backup and checks again |
-| `run.py report` | Writes the report again from the results kept |
+| `run.py report` | Writes the report again from the results kept, without a box |
 
 `-k <expression>` runs only the checks pytest selects by it, for example `run.py upgrade -k share`. The other checks of that stage keep the result they had.
 
@@ -55,13 +55,13 @@ That runs the same test on a Pi 3, 4, 5 or Zero 2 W set aside for it, with nobod
 1. Run `run.py card`. It names a `custom.toml`.
 2. Copy that file onto the card's boot partition, put the card back and start the Pi.
 
-From then on the Pi answers as `kalinka-test.local`; give another address as `--box <address>`. The login stays in `~/.local/share/kalinka-release-test`, and every image the test writes gets it too. A box that does not know this login is never written to.
+From then on the Pi answers as `kalinka-test.local`; give another address as `--box <address>`. The login stays in `~/.local/share/kalinka-release-test`, and every image the test writes gets it too. A box that does not know this login is never written to, whatever other keys you have for it. Keys already on it stay.
 
 **To upgrade the installation a Pi has**, add `--as-found`. Nothing is written to its card: it gets the test's music and settings, is upgraded through Kalinka's own update and is checked. The new image is not tested. Use it on an installation nobody has set up yet, as the checks count what the library holds.
 
 What is different from the virtual machines:
 
-- **Other Kalinka devices:** every renderer connects to every server on its network, and a server upgrades them all before itself. So while a stage runs, the Pi reaches only this computer, the router and the internet, and no phone or other streamer reaches the Pi. The upgrade is not started while someone else's renderer is connected. If this computer goes down in the middle of a stage, the Pi stays apart until the next stage ends or `systemctl disable --now kalinka-release-test-apart` is run on it.
+- **Other Kalinka devices:** every renderer connects to every server on its network, and a server upgrades them all before itself. So while a stage runs, the Pi reaches only this computer, the router and the internet, and no phone or other streamer reaches the Pi. The stage does not start unless the Pi's own routing confirms that. The upgrade is not started while someone else's renderer is connected. If this computer goes down in the middle of a stage, the Pi stays apart until the next stage ends or `systemctl disable --now kalinka-release-test-apart` is run on it.
 - **Writing the card:** `flash.py` moves what it needs into memory, shuts the old system's filesystems down, writes the image over SSH and reads it back. A lost connection is waited for. If the test gives up, leave the Pi switched on and run the stage again: it still answers from memory. If the power goes meanwhile, write a card by hand and introduce the Pi again.
 - **Sound:** the renderer plays into ALSA's loopback device, which is recorded over SSH. No DAC is needed, and none is tested. The device takes 44.1 kHz only, so the server converts everything else.
 - **No baseline:** the Pi has one card, and the checks change it. Compare with a run on virtual machines to tell a known fault from a new one. To run `upgrade` again, run `seed` first.

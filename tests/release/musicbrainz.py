@@ -3,7 +3,6 @@ the published one, small, and knowing exactly the test's own music."""
 
 from __future__ import annotations
 
-import itertools
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +18,8 @@ from mb_published import write_publication
 SNAPSHOT_REPO = "Kalinka-Player/musicbrainz-snapshot"
 #: No published copy is this old, so what a streamer says it uses tells which it got.
 VERSION = "2000-01-01"
+#: Where a streamer keeps the copy it downloaded.
+ON_BOX = "/var/lib/kalinka/musicbrainz.db"
 #: What the copy calls the albums whose files name no genre.
 GENRE = "classical"
 
@@ -51,6 +52,8 @@ class MusicBrainzCopy:
     folder: Path
     artist_ids: dict[str, str]
     release_ids: dict[str, str]
+    #: By the titles of the album and the track.
+    recording_ids: dict[tuple[str, str], str]
 
     @property
     def parts(self) -> set[str]:
@@ -76,13 +79,14 @@ def publish_copy(folder: Path, music: Path, share: Path) -> MusicBrainzCopy:
     builder = CopyBuilder(whole, version=VERSION)
     builder.genre(_GENRE_NUMBER, GENRE)
     credits = {name: builder.artist(number, name) for number, name in enumerate(names, start=1)}
-    recordings = itertools.count(_RECORDINGS_FROM)
+    recordings = {(album.title, track.title): number for number, (album, track) in enumerate(
+        ((album, track) for album in albums for track in album.tracks), start=_RECORDINGS_FROM)}
     for number, album in enumerate(albums, start=1):
         builder.group(
             number + _RELEASES_FROM // 2, album.title, credits[album.artist],
             [{"number": number + _RELEASES_FROM, "date": (album.year,),
-              "tracks": [(track.disc, track.number, next(recordings), track.title, track.seconds, credits[track.artist])
-                         for track in album.tracks]}],
+              "tracks": [(track.disc, track.number, recordings[album.title, track.title], track.title, track.seconds,
+                          credits[track.artist]) for track in album.tracks]}],
             genres=() if album.names_genre else (_GENRE_NUMBER,),
         )
     builder.close()
@@ -92,6 +96,7 @@ def publish_copy(folder: Path, music: Path, share: Path) -> MusicBrainzCopy:
         folder,
         {name: mbid(number) for number, name in enumerate(names, start=1)},
         {album.title: mbid(number + _RELEASES_FROM) for number, album in enumerate(albums, start=1)},
+        {titles: mbid(number) for titles, number in recordings.items()},
     )
 
 

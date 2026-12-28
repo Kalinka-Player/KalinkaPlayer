@@ -228,7 +228,8 @@ class ReleaseHost:
         self._published = True
 
     def requests(self) -> list[dict]:
-        """Everything asked of this host, oldest first, and who answered it."""
+        """Everything asked of this host and those before it in the same
+        folder, oldest first, and who answered it."""
         if not self.log.exists():
             return []
         return [json.loads(line) for line in self.log.read_text().splitlines()]
@@ -334,8 +335,8 @@ class ReleaseHost:
                     return json.dumps(release_document(release)).encode(), "application/json", "candidate"
         return self._upstream.text(url), "application/json", "published"
 
-    def _record(self, host: str, target: str, status: int, origin: str) -> None:
-        entry = {"time": datetime.now().isoformat(timespec="seconds"), "host": host,
+    def _record(self, method: str, host: str, target: str, status: int, origin: str) -> None:
+        entry = {"time": datetime.now().isoformat(timespec="seconds"), "method": method, "host": host,
                  # Without its query, which could name a token.
                  "path": urlsplit(target).path, "status": status, "from": origin}
         with self._log_lock, self.log.open("a") as log:
@@ -368,7 +369,7 @@ class ReleaseHost:
                 except (OSError, http.client.HTTPException, ValueError) as error:
                     logger.warning("could not answer %s for %s: %r", self.path, host, error)
                     body, content_type, status = repr(error).encode(), "text/plain", 502
-                outer._record(host, self.path, status, origin)
+                outer._record(self.command, host, self.path, status, origin)
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 size = body.stat().st_size if isinstance(body, Path) else len(body)

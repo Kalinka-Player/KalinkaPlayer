@@ -45,9 +45,15 @@ def test_the_published_parts_make_a_database_of_the_test_s_music(copy: musicbrai
 
 
 def test_nothing_goes_by_the_id_of_something_else(copy: musicbrainz.MusicBrainzCopy):
-    ids = [*copy.artist_ids.values(), *copy.release_ids.values()]
+    ids = [*copy.artist_ids.values(), *copy.release_ids.values(), *copy.recording_ids.values()]
     groups = [mbid(number + 1000) for number in range(1, len(copy.release_ids) + 1)]
     assert len({*ids, *groups}) == len(ids) + len(groups)
+
+
+def test_every_track_has_a_recording_of_its_own(copy: musicbrainz.MusicBrainzCopy):
+    titles = {(tone.album, tone.title) for tone in library.TONES} | {
+        (library.CUE_ALBUM, title) for title in library.CUE_TITLES}
+    assert set(copy.recording_ids) == titles | {("On the streamer", "Aria"), ("On the share", "Aria")}
 
 
 def test_only_what_is_published_is_handed_out(copy: musicbrainz.MusicBrainzCopy, tmp_path: Path):

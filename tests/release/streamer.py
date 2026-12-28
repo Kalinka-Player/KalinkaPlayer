@@ -29,6 +29,12 @@ class Streamer(ServerApi):
             # The names only: a value may be a password.
             raise RuntimeError(f"saving {sorted(changes)} was refused: {response.status_code} {response.text[:500]}")
 
+    def objections(self, changes: Mapping[str, Any]) -> list[str]:
+        """What saving these settings would be answered with. Nothing is saved."""
+        response = self.raw("POST", "/server/config/validate", json={"changes": dict(changes)})
+        response.raise_for_status()
+        return [issue["message"] for issue in response.json()["issues"]]
+
     def settings(self) -> dict[str, Any]:
         return self.get("/server/config")["values"]
 

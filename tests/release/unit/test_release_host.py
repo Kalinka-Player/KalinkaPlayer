@@ -73,7 +73,7 @@ def host(tmp_path: Path, checkout: Path, candidate: Candidate, monkeypatch) -> R
     (copy / "manifest.json").write_text("{}")
     (copy / "p0").write_bytes(b"part")
     return ReleaseHost(candidate, checkout, tmp_path / "state", tmp_path / "cache",
-                       musicbrainz=MusicBrainzCopy(copy, {}, {}))
+                       musicbrainz=MusicBrainzCopy(copy, {}, {}, {}))
 
 
 def _titles(feed: bytes) -> list[str]:

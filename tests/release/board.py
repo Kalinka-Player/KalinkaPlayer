@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterable, Iterator, Mapping, Optional
+from typing import Collection, Iterable, Iterator, Mapping, Optional
 
 from flash import write_over_network
 from machine import SERVER_PORT, CommandFailed, Login, Machine, write_card
@@ -18,6 +19,8 @@ logger = logging.getLogger(__name__)
 #: The name :meth:`Login.card_settings` gives a box, as the network knows it.
 DEFAULT_ADDRESS = "kalinka-test.local"
 _APART = "kalinka-release-test-apart.service"
+#: Where someone's network can be, also behind a router.
+_PRIVATE = ("10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16")
 _TARGETS = {
     r"Raspberry Pi (Compute Module )?5": "rpi5-arm64",
     r"Raspberry Pi (Compute Module )?[34]|Raspberry Pi Zero 2": "rpi234-arm64",
@@ -38,6 +41,12 @@ def apart_unit(networks: Iterable[str], allowed: Iterable[str]) -> str:
         "Before=network-pre.target\nWants=network-pre.target\n\n"
         f"[Service]\nType=oneshot\nRemainAfterExit=yes\n{start}{stop}\n[Install]\nWantedBy=multi-user.target\n"
     )
+
+
+def strangers_in(networks: Iterable[str], known: Collection[str]) -> list[str]:
+    """An address in each of ``networks`` that is none of ``known``."""
+    hosts = (map(str, ipaddress.ip_network(network, strict=False).hosts()) for network in networks)
+    return [found for addresses in hosts if (found := next((a for a in addresses if a not in known), None))]
 
 
 def target_of(model: str) -> str:
@@ -100,23 +109,43 @@ class Board(Machine):
     def apart(self) -> Iterator[None]:
         """Someone's own streamer may be on this network. Every renderer
         connects to every server it finds, and a server upgrades them all
-        before itself."""
+        before itself. The block is not entered unless they are out of reach."""
         here = self.run("echo ${SSH_CONNECTION%% *}").strip()
         if ":" in here:
             raise SystemExit(f"{self.host} is reached over IPv6: name it by its IPv4 address")
-        networks = self.run("ip -4 route show proto kernel scope link | cut -d' ' -f1").split()
+        on_link = self.run("ip -4 route show table all type unicast scope link | cut -d' ' -f1").split()
+        if not on_link or "default" in on_link:
+            raise SystemExit(f"{self.host} is on no network this test knows how to keep it apart from")
+        networks = sorted({*on_link, *_PRIVATE})
         routers = self.run("ip -4 route show default | sed -n 's/.* via \\([0-9.]*\\).*/\\1/p'").split()
         resolvers = self.run("sed -n 's/^nameserver \\([0-9.]*\\)$/\\1/p' /etc/resolv.conf").split()
+        allowed = sorted({here, *routers, *resolvers})
         try:
-            self.write(f"/etc/systemd/system/{_APART}",
-                       apart_unit(networks, sorted({here, *routers, *resolvers})).encode())
+            self.write(f"/etc/systemd/system/{_APART}", apart_unit(networks, allowed).encode())
             self.run(f"systemctl daemon-reload && systemctl enable --now {_APART}")
+            reached = self._reached(networks, allowed)
+            if reached:
+                raise SystemExit(f"{self.host} could not be kept apart from others: it still reaches {', '.join(reached)}")
             # What was connected before would stay so.
             self.run("systemctl restart kalinka-renderer.service")
             yield
         finally:
             self.run(f"systemctl disable --now {_APART}; rm -f /etc/systemd/system/{_APART}; systemctl daemon-reload",
                      check=False)
+
+    def _reached(self, networks: Iterable[str], allowed: Collection[str]) -> list[str]:
+        """Which others the box still has a way to, by its own routing."""
+        own = self.run("ip -4 -o address show | awk '{print $4}' | cut -d/ -f1").split()
+        neighbours = self.run("ip -4 neighbour show | cut -d' ' -f1").split()
+        known = {*allowed, *own}
+        others = sorted({*strangers_in(networks, known), *neighbours} - known)
+        # The first has to work, or that the rest do not would mean nothing.
+        return self.run(
+            f"set -e; for a in {' '.join(allowed)}; do ip -4 route get $a > /dev/null; done; set +e\n"
+            f"for a in {' '.join(others)}; do ip -4 route get $a > /dev/null 2>&1 && echo $a; done\n"
+            "for i in $(ls /sys/class/net); do ip -6 route get fe80::1 oif $i > /dev/null 2>&1 && echo fe80::1%$i; done\n"
+            "true"
+        ).split()
 
     def listen(self) -> None:
         self._recorder.start()

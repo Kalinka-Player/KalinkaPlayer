@@ -17,7 +17,7 @@ class _Box:
         return ""
 
     def run(self, command: str, **_) -> str:
-        return ""
+        return "ActiveState=inactive\nInactiveExitTimestampMonotonic=0\n" if "systemctl show" in command else ""
 
     def wait_for_server(self, **_) -> str:
         return "5.27.0"
@@ -39,7 +39,22 @@ def test_only_native_renderers_elsewhere_are_visitors(monkeypatch):
 
 def test_no_upgrade_is_taken_while_someone_elses_renderer_is_connected(monkeypatch):
     streamer = _streamer(monkeypatch, {**_OWN, "friendly_name": "Hi-fi", "local": False})
-    monkeypatch.setattr(Streamer, "raw", lambda *_, **__: pytest.fail("the upgrade was asked for"))
+    monkeypatch.setattr(Streamer, "raw", lambda *_, **__: SimpleNamespace(status_code=409))
+    monkeypatch.setattr(Streamer, "put", lambda *_, **__: pytest.fail("the upgrade was asked for"))
+    host = SimpleNamespace(publish=lambda: None, candidate=SimpleNamespace(release=lambda _: None))
+    with pytest.raises(RuntimeError, match="Hi-fi would be upgraded as well"):
+        upgrade.upgrade_through_kalinka(_Box(), streamer, host)
+
+
+def test_a_renderer_that_connects_at_the_last_moment_is_noticed(monkeypatch):
+    streamer = _streamer(monkeypatch)
+    monkeypatch.setattr(Streamer, "put", lambda *_, **__: pytest.fail("the upgrade was asked for"))
+
+    def refused_as_someone_connects(*_, **__):
+        _streamer(monkeypatch, {**_OWN, "friendly_name": "Hi-fi", "local": False})
+        return SimpleNamespace(status_code=409)
+
+    monkeypatch.setattr(Streamer, "raw", refused_as_someone_connects)
     host = SimpleNamespace(publish=lambda: None, candidate=SimpleNamespace(release=lambda _: None))
     with pytest.raises(RuntimeError, match="Hi-fi would be upgraded as well"):
         upgrade.upgrade_through_kalinka(_Box(), streamer, host)

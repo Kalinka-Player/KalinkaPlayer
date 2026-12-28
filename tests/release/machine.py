@@ -108,8 +108,10 @@ class Machine:
 
     def _ssh(self, user: str) -> list[str]:
         return [
-            "ssh", "-i", str(self.login.key), "-p", str(self.ssh_port),
-            "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR",
+            # Getting in proves the box knows the test's key, so nothing else may do: -i alone falls back to one's own.
+            "ssh", "-F", "none", "-S", "none", "-o", f'IdentityFile="{self.login.key}"', "-o", "IdentitiesOnly=yes",
+            "-o", "IdentityAgent=none", "-o", "PreferredAuthentications=publickey",
+            "-p", str(self.ssh_port), "-o", "BatchMode=yes", "-o", "LogLevel=ERROR",
             # Every image makes its own host keys at first boot, on an address used before.
             "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
             "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
@@ -178,11 +180,13 @@ class Machine:
                            stdin=subprocess.DEVNULL, stdout=file)
 
     def grant_root(self) -> None:
-        """Let the login's key in as root, through the administrator's sudo."""
-        key = shlex.quote(self.login.public_key)
+        """Let the login's key in as root as well, through the administrator's sudo."""
+        key, keys = shlex.quote(self.login.public_key), "/root/.ssh/authorized_keys"
         self.run(
             "sudo -S -p '' sh -c "
-            + shlex.quote(f"install -d -m 700 /root/.ssh && printf '%s\\n' {key} > /root/.ssh/authorized_keys"),
+            + shlex.quote(f"install -d -m 700 /root/.ssh && touch {keys} && chmod 600 {keys}"
+                          # The line before may lack its end.
+                          f" && {{ grep -qxF {key} {keys} || printf '\\n%s\\n' {key} >> {keys}; }}"),
             user=self.login.account, input=f"{self.login.password}\n".encode(),
         )
 

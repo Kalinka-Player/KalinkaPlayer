@@ -13,6 +13,7 @@ from subject import RESTORED, UPGRADED, Subject
 kept = pytest.mark.stages(UPGRADED, RESTORED)
 
 _ACOUSTID = "input_modules.localfiles.enricher.plugins.acoustid"
+_CONNECT = "Connect to AcoustID"
 #: A restore never sets how loud the new amplifier may play.
 _NOT_RESTORED = {"output.session_start_volume_ceiling_percent"}
 _SERVER_CONVERTS_DSD_SINCE = "5.28.0"
@@ -94,13 +95,15 @@ def test_the_old_acoustid_key_is_kept(subject: Subject):
     assert subject.after["settings"].get(f"{_ACOUSTID}.api_key"), "the key is not saved any more"
 
 
-@pytest.mark.item("S9", "AcoustID offers to connect an account, in a build with the application key")
+@pytest.mark.item("S9", "AcoustID offers to connect an account, and can with the build's own application key")
 @pytest.mark.since("5.28.0")
-def test_acoustid_offers_an_account(subject: Subject, streamer: Streamer):
+def test_acoustid_can_connect_an_account(subject: Subject, streamer: Streamer):
     if not subject.candidate.acoustid_key:
         pytest.skip("this candidate was built without AcoustID's application key")
     offered = streamer.get("/server/config")["enum_options"][f"{_ACOUSTID}.account"]
-    assert "Connect to AcoustID" in [option["label"] for option in offered]
+    assert _CONNECT in [option["label"] for option in offered]
+    # A key the owner entered would do in place of the build's own. Judging the change asks AcoustID nothing.
+    assert not streamer.objections({f"{_ACOUSTID}.api_key": "", f"{_ACOUSTID}.account": _CONNECT})
 
 
 @pytest.mark.item("S8", "A setting saved now is used, and is still there after the server restarts")

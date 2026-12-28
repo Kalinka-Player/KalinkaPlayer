@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Iterator
 
 import pytest
 
 import flash
-from board import Board, target_of
+from board import _PRIVATE, Board, target_of
 from boxes import BoardAsFound, OneBoard, VirtualBoxes
 from machine import CommandFailed, Login, boot_partition_offset, write_card
-from run import DEFAULT_BOARD_WORK, DEFAULT_WORK, _arguments, _stages
+from run import DEFAULT_BOARD_WORK, DEFAULT_WORK, _arguments, _stages, main
 from stages import Bench, Options, Workspace
 
 
@@ -189,12 +191,13 @@ def test_the_renderer_asks_for_the_rates_only_once_they_are_those_recorded(tmp_p
 
 
 class _OnSomeonesNetwork(Board):
-    def __init__(self, folder: Path, here: str = "10.0.0.2") -> None:
+    def __init__(self, folder: Path, here: str = "10.0.0.2", **answers: str) -> None:
         super().__init__("box", Login(folder / "key", "secret"), folder)
         self.done: list[str] = []
         self.files: dict[str, str] = {}
-        self._answers = {"echo ${SSH": here, "ip -4 route show proto": "10.0.0.0/24\n", "ip -4 route show default": "10.0.0.1\n",
-                         "sed -n 's/^nameserver": "10.0.0.1\n9.9.9.9\n"}
+        self._answers = {"echo ${SSH": here, "ip -4 route show table all": answers.get("on_link", "203.0.113.0/24\n"),
+                         "ip -4 route show default": "10.0.0.1\n", "sed -n 's/^nameserver": "10.0.0.1\n9.9.9.9\n",
+                         "set -e; for a in": answers.get("reached", "")}
 
     def run(self, command: str, **_) -> str:
         self.done.append(command)
@@ -214,7 +217,8 @@ def test_a_board_is_kept_apart_from_the_streamers_around_it(tmp_path: Path):
     added = [line.split("ip ", 1)[1] for line in unit.splitlines() if line.startswith("ExecStart=/")]
     assert added == [
         "-4 rule add to 10.0.0.1 lookup main priority 100", "-4 rule add to 10.0.0.2 lookup main priority 100",
-        "-4 rule add to 9.9.9.9 lookup main priority 100", "-4 rule add to 10.0.0.0/24 unreachable priority 101",
+        "-4 rule add to 9.9.9.9 lookup main priority 100",
+        *(f"-4 rule add to {network} unreachable priority 101" for network in sorted([*_PRIVATE, "203.0.113.0/24"])),
         "-6 rule add unreachable priority 101",
     ]
     assert unit.count("ExecStop=-") == len(added)
@@ -227,6 +231,98 @@ def test_a_board_reached_in_a_way_that_would_be_cut_is_left_alone(tmp_path: Path
         with board.apart():
             pytest.fail("the connection was cut")
     assert not board.files
+
+
+@pytest.mark.parametrize("on_link", ["", "default\n10.0.0.0/24\n"])
+def test_a_board_on_a_network_nobody_can_tell_is_left_alone(tmp_path: Path, on_link: str):
+    board = _OnSomeonesNetwork(tmp_path, on_link=on_link)
+    with pytest.raises(SystemExit, match="on no network"):
+        with board.apart():
+            pytest.fail("nothing says who is near it")
+    assert not board.files
+
+
+def test_no_stage_runs_on_a_board_that_still_reaches_others(tmp_path: Path):
+    board = _OnSomeonesNetwork(tmp_path, reached="10.0.0.50\n")
+    with pytest.raises(SystemExit, match="still reaches 10.0.0.50"):
+        with board.apart():
+            pytest.fail("the stage began")
+    assert board.done[-1].startswith("systemctl disable --now kalinka-release-test-apart.service")
+
+
+class _InNamespace(Board):
+    """A board whose commands run in a network namespace of this computer."""
+
+    def __init__(self, folder: Path, holder: subprocess.Popen) -> None:
+        super().__init__("box", Login(folder / "key", "secret"), folder)
+        self._enter = ["nsenter", "--preserve-credentials", "-U", "-n", "-t", str(holder.pid), "bash", "-c"]
+        self._unit = ""
+
+    def shell(self, command: str) -> subprocess.CompletedProcess:
+        return subprocess.run([*self._enter, command], capture_output=True, text=True,
+                              env={**os.environ, "SSH_CONNECTION": "10.0.0.2 50000 10.0.0.7 22"})
+
+    def run(self, command: str, *, check: bool = True, **_) -> str:
+        if command.startswith("systemctl"):
+            step = "ExecStart=" if "enable --now" in command else "ExecStop=" if "disable --now" in command else None
+            lines = [line.removeprefix(step) for line in self._unit.splitlines() if step and line.startswith(step)]
+            command = "\n".join(line.removeprefix("-") + ("" if line.startswith("-") else " || exit 1") for line in lines)
+            command += "\ntrue"
+        elif "resolv.conf" in command:
+            return "10.0.0.1\n"
+        result = self.shell(command)
+        if check and result.returncode:
+            raise CommandFailed(result.stderr)
+        return result.stdout
+
+    def write(self, path: str, content: bytes, mode: str = "644") -> None:
+        self._unit = content.decode()
+
+    def reaches(self, address: str) -> bool:
+        return self.shell(f"ip route get {address}").returncode == 0
+
+
+@pytest.fixture
+def namespace(tmp_path: Path) -> Iterator[_InNamespace]:
+    """On a home network whose routes did not come from the kernel, with another network behind a second router."""
+    try:
+        subprocess.run(["unshare", "-rn", "ip", "link", "add", "home", "type", "dummy"], check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("this computer gives nobody a network namespace of their own")
+    holder = subprocess.Popen(["unshare", "-rn", "sh", "-c", "echo ready; exec sleep 60"], stdout=subprocess.PIPE)
+    try:
+        holder.stdout.readline()
+        board = _InNamespace(tmp_path, holder)
+        board.run("""set -e
+            ip link set lo up; ip link add home type dummy; ip link set home up
+            ip address add 10.0.0.7/24 dev home noprefixroute
+            ip route add 10.0.0.0/24 dev home proto static scope link
+            ip route add 203.0.113.0/24 dev home proto static scope link
+            ip route add 192.168.9.0/24 via 10.0.0.9 proto static
+            ip route add default via 10.0.0.1""")
+        yield board
+    finally:
+        holder.kill()
+        holder.communicate()
+
+
+_OTHERS = ("10.0.0.50", "203.0.113.5", "192.168.9.5", "fe80::1 oif home")
+
+
+def test_a_board_kept_apart_reaches_only_the_test_and_the_internet(namespace: _InNamespace):
+    assert all(map(namespace.reaches, _OTHERS))
+    with namespace.apart():
+        assert not any(map(namespace.reaches, _OTHERS))
+        assert all(map(namespace.reaches, ("10.0.0.1", "10.0.0.2", "1.1.1.1")))
+    assert all(map(namespace.reaches, _OTHERS))
+
+
+def test_a_rule_that_lets_someone_through_is_noticed(namespace: _InNamespace):
+    namespace.run("ip rule add to 10.0.0.50 lookup main priority 50; ip neighbour add 10.0.0.50 dev home lladdr 02:00:00:00:00:01")
+    with pytest.raises(SystemExit, match="still reaches 10.0.0.50"):
+        with namespace.apart():
+            pytest.fail("the stage began")
+    assert all(map(namespace.reaches, _OTHERS))
 
 
 @pytest.fixture
@@ -259,6 +355,14 @@ def test_only_a_named_board_can_be_taken_as_found():
     assert _arguments(["all", "--box", "--as-found"]).as_found
     with pytest.raises(SystemExit):
         _arguments(["all", "--as-found"])
+
+
+@pytest.mark.parametrize("regressed", [False, True])
+def test_a_report_asks_nothing_of_the_board(tmp_path: Path, monkeypatch, regressed: bool):
+    monkeypatch.setattr("signal.signal", lambda *_: None)
+    monkeypatch.setattr(Board, "let_in", lambda _: pytest.fail("the board was asked"))
+    monkeypatch.setattr(Workspace, "write_report", lambda self: (self.root / "REPORT.md", regressed))
+    assert main(["report", "--box", "--work", str(tmp_path)]) == int(regressed)
 
 
 def test_a_board_does_not_take_the_virtual_machines_folder(tmp_path: Path):

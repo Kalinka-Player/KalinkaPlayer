@@ -71,7 +71,7 @@ Every table is read from a copy before and after, once the new version has finis
 | S6 | The equaliser still has its curve, and it is on | upgraded, restored |
 | S7 | An AcoustID key entered before accounts existed is still there | upgraded, restored |
 | S8 | A setting saved now is used, and is still there after the server restarts | every box |
-| S9 | AcoustID offers to connect an account, in a build with the application key | every box, since 5.28.0 |
+| S9 | AcoustID offers to connect an account, and can with the build's own application key | every box, since 5.28.0 |
 
 ### Everyday use
 
@@ -115,7 +115,7 @@ My Library's enrichment is switched on for these and off again after them. The c
 
 | Item | What has to hold | Checked on |
 |---|---|---|
-| E1 | Kalinka downloads its copy of MusicBrainz by itself and says it uses it | every box, since 5.28.0 |
+| E1 | Kalinka downloads its copy of MusicBrainz by itself, once, and says it uses it | every box, since 5.28.0 |
 | E2 | Every artist, album and track is matched from the copy while musicbrainz.org is down | every box, since 5.28.0 |
 | E3 | An album whose files name no genre gets one, and can be found by it | every box, since 5.28.0 |
 | E4 | What files do say stays, and so do ids, favourites and collections | every box, since 5.28.0 |

@@ -32,6 +32,10 @@ _COMPILER = "Various Artists"
 class LookedUp:
     before: dict[str, Any]
     after: dict[str, Any]
+    #: Whether the box had the copy already, from the checks on it before.
+    had_copy: bool
+    #: The parts of the copy it downloaded for these checks.
+    downloaded: set[str]
     #: What the settings page says about the copy.
     status: str
     #: How far reading the tracks' details for Smart Search is.
@@ -50,25 +54,33 @@ def looked_up(subject: Subject, streamer: Streamer) -> Iterator[LookedUp]:
     """The box before and after everything was looked up. Switched back after the last check."""
     values = streamer.settings()
     before = read_state(subject.machine)
+    had_copy = subject.machine.succeeds(f"test -e {musicbrainz.ON_BOX}")
+    asked_before = len(subject.host.requests())
     try:
         _apply(subject, streamer, _SWITCHES)
         streamer.await_enrichment()
-        yield LookedUp(before, read_state(subject.machine), streamer.musicbrainz_status(),
+        yield LookedUp(before, read_state(subject.machine), had_copy,
+                       parts_in(subject.host.requests()[asked_before:]), streamer.musicbrainz_status(),
                        streamer.indexer_status()["clap_text"])
     finally:
         _apply(subject, streamer, {path: values[path] for path in _SWITCHES})
+
+
+def parts_in(requests: list[dict[str, Any]]) -> set[str]:
+    """The parts of the copy these requests were handed."""
+    return {name for request in requests
+            if request["method"] == "GET" and request["status"] == 200 and musicbrainz.SNAPSHOT_REPO in request["path"]
+            and not (name := request["path"].rsplit("/", 1)[1]).endswith(".json")}
 
 
 def _library(state: dict[str, Any], table: str) -> dict[str, Any]:
     return state["databases"]["localfiles.db"]["tables"][table]
 
 
-@pytest.mark.item("E1", "Kalinka downloads its copy of MusicBrainz by itself and says it uses it")
+@pytest.mark.item("E1", "Kalinka downloads its copy of MusicBrainz by itself, once, and says it uses it")
 def test_the_copy_is_downloaded_and_used(subject: Subject, looked_up: LookedUp):
     assert looked_up.status.startswith("**Ready**") and musicbrainz.VERSION in looked_up.status, looked_up.status
-    served = {request["path"].rsplit("/", 1)[1] for request in subject.host.requests()
-              if musicbrainz.SNAPSHOT_REPO in request["path"] and request["status"] == 200}
-    assert subject.host.musicbrainz.parts <= served
+    assert looked_up.downloaded == (set() if looked_up.had_copy else subject.host.musicbrainz.parts)
 
 
 @pytest.mark.item("E2", "Every artist, album and track is matched from the copy while musicbrainz.org is down")
@@ -76,11 +88,13 @@ def test_everything_in_the_copy_is_matched(subject: Subject, looked_up: LookedUp
     copy = subject.host.musicbrainz
     artists = {row["name"]: row["mbid"] for row in rows(_library(looked_up.after, "artists")).values()}
     albums = {row["title"]: row["mbid"] for row in rows(_library(looked_up.after, "albums")).values()}
+    album_titles = {row["id"]: row["title"] for row in rows(_library(looked_up.after, "albums")).values()}
+    tracks = {(album_titles.get(row["album_id"]), row["title"]): row["mbid"]
+              for row in rows(_library(looked_up.after, "tracks")).values()}
     assert {name: artists.get(name) for name in copy.artist_ids if name != _COMPILER} == {
         name: mbid for name, mbid in copy.artist_ids.items() if name != _COMPILER}
     assert {title: albums.get(title) for title in copy.release_ids} == copy.release_ids
-    unmatched = [row["title"] for row in rows(_library(looked_up.after, "tracks")).values() if not row["mbid"]]
-    assert not unmatched
+    assert tracks == copy.recording_ids
 
 
 @pytest.mark.item("E3", "An album whose files name no genre gets one, and can be found by it")
@@ -97,7 +111,8 @@ def test_a_missing_genre_is_filled_in(streamer: Streamer, looked_up: LookedUp):
 def test_nothing_the_owner_had_changes(looked_up: LookedUp):
     before, after = looked_up.before, looked_up.after
     for table, columns in (("tracks", ("title", "album_id", "artist_id", "track_number", "disc_number", "file_path")),
-                           ("albums", ("title", "artist_id", "year")), ("artists", ("name",)), ("favorites", None)):
+                           ("albums", ("title", "artist_id", "year", "genre")), ("artists", ("name",)),
+                           ("favorites", None)):
         assert not changed_rows(_library(before, table), _library(after, table), columns, blanks_may_fill=True), table
         assert len(_library(after, table)["rows"]) == len(_library(before, table)["rows"]), table
     collected = "collections.db"

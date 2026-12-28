@@ -119,8 +119,14 @@ def _build(arguments: argparse.Namespace, workspace: Workspace, arch: str) -> No
     Builder(workspace.root, arch, arguments.acoustid_app_key).build(releases, checkouts)
 
 
-def main() -> int:
-    arguments = _arguments()
+def _report(workspace: Workspace) -> int:
+    path, regressed = workspace.write_report()
+    logger.info("report: %s", path)
+    return 1 if regressed else 0
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    arguments = _arguments(argv)
     # Unwinds, so the machines and the share stop with it.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
@@ -129,6 +135,8 @@ def main() -> int:
     if "card" in arguments.stages:
         _introduce()
         return 0
+    if set(arguments.stages) == {"report"}:
+        return _report(workspace)
     if arguments.box:
         login = Login.create(BOARD_ACCESS / "login")
         board = Board(arguments.box, login, workspace.root / "board")
@@ -153,9 +161,8 @@ def main() -> int:
                     getattr(bench, stage)()
     finally:
         # Also when a stage stopped halfway: the ones before it have results.
-        path, regressed = workspace.write_report()
-        logger.info("report: %s", path)
-    return 1 if regressed else 0
+        status = _report(workspace)
+    return status
 
 
 if __name__ == "__main__":
