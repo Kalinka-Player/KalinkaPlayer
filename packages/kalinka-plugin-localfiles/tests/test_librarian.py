@@ -15,6 +15,7 @@ from kalinka_plugin_localfiles import config_model, librarian
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.db_schema import init_db
 from kalinka_plugin_localfiles.indexer import indexer as indexer_mod
+from kalinka_plugin_localfiles.scan_control import SharedFlag
 from kalinka_plugin_localfiles.enricher import enricher as enricher_mod
 
 
@@ -54,7 +55,7 @@ async def test_librarian_wires_one_queue_into_both_workers(config, monkeypatch):
     # Don't run the real worker loops — just observe the wiring async_main does.
     monkeypatch.setattr(indexer_mod, "start_indexer", lambda c, db, scan_control=None: None)
     monkeypatch.setattr(indexer_mod, "start_file_watcher", lambda c: None)
-    monkeypatch.setattr(enricher_mod, "start_enricher", lambda c, db: None)
+    monkeypatch.setattr(enricher_mod, "start_enricher", lambda *args: None)
 
     task = asyncio.create_task(librarian.async_main(config, None))
     try:
@@ -135,6 +136,31 @@ async def test_approval_wakes_the_idle_enricher_and_disconnect_removes_the_sourc
         assert "account-never-logged" not in caplog.text
     finally:
         writer.close()
+        task.cancel()
+        await task
+        indexer_mod._enricher_queue = None
+        enricher_mod._enricher_queue = None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("told", [True, False])
+async def test_the_enricher_is_told_when_music_plays(config, monkeypatch, told):
+    monkeypatch.setattr(indexer_mod, "start_indexer", lambda *args: None)
+    monkeypatch.setattr(indexer_mod, "start_file_watcher", lambda *args: None)
+    started = []
+    monkeypatch.setattr(enricher_mod, "start_enricher", lambda *args: started.append(args))
+    playing = SharedFlag()
+
+    task = asyncio.create_task(
+        librarian.async_main(config, playing=playing if told else None)
+    )
+    try:
+        await asyncio.sleep(0.05)
+        ((_, _, is_playing),) = started
+        assert not is_playing()
+        playing.set()
+        assert is_playing() is told
+    finally:
         task.cancel()
         await task
         indexer_mod._enricher_queue = None

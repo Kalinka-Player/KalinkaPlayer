@@ -8,7 +8,7 @@ one thing to fix in Settings, not a failure per file.
 
 import asyncio
 import time
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import aiosqlite
 import pytest
@@ -23,6 +23,7 @@ from kalinka_plugin_localfiles.enricher.acoustid_plugin import (
     _KeysRefused,
 )
 from kalinka_plugin_localfiles.enricher.acoustid_keys import AcoustIdRefusal
+from kalinka_plugin_localfiles.enricher import enricher as enricher_module
 from kalinka_plugin_localfiles.enricher.enricher import MetadataEnricher
 from kalinka_plugin_localfiles.enricher.enricher_db import AsyncEnricherDb
 from kalinka_plugin_localfiles.resolution.resolver import GUESSED
@@ -722,11 +723,11 @@ async def _owed(config):
     return [row[0] for row in rows]
 
 
-def _enricher(config):
+def _enricher(config, is_playing=acoustid_plugin.never_playing):
     """An enricher whose only source is AcoustID, as one run of it."""
     db = AsyncEnricherDb(config)
     with patch.object(acoustid_plugin.shutil, "which", return_value=FPCALC):
-        enricher = MetadataEnricher(config, db)
+        enricher = MetadataEnricher(config, db, is_playing)
     acoustid = next(p for p in enricher.plugins if isinstance(p, AcoustIdPlugin))
     acoustid.request_interval = 0
     acoustid._generate_fingerprint = Mock(return_value=("AQAA", 200, True))
@@ -783,6 +784,7 @@ class TestLookupsResumeWithoutARescan:
         with patch.object(acoustid_plugin.shutil, "which", return_value=FPCALC):
             await enricher.refresh_acoustid()
             await enricher.ask_acoustid_again()
+            assert await enricher.resume_lookups() is True
         assert await _pending(config) == missed
         assert not await _owed(config)
         (active,) = enricher.plugins
@@ -810,6 +812,7 @@ class TestLookupsResumeWithoutARescan:
             config.enricher.plugins.acoustid.user_key = USER_KEY
             await enricher.refresh_acoustid()
             await enricher.ask_acoustid_again()
+            assert await enricher.resume_lookups() is True
 
         assert await db.get_acoustid_refusal() is None
         assert await _pending(config) == ["track_1"]
@@ -892,6 +895,7 @@ class TestLookupsResumeWithoutARescan:
         config.enricher.plugins.acoustid.user_key = USER_KEY
         enricher, _, db = _enricher(config)
         assert await enricher.ask_acoustid_again() is True
+        assert await enricher.resume_lookups() is True
         assert await _pending(config) == ["track_1", "track_2", "track_3"]
         await _enrich_pending(enricher, db)
 
@@ -920,6 +924,7 @@ class TestLookupsResumeWithoutARescan:
         unchanged = await db.reset_failed_for_fingerprint(enricher.compute_fingerprint())
         assert unchanged is None
         assert await enricher.ask_acoustid_again() is True
+        assert await enricher.resume_lookups() is True
 
         assert await _pending(config) == ["track_1", "track_2", "track_3"]
         assert LocalFilesInputModuleDb(config).acoustid_refusal() is None
@@ -934,7 +939,7 @@ class TestLookupsResumeWithoutARescan:
         _, _, db = await _refused_run(config)
         await _write(config, "UPDATE tracks SET enriched = 0 WHERE id = 'track_2'")
 
-        await db.set_acoustid_refusal(None)
+        assert await db.reopen_owed_lookups(10) == 2
 
         assert await _pending(config) == ["track_1", "track_2", "track_3"]
         assert await _owed(config) == ["track_2"]
@@ -946,7 +951,7 @@ class TestLookupsResumeWithoutARescan:
         _, _, db = await _refused_run(config)
         await _write(config, "DELETE FROM tracks WHERE id = 'track_3'")
 
-        await db.set_acoustid_refusal(None)
+        assert await db.reopen_owed_lookups(10) == 2
 
         assert await _pending(config) == ["track_1", "track_2"]
         assert await _owed(config) == []
@@ -976,6 +981,208 @@ class TestLookupsResumeWithoutARescan:
         )
 
         assert await enricher.ask_acoustid_again() is False
+
+
+class TestNoAudioIsReadWhileMusicPlays:
+    """A high-rate track may need all that a share can deliver."""
+
+    ALL = ["track_1", "track_2", "track_3"]
+
+    @pytest.mark.asyncio
+    async def test_tracks_settle_and_wait(self, tmp_path, service):
+        sent = service()
+        config = await _library(tmp_path)
+        enricher, acoustid, db = _enricher(config, lambda: True)
+
+        await _enrich_pending(enricher, db)
+
+        assert acoustid._generate_fingerprint.call_count == 0
+        assert sent.requests == []
+        assert await _pending(config) == []
+        assert await _owed(config) == self.ALL
+        assert await enricher.resume_lookups() is False
+        assert await _pending(config) == []
+
+    @pytest.mark.asyncio
+    async def test_they_are_identified_once_it_has_stopped(self, tmp_path, service):
+        sent = service(_Response(body=NO_MATCH))
+        config = await _library(tmp_path)
+        playing = [True]
+        enricher, _, db = _enricher(config, lambda: playing[0])
+        await _enrich_pending(enricher, db)
+
+        playing[0] = False
+        assert await enricher.resume_lookups() is True
+        assert await _pending(config) == self.ALL
+        await _enrich_pending(enricher, db)
+
+        assert len(sent.requests) == 3
+        assert await _pending(config) == []
+        assert await _owed(config) == []
+        assert await enricher.resume_lookups() is False
+
+    @pytest.mark.asyncio
+    async def test_music_that_starts_midway_stops_the_next_track(self, tmp_path, service):
+        service(_Response(body=NO_MATCH))
+        config = await _library(tmp_path)
+        playing = [False]
+        enricher, acoustid, db = _enricher(config, lambda: playing[0])
+
+        def read(*args):
+            playing[0] = True
+            return "AQAA", 200, True
+
+        acoustid._generate_fingerprint = Mock(side_effect=read)
+        await asyncio.gather(
+            *(enricher._enrich_track(t) for t in await db.get_non_enriched_tracks())
+        )
+
+        # Two are read at a time, and the second may have begun already.
+        assert acoustid._generate_fingerprint.call_count <= 2
+        assert await _owed(config)
+        assert await _pending(config) == []
+
+    @pytest.mark.asyncio
+    async def test_a_kept_fingerprint_is_still_looked_up(self, tmp_path, service):
+        sent = service(_Response(body=NO_MATCH))
+        config = await _library(tmp_path, tracks=1)
+        enricher, acoustid, db = _enricher(config, lambda: True)
+        await _write(
+            config,
+            "INSERT INTO track_evidence (track_id, updated_at) VALUES ('track_1', 0)",
+        )
+        await db.save_fingerprint("track_1", "AQAA", 200, 1)
+
+        await _enrich_pending(enricher, db)
+
+        assert len(sent.requests) == 1
+        assert acoustid._generate_fingerprint.call_count == 0
+        assert await _owed(config) == []
+
+    @pytest.mark.asyncio
+    async def test_a_restart_forgets_none(self, tmp_path, service):
+        service()
+        config = await _library(tmp_path)
+        enricher, _, db = _enricher(config, lambda: True)
+        await _enrich_pending(enricher, db)
+
+        restarted, _, _ = _enricher(config)
+        assert await restarted.resume_lookups() is True
+        assert await _pending(config) == self.ALL
+
+    @pytest.mark.asyncio
+    async def test_refused_keys_leave_them_waiting(self, tmp_path, service):
+        service(USER_KEY_REQUIRED)
+        config = await _library(tmp_path)
+        enricher, _, _ = await _refused_run(config)
+
+        assert await enricher.resume_lookups() is False
+        assert await _owed(config) == self.ALL
+
+    @pytest.mark.asyncio
+    async def test_a_pass_takes_up_a_few_at_a_time_until_music_starts(
+        self, tmp_path, monkeypatch, service
+    ):
+        """Each is put to the sources before AcoustID once more."""
+        service(_Response(body=NO_MATCH))
+        monkeypatch.setattr(acoustid_plugin, "_RESUMED_AT_ONCE", 2)
+        config = await _library(tmp_path, tracks=9)
+        playing = [True]
+        enricher, acoustid, db = _enricher(config, lambda: playing[0])
+        enricher.entity_concurrency = 1
+        await enricher.run_enrichment()
+        assert len(await _owed(config)) == 9
+
+        def read(path, _duration):
+            playing[0] = path == "/music/03.flac"
+            return "AQAA", 200, True
+
+        playing[0] = False
+        acoustid._generate_fingerprint = Mock(side_effect=read)
+        asked = []
+        first = _TagMatcher()
+        first.enrich_track = AsyncMock(side_effect=lambda t: asked.append(t["id"]))
+        enricher.plugins.insert(0, first)
+        await enricher.run_enrichment()
+
+        assert asked == [f"track_{n}" for n in range(1, 5)]
+        assert await _owed(config) == [f"track_{n}" for n in range(4, 10)]
+
+        playing[0] = False
+        acoustid._generate_fingerprint = Mock(return_value=("AQAA", 200, True))
+        assert await enricher.resume_lookups() is True
+        await enricher.run_enrichment()
+        assert await _owed(config) == []
+        assert await _pending(config) == []
+
+    @pytest.mark.asyncio
+    async def test_none_is_reopened_while_a_row_waits_for_a_service(
+        self, tmp_path, service
+    ):
+        """Each pass uses up some of the time that row is held for."""
+        service()
+        config = await _library(tmp_path)
+        playing = [True]
+        enricher, _, db = _enricher(config, lambda: playing[0])
+        await _enrich_pending(enricher, db)
+        playing[0] = False
+
+        enricher.deferred_rows = 1
+        assert await enricher.resume_lookups() is False
+        enricher.deferred_rows = 0
+        assert await enricher.resume_lookups() is True
+
+    @pytest.mark.asyncio
+    async def test_an_account_switched_mid_pass_is_waited_for(self, tmp_path, service):
+        """The plugin is about to be replaced and would only miss them again."""
+        service(_Response(body=NO_MATCH))
+        config = await _library(tmp_path, user_key="previous")
+        enricher, _, _ = _enricher(config)
+        config.enricher.plugins.acoustid.user_key = USER_KEY
+
+        await asyncio.wait_for(enricher.run_enrichment(), 5)
+
+        assert await _owed(config) == self.ALL
+
+    @pytest.mark.asyncio
+    async def test_a_locked_library_is_asked_again(self, tmp_path, service):
+        service()
+        config = await _library(tmp_path)
+        enricher, acoustid, db = _enricher(config, playing := Mock(return_value=True))
+        await _enrich_pending(enricher, db)
+        playing.return_value = False
+
+        with patch.object(db, "reopen_owed_lookups", side_effect=OSError("locked")):
+            assert await enricher.resume_lookups() is False
+        assert await enricher.resume_lookups() is True
+
+    @pytest.mark.asyncio
+    async def test_the_idle_worker_notices_by_itself(self, tmp_path, monkeypatch, service):
+        service()
+        config = await _library(tmp_path)
+        playing = Mock(return_value=True)
+        enricher, _, db = _enricher(config, playing)
+        await db.reset_failed_for_fingerprint(enricher.compute_fingerprint())
+        await _enrich_pending(enricher, db)
+        passes = []
+
+        async def start(self):
+            passes.append(await _pending(config))
+            enricher_module._enricher_queue.put_nowait("stop")
+
+        monkeypatch.setattr(enricher, "musicbrainz_copy", AsyncMock())
+        monkeypatch.setattr(MetadataEnricher, "start", start)
+        monkeypatch.setattr(enricher_module, "MetadataEnricher", lambda *args: enricher)
+        monkeypatch.setattr(enricher_module, "IDLE_WAKE_S", 0.01)
+        monkeypatch.setattr(enricher_module, "_enricher_queue", asyncio.Queue())
+        monkeypatch.setattr(enricher_module, "_shutdown_event", asyncio.Event())
+        worker = asyncio.create_task(enricher_module._enricher_worker(config, db, playing))
+        await asyncio.sleep(0.1)
+        assert passes == []
+        playing.return_value = False
+        await asyncio.wait_for(worker, 5)
+
+        assert passes == [self.ALL]
 
 
 class TestWithoutAnApplicationKeyNothingIsSent:

@@ -22,7 +22,10 @@ import pytest
 
 from kalinka_plugin_localfiles.config_model import LocalFilesConfig
 from kalinka_plugin_localfiles.enricher import fpcalc
-from kalinka_plugin_localfiles.enricher.acoustid_plugin import AcoustIdPlugin
+from kalinka_plugin_localfiles.enricher.acoustid_plugin import (
+    AcoustIdPlugin,
+    _MusicPlays,
+)
 from kalinka_plugin_localfiles.storage.local import LocalStorage
 
 MB = 1024 * 1024
@@ -189,9 +192,9 @@ class _Share(LocalStorage):
     def local_path(self, path):
         return None
 
-    def materialize(self, path):
+    def materialize(self, path, before_piece=lambda: None):
         self.copied += 1
-        return super().materialize(path)
+        return super().materialize(path, before_piece)
 
 
 class TestATrackOnAShare:
@@ -227,6 +230,31 @@ class TestATrackOnAShare:
         plugin.fpcalc = stand_in(f"take(9); say(fingerprint=name, duration={told})")
         assert plugin._generate_fingerprint(str(track), 200) == ("-", 200, True)
         assert share.copied == 0
+
+    @pytest.mark.parametrize("known_length", [200, 0], ids=["streamed", "copied"])
+    def test_is_dropped_when_music_starts(
+        self, plugin, share, track, stand_in, tmp_path, known_length
+    ):
+        """Playback may need all that the share can deliver."""
+        plugin.fpcalc = stand_in("audio.readall(); say(fingerprint='F', duration=9)")
+        reads = []
+
+        def opened(path):
+            source = open(path, "rb")
+            return MagicMock(
+                wraps=source,
+                read=lambda size=-1: reads.append(size) or source.read(size),
+                __enter__=lambda self: self,
+                __exit__=lambda *_: source.close(),
+            )
+
+        plugin._is_playing = lambda: len(reads) >= 2
+        with patch.object(share, "open", opened):
+            with pytest.raises(_MusicPlays):
+                plugin._generate_fingerprint(str(track), known_length)
+
+        assert len(reads) == 2
+        assert not any((tmp_path / "spill").glob("*"))
 
     def test_is_copied_when_the_library_does_not_know_its_length(
         self, plugin, share, track, stand_in

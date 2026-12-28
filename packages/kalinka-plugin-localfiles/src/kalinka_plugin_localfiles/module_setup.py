@@ -62,9 +62,10 @@ from .suggest import (
     SmbHostSuggester,
 )
 from .input_module_db import LocalFilesInputModuleDb
-from .scan_control import ScanControl
+from .scan_control import ScanControl, SharedFlag
 from .localfiles import LocalFilesInputModule
 from .play_history import PlayHistoryRecorder
+from .playback import PlaybackMarker
 from .transcoded_audio import FragmentServer
 from .optional_packages import OPTIONAL_PACKAGES
 from .enricher.mb_copy_state import CopyState, CopyStatus
@@ -585,6 +586,9 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         self._folder_check: Optional[_FolderCheck] = None
         self._folder_probe: Optional[asyncio.Task] = None
         self._play_history: Optional[asyncio.Task] = None
+        # Whether music plays, for the librarian, and what keeps it so.
+        self._playing = SharedFlag()
+        self._playback_marker: Optional[asyncio.Task] = None
 
         # Context captured at setup() so methods called by the server
         # later (get_state, required_packages, resolve_dynamic_field)
@@ -698,6 +702,9 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         self._play_history = asyncio.create_task(
             PlayHistoryRecorder(context.listener, input_module_db.record_play).run()
         )
+        self._playback_marker = asyncio.create_task(
+            PlaybackMarker(self._playing).run(context.listener)
+        )
 
         # Indexer + enricher run in one process, wired by an in-process queue.
         # It nudges the searcher and the embedder as work lands; the enricher
@@ -714,7 +721,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
                 self._embedder_nudge_queue if config.ai_search.enabled else None,
                 self._scan_control,
             ),
-            kwargs={"account_reader": account_reader},
+            kwargs={"account_reader": account_reader, "playing": self._playing},
         )
         self._librarian_proc.start()
         account_reader.close()
@@ -1444,10 +1451,9 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         if self._account_updates is not None:
             self._account_updates.close()
 
-        if self._folder_probe is not None:
-            self._folder_probe.cancel()
-        if self._play_history is not None:
-            self._play_history.cancel()
+        for task in (self._folder_probe, self._play_history, self._playback_marker):
+            if task is not None:
+                task.cancel()
 
         if self._inputmodule is not None:
             self._inputmodule.close()

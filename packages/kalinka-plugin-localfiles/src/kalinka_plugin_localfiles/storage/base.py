@@ -29,7 +29,7 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import BinaryIO, Iterable, Iterator, Optional
+from typing import BinaryIO, Callable, Iterable, Iterator, Optional
 
 from kalinka_plugin_sdk.inputmodule import SmbUrl
 
@@ -467,13 +467,18 @@ class FileStorage(ABC):
         return None
 
     @contextmanager
-    def materialize(self, path: str) -> Iterator[str]:
+    def materialize(
+        self, path: str, before_piece: Callable[[], None] = lambda: None
+    ) -> Iterator[str]:
         """A real filesystem path for ``path``, for the length of the block.
 
         For tools that will not take a file object — ``fpcalc`` cannot jump
         around in one it is piped. The default copies the bytes out and removes
         the copy afterwards; storage that is already local yields the file
         itself and copies nothing.
+
+        @param before_piece Called before each piece is copied. What it raises
+            ends the copy.
         """
         local = self.local_path(path)
         if local is not None:
@@ -489,7 +494,10 @@ class FileStorage(ABC):
         )
         try:
             with os.fdopen(fd, "wb") as sink, self.open(path) as source:
-                shutil.copyfileobj(source, sink, _SPILL_CHUNK)
+                before_piece()
+                while piece := source.read(_SPILL_CHUNK):
+                    sink.write(piece)
+                    before_piece()
             yield temp_path
         finally:
             try:

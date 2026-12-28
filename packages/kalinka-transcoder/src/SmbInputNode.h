@@ -22,7 +22,8 @@
  */
 class SmbInputNode final : public AudioGraphOutputNode {
 public:
-  static constexpr size_t kReadAhead = 1024 * 1024;
+  /// 0.7 s of DSD512, to ride out a pause of a busy network.
+  static constexpr size_t kReadAhead = 4 * 1024 * 1024;
 
   /// @param uri As parseSmbUri() takes it.
   /// @param readAhead Bytes held for the reader, a piece at least. What is held

@@ -7,15 +7,13 @@ this", one skipped early says "not this".
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
 from kalinka_plugin_sdk.datamodel import PlaybackState, PlayerStateEnum
-from kalinka_plugin_sdk.events import PlaybackStateChangedEvent, PlayQueueEventType
 
-logger = logging.getLogger(__name__.split(".")[-1])
+from .playback import follow_playback
 
 #: A play counts as heard out when it ran this share of the track.
 COMPLETE_SHARE = 0.9
@@ -134,16 +132,9 @@ class PlayHistoryRecorder:
         self._tracker = PlayTracker(source)
 
     async def run(self) -> None:
-        while True:
-            try:
-                async with self._listener.stream([PlayQueueEventType.PlaybackStateChanged]) as stream:
-                    async for event in stream:
-                        if isinstance(event, PlaybackStateChangedEvent):
-                            finished = self._tracker.feed(event.state)
-                            if finished is not None:
-                                await asyncio.to_thread(self._record, finished)
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                logger.error("Play history listener failed: %s", e, exc_info=True)
-                await asyncio.sleep(1)
+        await follow_playback(self._listener, self._take)
+
+    async def _take(self, state: PlaybackState) -> None:
+        finished = self._tracker.feed(state)
+        if finished is not None:
+            await asyncio.to_thread(self._record, finished)

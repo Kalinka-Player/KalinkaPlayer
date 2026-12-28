@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import threading
 import requests
-from typing import Dict, Optional, List, Tuple
+from typing import Callable, Dict, Optional, List, Tuple
 
 from kalinka_plugin_sdk.media.formats import is_dsd, media_type_of
 from ..config_model import LocalFilesConfig
@@ -38,6 +38,10 @@ logger = logging.getLogger(__name__.split(".")[-1])
 # stays silent; the read half is generous because a compressed fingerprint
 # lookup is real work for the server.
 _LOOKUP_TIMEOUT_S = (5, 30)
+
+#: How many of the tracks that wait for a lookup are reopened at once. Each is
+#: put to the sources before AcoustID again, in vain if music starts meanwhile.
+_RESUMED_AT_ONCE = 50
 
 #: AcoustID's error codes for keys it serves no lookup for.
 _KEY_REFUSALS = {
@@ -71,6 +75,16 @@ class _KeysRefused(Exception):
     """AcoustID turned a lookup away over the keys it was sent."""
 
 
+class _MusicPlays(Exception):
+    """A track's audio was not read, or not to its end, to leave the disk or
+    share to playback."""
+
+
+def never_playing() -> bool:
+    """For an enricher nobody tells about playback."""
+    return False
+
+
 def _answer(response) -> Dict:
     """The JSON object AcoustID answered with, or an empty one. A refusal
     carries its error code there, whatever the HTTP status."""
@@ -92,9 +106,24 @@ class AcoustIdPlugin(EnricherPlugin):
     # search identified the shared artist row named by its filename guess.
     ENRICHER_VERSION = 4
 
-    def __init__(self, config: LocalFilesConfig, db_manager, *, approved: bool = False):
+    def __init__(
+        self,
+        config: LocalFilesConfig,
+        db_manager,
+        *,
+        approved: bool = False,
+        is_playing: Callable[[], bool] = never_playing,
+    ):
+        """
+        @param is_playing Whether music plays, while which no track's audio
+            is read. Asked from the event loop and from worker threads.
+        """
         self.config = config
         self.db_manager = db_manager
+        self._is_playing = is_playing
+        # Whether tracks may be waiting for their lookup, as an earlier run
+        # may have left some.
+        self._some_wait = True
         self.api_key = config.enricher.plugins.acoustid.lookup_key
         self.user_key = clean_key(config.enricher.plugins.acoustid.user_key)
         # Set once AcoustID refuses the keys: every later lookup would be
@@ -210,7 +239,7 @@ class AcoustIdPlugin(EnricherPlugin):
                 if streamed:
                     return streamed, known_duration, True
 
-            with storage.materialize(file_path) as readable_path:
+            with storage.materialize(file_path, self._give_way) as readable_path:
                 result = fingerprint_file(self.fpcalc or "fpcalc", readable_path)
 
             # Parse JSON output
@@ -223,6 +252,8 @@ class AcoustIdPlugin(EnricherPlugin):
                 )
                 return None, None, False
 
+        except _MusicPlays:
+            raise
         except FpcalcUnavailable as e:
             logger.error(str(e))
             return None, None, False
@@ -254,7 +285,9 @@ class AcoustIdPlugin(EnricherPlugin):
         with storage.open(file_path) as source:
             if not streamable(source, media_type_of(file_path)):
                 return None
-            result = fingerprint_stream(self.fpcalc or "fpcalc", source)
+            result = fingerprint_stream(
+                self.fpcalc or "fpcalc", source, self._give_way
+            )
         # An error may only mean that it had to jump to another place.
         if result.returncode != 0:
             logger.debug(
@@ -395,22 +428,51 @@ class AcoustIdPlugin(EnricherPlugin):
         await self._report_refusal()
         if self._refusal is None and self._current_account():
             return
+        await self._owe_lookup(track)
+
+    async def _owe_lookup(self, track: Dict) -> None:
+        """Leave the track to resume_lookups(), if it needs its lookup."""
         try:
             if await self.needs_rescue(track):
                 await self.db_manager.owe_acoustid_lookup(track["id"])
+                self._some_wait = True
         except Exception as e:
             logger.warning(
                 "Could not note that track %s missed its AcoustID lookup: %s",
                 track["id"], e,
             )
 
+    async def resume_lookups(self) -> int:
+        """Reopen some of the tracks that settled without the lookup they
+        needed, unless they would miss it again: while music plays, or while
+        AcoustID refuses the keys.
+
+        @return How many. The rest are for the next call.
+        """
+        if (
+            not self._some_wait
+            or self._is_playing()
+            or self._refusal is not None
+            or not self._current_account()
+            or not self.can_enrich_track()
+        ):
+            return 0
+        reopened = await self.db_manager.reopen_owed_lookups(_RESUMED_AT_ONCE)
+        self._some_wait = reopened > 0
+        return reopened
+
+    def _give_way(self) -> None:
+        """@raise _MusicPlays If music plays."""
+        if self._is_playing():
+            raise _MusicPlays()
+
     async def ask_again(self) -> bool:
         """Put one stored fingerprint to AcoustID while its refusal of the
         keys stands: as a run starts, when they may have been corrected, and
         each time the refusal has aged.
 
-        @return Whether the keys are taken again, which reopens the tracks
-            that missed their lookup.
+        @return Whether the keys are taken again, so that resume_lookups()
+            has the tracks that missed theirs.
         """
         await self._report_refusal()
         if not (self.api_key and self.fpcalc):
@@ -910,11 +972,16 @@ class AcoustIdPlugin(EnricherPlugin):
         self, track: Dict
     ) -> Tuple[Optional[str], Optional[float]]:
         """The track's fingerprint and length, from its audio only when none
-        is on record for the file as it is now."""
+        is on record for the file as it is now.
+
+        @raise _MusicPlays If its audio would have to be read while music
+            plays, or music starts while it comes from a share.
+        """
         stored = await self.db_manager.get_fingerprint(track["id"])
         if stored:
             return stored
         async with self._fingerprint_slots:
+            self._give_way()
             read_at = time.time()
             fingerprint, duration, whole = await asyncio.to_thread(
                 self._generate_fingerprint, track["file_path"], track.get("duration")
@@ -980,7 +1047,11 @@ class AcoustIdPlugin(EnricherPlugin):
                 f"Fingerprinting track: {track.get('title', 'Unknown')} - {track.get('file_path')}"
             )
 
-            fingerprint, duration = await self._fingerprint_of(track)
+            try:
+                fingerprint, duration = await self._fingerprint_of(track)
+            except _MusicPlays:
+                await self._owe_lookup(track)
+                return None
             if not fingerprint or not duration:
                 logger.debug(
                     f"Could not generate fingerprint for {track.get('file_path')}"

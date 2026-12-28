@@ -4,11 +4,90 @@
 
 #include <boost/asio.hpp>
 
+#include <array>
 #include <cstdlib>
+#include <deque>
 #include <random>
+#include <thread>
 
 namespace asio = boost::asio;
 using namespace std::chrono_literals;
+
+namespace {
+/**
+ * @brief Stands between one client and a server, and delivers what either
+ * sends a while later, as a distant or busy network does.
+ */
+class SlowLink {
+public:
+  SlowLink(const std::string &server, std::chrono::milliseconds delay)
+      : delay(delay), acceptor(ioc, {asio::ip::address_v4::loopback(), 0}) {
+    const auto colon = server.rfind(':');
+    asio::connect(far, asio::ip::tcp::resolver(ioc).resolve(
+                           server.substr(0, colon), server.substr(colon + 1)));
+    acceptor.async_accept(near, [this](boost::system::error_code error) {
+      if (error)
+        return;
+      for (auto *socket : {&near, &far})
+        socket->set_option(asio::ip::tcp::no_delay(true));
+      pass(near, far, toFar);
+      pass(far, near, toNear);
+    });
+    runner = std::jthread([this] { ioc.run(); });
+  }
+  ~SlowLink() { ioc.stop(); }
+
+  std::string address() const {
+    return "127.0.0.1:" + std::to_string(acceptor.local_endpoint().port());
+  }
+
+private:
+  using Socket = asio::ip::tcp::socket;
+  struct Direction {
+    std::array<uint8_t, 65536> buffer;
+    std::deque<Bytes> late;
+    bool writing = false;
+  };
+
+  const std::chrono::milliseconds delay;
+  asio::io_context ioc;
+  asio::ip::tcp::acceptor acceptor;
+  Socket near{ioc}, far{ioc};
+  Direction toFar, toNear;
+  std::jthread runner; ///< Last, so it ends before what it uses goes.
+
+  void pass(Socket &from, Socket &to, Direction &way) {
+    from.async_read_some(
+        asio::buffer(way.buffer),
+        [&, this](boost::system::error_code error, size_t bytes) {
+          if (error)
+            return;
+          auto timer = std::make_shared<asio::steady_timer>(ioc, delay);
+          timer->async_wait([&, this, timer,
+                             data = Bytes(way.buffer.begin(),
+                                          way.buffer.begin() + long(bytes))](
+                                boost::system::error_code) mutable {
+            way.late.push_back(std::move(data));
+            deliver(to, way);
+          });
+          pass(from, to, way);
+        });
+  }
+
+  void deliver(Socket &to, Direction &way) {
+    if (way.writing || way.late.empty())
+      return;
+    way.writing = true;
+    asio::async_write(to, asio::buffer(way.late.front()),
+                      [&, this](boost::system::error_code error, size_t) {
+                        way.writing = false;
+                        way.late.pop_front();
+                        if (!error)
+                          deliver(to, way);
+                      });
+  }
+};
+} // namespace
 
 TEST(SmbUri, NamesAFileOnAShare) {
   const auto plain = parseSmbUri("smb://nas/music/a/b c%20.flac");
@@ -113,6 +192,25 @@ TEST_F(SmbShare, HoldsNoMoreThanItsReadAhead) {
   SmbInputNode node(1, uri("music", "dir with ü%20.bin"), account, kReadAhead);
   EXPECT_EQ(node.waitForDataFor({}, 1s, content.size()), kReadAhead);
   EXPECT_EQ(drain(node).pcm, content);
+}
+
+TEST_F(SmbShare, KeepsUpWithDsd512OverASlowLink) {
+  constexpr double kDsd512BytesPerSecond = 22'579'200 * 2 / 8;
+  Bytes track;
+  while (track.size() < 2 * kDsd512BytesPerSecond)
+    track.insert(track.end(), content.begin(), content.end());
+  std::ofstream(directory + "/long.bin", std::ios::binary)
+      .write(reinterpret_cast<const char *>(track.data()),
+             std::streamsize(track.size()));
+  SlowLink link(server, 30ms);
+  SmbInputNode node(1, "smb://" + link.address() + "/music/long.bin", account);
+  ASSERT_GT(node.waitForDataFor({}, 5s, 1), 0u);
+
+  const auto began = std::chrono::steady_clock::now();
+  EXPECT_EQ(drain(node).pcm, track);
+  const std::chrono::duration<double> took =
+      std::chrono::steady_clock::now() - began;
+  EXPECT_LT(took.count(), double(track.size()) / kDsd512BytesPerSecond);
 }
 
 TEST_F(SmbShare, BringsPiecesInTheOrderTheyWereAskedFor) {
