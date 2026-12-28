@@ -247,7 +247,7 @@ class PlayQueueImpl(PlayQueueController):
     @interrupt
     async def _process_state_update(self, new_state):
         starting = self._starting_id()
-        if starting is not None and not new_state.interrupted:
+        if starting is not None and starting not in new_state.dropped:
             if new_state.stream_id is None:
                 announced = (
                     new_state.state is AudioGraphNodeState.SOURCE_CHANGED
@@ -319,9 +319,8 @@ class PlayQueueImpl(PlayQueueController):
                     next_step=self._play_resolved,
                 )
         elif new_state.state == AudioGraphNodeState.STOPPED:
-            if new_state.interrupted:
-                # The renderer's streams went with its graph; none is left to start.
-                self._forget_streams()
+            if new_state.dropped:
+                self._give_up_streams()
             # The prefetch may have completed and appended a stream just as the
             # player ran out of time and stopped.  If a stream is already
             # queued and the player is still stopped (i.e. play_next hasn't
@@ -774,6 +773,14 @@ class PlayQueueImpl(PlayQueueController):
             return
         if reason is not None:
             self._resolution.supersede()
+        self._forget_streams()
+
+    def _give_up_streams(self) -> None:
+        """The renderer dropped what it played. What is being fetched or opened
+        to follow it would start without anyone asking."""
+        if any(map(self._resolution.is_current, (self._prefetch_generation, self._switch_generation))):
+            self._resolution.supersede()
+        self._clear_prepared_streams()
         self._forget_streams()
 
     def _forget_streams(self) -> None:

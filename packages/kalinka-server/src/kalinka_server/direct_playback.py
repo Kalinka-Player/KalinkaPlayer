@@ -652,6 +652,8 @@ class HolderSession:
                 continue
             if self._live_source is not None and self._live_paused:
                 continue  # Queue-clear acknowledgements must not erase PAUSED.
+            if self._stream_id in state.dropped:
+                self._clear_next()
             self._follow_to(state.stream_id)
             if state.stream_id is not None and state.stream_id != self._stream_id:
                 continue

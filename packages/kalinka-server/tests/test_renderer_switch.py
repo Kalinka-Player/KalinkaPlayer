@@ -16,7 +16,7 @@ from kalinka_server.renderer_registry import (
 )
 from kalinka_server.renderer_sessions import RendererBusy, SessionPool
 
-from tests.fake_track_sources import FakeTrackSources, example_track
+from tests.fake_track_sources import FakeTrackSources, example_source, example_track
 from tests.sim_renderer import SimRenderer
 
 
@@ -151,6 +151,39 @@ async def test_the_switch_is_visible_as_a_stop(queue, renderers, emitter):
     assert PlayerStateEnum.STOPPED in states
     assert states[-1] == PlayerStateEnum.PLAYING
     assert states.index(PlayerStateEnum.STOPPED) < states.index(PlayerStateEnum.PLAYING)
+
+
+async def _between_two_tracks(queue, renderer) -> asyncio.Event:
+    """The first has ended and the second is still being fetched."""
+    gate = asyncio.Event()
+
+    async def slowly():
+        await gate.wait()
+        return await example_source(second.id)
+
+    first, second = example_track("1"), example_track("2")
+    queue._sources.serve(second.id, slowly)
+    await queue.add([first, second])
+    await queue.play()
+    await asyncio.sleep(0.2)
+    renderer.finish_current()
+    await asyncio.sleep(0.1)
+    return gate
+
+
+@pytest.mark.parametrize("move", ["switch_renderer", "reopen_output"])
+async def test_a_move_between_two_tracks_carries_on_with_the_next(queue, renderers, move):
+    _registry, _pool, first, second = renderers
+    gate = await _between_two_tracks(queue, first)
+
+    target = second if move == "switch_renderer" else first
+    await getattr(queue, move)(target.RENDERER_ID)
+    await asyncio.sleep(0.1)
+    gate.set()
+    await asyncio.sleep(0.3)
+
+    assert queue.current_track_id == 1
+    assert target.current is not None
 
 
 async def test_a_renderer_that_will_not_have_us_leaves_playback_alone(

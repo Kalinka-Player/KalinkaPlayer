@@ -2032,6 +2032,25 @@ TEST_F(NativePlayerStreamTest, ChangingToFixedOutputIsAPlainStop) {
   }
 }
 
+// The Core takes a stop to mean that nothing it sent is left to start.
+TEST_F(NativePlayerStreamTest, AStopForFixedOutputDropsTheNextSourceToo) {
+  ASSERT_TRUE(playHeld());
+  renderer_pb::Source next = sourceAt("/held");
+  next.set_source_token("next");
+  player_->enqueueSource(next);
+
+  ASSERT_TRUE(player_->applyConfig("output.volume_mode", "fixed", error_))
+      << error_;
+
+  ASSERT_TRUE(runUntil([this] { return !stops().empty(); }));
+  settle();
+  EXPECT_EQ(states_.back().state(), renderer_pb::PLAYBACK_STATE_STOPPED);
+  renderer_pb::StateSnapshot snapshot;
+  player_->fillSnapshot(snapshot);
+  EXPECT_EQ(snapshot.queued_source_tokens_size(), 0);
+  EXPECT_FALSE(snapshot.has_current_source());
+}
+
 TEST_F(NativePlayerStreamTest, AVolumeModeChangeAfterARebuildStaysInterrupted) {
   ASSERT_TRUE(playHeld());
 

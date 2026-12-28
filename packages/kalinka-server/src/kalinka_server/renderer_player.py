@@ -58,6 +58,7 @@ from .stream_state import (
     StreamErrorSource,
     StreamState,
     from_snapshot,
+    to_error,
     to_source_token,
     to_stream_id,
 )
@@ -144,6 +145,8 @@ class RendererPlayer:
         # The last stream the renderer spoke of, and a seek in the transcoded
         # one after it, which waits until the renderer has come to that.
         self._announced: Optional[int] = None
+        # Sent before the renderer stopped, which may report on it until the next.
+        self._taken_back: frozenset[int] = frozenset()
         self._seek_once_announced: Optional[int] = None
         # Likewise for conversion settings that changed before it was.
         self._reconvert_once_announced = False
@@ -566,6 +569,7 @@ class RendererPlayer:
             session, delivery = prepared
         if op in ("append", "switch"):
             self._streams[stream_id] = delivery
+            self._taken_back = frozenset()
             send = session.set_source if op == "switch" else session.enqueue_source
             try:
                 await send(
@@ -1049,6 +1053,38 @@ class RendererPlayer:
     # ------------------------------------------------------------------
     # State delivery
 
+    def _dropped_by(self, snapshot: dict) -> frozenset[int]:
+        """The streams a stop took with it. It names none, and one from before
+        the first of them arrived, or from a graph at rest after it, took none."""
+        if snapshot.get("playback_state") != "stopped":
+            return frozenset()
+        first = next(iter(self._streams), None)
+        run = self._music(first)
+        on_air = (
+            first is not None
+            and first == self._announced
+            and self._last_state.state in (*PLAYING_STATES, AudioGraphNodeState.PAUSED)
+            and not (run and run.deferred_finish)
+        )
+        return frozenset(self._streams if on_air or snapshot.get("interrupted") else ())
+
+    def _take_back(self) -> None:
+        """What was still on its way as the renderer stopped would start there."""
+        runs = filter(None, map(self._music, self._streams))
+        self._taken_back = frozenset(self._streams) | {run.token for run in runs}
+        for stream_id in self._streams:
+            self.remove(stream_id)
+        self._release_streams()
+
+    def _is_of_taken_back(self, stream_id: Optional[int], snapshot: dict) -> bool:
+        """The renderer may forget the name of what it removes before it ends."""
+        if stream_id is not None or not self._taken_back:
+            return stream_id in self._taken_back
+        error = to_error(snapshot.get("error"))
+        return snapshot.get("playback_state") == "finished" or (
+            error is not None and error.source is StreamErrorSource.HTTP_STREAM
+        )
+
     def _on_session_state(
         self, session: PlaybackSession, change: StateChange, snapshot: dict
     ) -> None:
@@ -1057,6 +1093,9 @@ class RendererPlayer:
         ):
             return
         stream_id = to_stream_id(snapshot.get("source_token"))
+        if self._is_of_taken_back(stream_id, snapshot):
+            return
+        dropped = frozenset() if change is StateChange.SOURCE else self._dropped_by(snapshot)
         run = self._music(next(iter(self._streams), None))
         if change is StateChange.SNAPSHOT and run and self._rejoining is run:
             self._rejoining = None
@@ -1086,7 +1125,7 @@ class RendererPlayer:
             snapshot = dict(
                 snapshot, source_token=to_source_token(stream_id), position_ms=run.relative_ms()
             )
-        elif not snapshot.get("interrupted"):
+        elif not dropped:
             if run and stream_id in (None, run.current.id):
                 return
             if self._streams and stream_id is not None and stream_id not in self._streams:
@@ -1123,7 +1162,7 @@ class RendererPlayer:
         translated = from_snapshot(snapshot)
         if translated is None:
             return
-        translated = self._as_of_the_track(translated)
+        translated = replace(self._as_of_the_track(translated), dropped=dropped)
         if run and stream_id == run.current.id:
             if not snapshot.get("position_valid"):
                 if translated.state is AudioGraphNodeState.STREAMING:
@@ -1164,6 +1203,8 @@ class RendererPlayer:
                 delivery.release()
                 self._resume(0)
                 return
+            if dropped:
+                self._take_back()
             # At open this restates what we already report and publishing it
             # would be noise. On resume it is the only evidence of what the
             # renderer did while it was unreachable — those transitions were
@@ -1178,6 +1219,8 @@ class RendererPlayer:
             if translated.interrupted and self._resumable():
                 self._resume_on_this_session()
                 return
+            if dropped:
+                self._take_back()
             self._publish(translated)
             self._catch_up_as_announced()
 

@@ -320,10 +320,11 @@ class SimRenderer:
         self.position_ms = self.start_offsets.get(self.current, 0)
         self._report_switch(previous)
 
-    def rebuild(self) -> None:
+    def rebuild(self, *, resumable: bool = True) -> None:
         """A setting that rebuilds the graph is applied, as a new output device
         is: every source is dropped, the session stays, and the one STOPPED
-        says so when a source was on air."""
+        says so when a source was on air. Fixed output is not ``resumable``:
+        its STOPPED is plain, as full level waits for someone to press play."""
         on_air = self.current is not None
         self.current = None
         self.queued.clear()
@@ -331,7 +332,7 @@ class SimRenderer:
         self.format_known = False
         state = pb.PlaybackStateChanged()
         state.state = pb.PLAYBACK_STATE_STOPPED
-        state.interrupted = on_air and self.reports_interruptions
+        state.interrupted = on_air and resumable and self.reports_interruptions
         state.at_unix_ms = _NOW_UNIX_MS
         self._send(StateChange.PLAYBACK, state)
 
@@ -372,8 +373,10 @@ class SimRenderer:
             ws_session=self,
         )
 
-    def fail_current(self, message: str = "http error") -> None:
-        """The current track's stream breaks mid-play."""
+    def fail_current(
+        self, message: str = "http error", source=pb.ERROR_SOURCE_HTTP_STREAM
+    ) -> None:
+        """The current track's stream, or another ``source``, breaks mid-play."""
         failed, self.current = self.current, None
         state = pb.PlaybackStateChanged()
         state.state = pb.PLAYBACK_STATE_ERROR
@@ -381,7 +384,7 @@ class SimRenderer:
         state.position_valid = False
         if failed is not None:
             state.source_token = failed
-        state.error.source = pb.ERROR_SOURCE_HTTP_STREAM
+        state.error.source = source
         state.error.message = message
         state.at_unix_ms = _NOW_UNIX_MS
         self._send(StateChange.PLAYBACK, state)

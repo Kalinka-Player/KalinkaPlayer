@@ -189,6 +189,8 @@ class StreamState:
     stream_id: Optional[int] = None
     # A STOPPED taken to apply a renderer setting, on a session that carries on.
     interrupted: bool = False
+    # The streams a STOPPED took with it: the one on air and all behind it.
+    dropped: frozenset[int] = frozenset()
     joined: Optional[object] = None
 
     def position_at(self, now_ns: int) -> int:
