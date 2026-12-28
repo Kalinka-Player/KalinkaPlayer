@@ -66,6 +66,10 @@ def upgrade_through_kalinka(machine: Machine, streamer: Streamer, host: ReleaseH
     since = machine.run("date '+%Y-%m-%d %H:%M:%S'").strip()
     before = _unit_state(machine)["InactiveExitTimestampMonotonic"]
     started = time.monotonic()
+    # Last, as one can connect at any time where nothing keeps them apart.
+    visiting = streamer.visiting_renderers()
+    if visiting:
+        raise RuntimeError(f"{', '.join(visiting)} would be upgraded as well: keep other devices away from this box")
     streamer.put("/server/upgrade", json={"version": offer["latest_version"]})
     logger.info("the streamer took the upgrade to %s on", offer["latest_version"])
 

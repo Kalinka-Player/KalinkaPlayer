@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from sound import RATE, SoundCard, pitch_of
+from sound import RATE, LoopbackRecorder, SoundCard, pitch_of
+from waiting import wait_until
 
 
 def _tone(pitch: float, seconds: float, level: float = 0.5) -> np.ndarray:
@@ -68,3 +70,67 @@ def test_a_card_that_stops_or_plays_silence_is_silent(card):
     sound, path = card
     _play(path, _tone(310, 1))
     assert sound.falls_silent(within=0.2, for_s=0.05)
+
+
+class _Box:
+    """A box whose recording is what a local command prints."""
+
+    def __init__(self, recording: str) -> None:
+        self._recording = recording
+
+    def run(self, command: str) -> str:
+        return ""
+
+    def spawn(self, command: str, output) -> subprocess.Popen:
+        return subprocess.Popen(["sh", "-c", self._recording], stdout=output, start_new_session=True)
+
+
+def test_a_recording_is_heard_like_a_sound_card(tmp_path: Path):
+    left = (_tone(680, 1) * (2**31 - 1)).astype("<i4")
+    (tmp_path / "tone").write_bytes(np.stack([left, left], axis=1).tobytes())
+    recorder = LoopbackRecorder(_Box(f"cat {tmp_path / 'tone'}; exec sleep 60"), tmp_path / "board" / "sound.raw")
+    recorder.start()
+    try:
+        sound = recorder.card
+        wait_until(lambda: sound.played() == RATE, timeout=5, interval=0.05, what="the whole tone")
+        assert abs(sound.latest_pitch() - 680) <= 3
+        assert float(abs(sound.samples(0, RATE)).max()) == pytest.approx(0.5, abs=1e-3)
+    finally:
+        recorder.stop()
+
+
+@pytest.fixture
+def recorder(tmp_path: Path):
+    """One that has recorded a moment of silence and gets no more for now."""
+    recorder = LoopbackRecorder(_Box("head -c 8000 /dev/zero; exec sleep 60"), tmp_path / "sound.raw")
+    recorder.start()
+    yield recorder
+    recorder.stop()
+
+
+def test_a_recording_that_stands_still_is_not_taken_for_silence(recorder: LoopbackRecorder, tmp_path: Path):
+    wait_until(lambda: recorder.card.played() == 1000, timeout=5, interval=0.05, what="all of it")
+    assert not recorder.card.falls_silent(within=0.2, for_s=0.05)
+
+    def play_silence(_: float) -> None:
+        with (tmp_path / "sound.raw").open("ab") as file:
+            file.write(bytes(8000))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("sound.time.sleep", play_silence)
+        assert recorder.card.falls_silent(within=0.2)
+
+
+def test_a_recording_that_died_is_not_taken_for_silence(recorder: LoopbackRecorder):
+    recorder._recording.kill()
+    recorder._recording.wait()
+    with pytest.raises(RuntimeError, match="recording of the loopback sound device ended"):
+        recorder.card.falls_silent(within=0.2, for_s=0.05)
+    recorder.stop()
+    with pytest.raises(RuntimeError, match="nothing records"):
+        recorder.card.played()
+
+
+def test_a_recording_that_ends_is_said_so(tmp_path: Path):
+    with pytest.raises(RuntimeError, match="ended with 3"):
+        LoopbackRecorder(_Box("exit 3"), tmp_path / "sound.raw").start()

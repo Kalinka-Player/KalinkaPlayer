@@ -2,8 +2,8 @@
 the next and checking it there.
 
 On virtual machines every state is a disk of its own, so a stage can be run
-again without the ones before it. A Raspberry Pi has one card, so there the
-stages follow each other.
+again without the ones before it. A Raspberry Pi has one card, which seed and
+fresh write anew, so there the stages follow each other.
 """
 
 from __future__ import annotations
@@ -15,23 +15,24 @@ import os
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import Iterator, Optional
 
 import library
 import owner
 from backup import RECOVERY_KEY, download_backup, recovery_key_path, restore_backup
+from boxes import Boxes, VirtualBoxes
 from candidate import MANIFEST, Candidate
 from checking import run_checks
 from compare import new_faults
-from image import build_image
-from machine import CARD_SETTINGS, Login, Machine, VirtualMachine, first_boot, overlay, write_card
+from image import build_board_image, build_image
+from machine import CARD_SETTINGS, Login, Machine, first_boot
+from musicbrainz import publish_copy
 from owner import Belongings
 from published import published_image
 from release_host import ReleaseHost
 from report import has_regressions, load_results, render
 from samba import SambaShare
 from server_instance import free_port
-from sound import SoundCard
 from streamer import Streamer
 from subject import (
     BASELINE, FRESH, RESTORED, RESULTS, UPGRADED, UPGRADED_PUBLISHED_INSTALLER, Subject, application_key,
@@ -41,7 +42,6 @@ from upgrade import upgrade_through_kalinka
 
 logger = logging.getLogger(__name__)
 
-_DISK_GB = 24
 CACHE = Path(os.environ.get("KALINKA_RELEASE_TEST_CACHE", "~/.cache/kalinka-release-test")).expanduser()
 RECORDINGS_CACHE = Path(os.environ.get("KALINKA_SYSTEM_TEST_CACHE", "~/.cache/kalinka-system-test")).expanduser()
 
@@ -50,7 +50,6 @@ RECORDINGS_CACHE = Path(os.environ.get("KALINKA_SYSTEM_TEST_CACHE", "~/.cache/ka
 class Options:
     baseline: str
     promote_installer: bool = True
-    box: Optional[str] = None
     only: Optional[str] = None
 
 
@@ -100,21 +99,19 @@ class Workspace:
     def recovery_key(self) -> Path:
         return self.root / RECOVERY_KEY
 
-    @property
-    def image(self) -> Path:
-        return self.root / "image"
+    def image(self, target: str) -> Path:
+        """Where the image for ``target`` is built: a box never starts another's."""
+        return self.root / "image" / target
 
-    @property
-    def built_image(self) -> Path:
-        built = next(self.image.glob("*.img"), None)
+    def built_image(self, target: str) -> Path:
+        built = next(self.image(target).glob("*.img"), None)
         if built is None:
-            raise SystemExit("there is no image of the candidate yet: run the image stage first")
+            raise SystemExit(f"there is no {target} image of the candidate yet: run the image stage first")
         return built
 
     @property
-    def card(self) -> Path:
-        """What to copy onto a real card's boot partition before its first start."""
-        return self.root / "card"
+    def musicbrainz(self) -> Path:
+        return self.root / "musicbrainz"
 
     @property
     def baseline_version(self) -> Path:
@@ -137,8 +134,8 @@ class Workspace:
                 left[stage].unlink(missing_ok=True)
 
     def forget_image(self) -> None:
-        """Drop the built image and what was found on the box it became."""
-        for file in self.image.glob("*.img*"):
+        """Drop the built images and what was found on the boxes they became."""
+        for file in (self.root / "image").rglob("*.img*"):
             file.unlink()
         self.forget(FRESH, RESTORED)
 
@@ -169,13 +166,16 @@ class Bench:
     """What every stage works with: the release host, the network share, and
     the machine under test. Leaving the block stops them all."""
 
-    def __init__(self, workspace: Workspace, options: Options, checkout: Path) -> None:
+    def __init__(self, workspace: Workspace, options: Options, checkout: Path, login: Login, boxes: Boxes) -> None:
         self._workspace = workspace
         self._options = options
         self._checkout = checkout
         self._resources = ExitStack()
-        self._login = Login.create(workspace.root / "login")
+        self._login = login
+        self._boxes = boxes
         self._candidate = workspace.load_candidate()
+        if not boxes.target.endswith(self._candidate.arch):
+            raise SystemExit(f"the candidate is for {self._candidate.arch}, and the box runs {boxes.target}: build it again")
 
     def __enter__(self) -> "Bench":
         w = self._workspace
@@ -186,6 +186,7 @@ class Bench:
         self._share = SambaShare(w.share, free_port(), name)
         self._share.start()
         self._resources.callback(self._share.stop)
+        self._musicbrainz = publish_copy(w.musicbrainz, w.music, w.share)
         return self
 
     def __exit__(self, *exc_info) -> None:
@@ -195,7 +196,7 @@ class Bench:
         """A host of its own for each stage: one that has not released the candidate yet."""
         w = self._workspace
         return ReleaseHost(self._candidate, self._checkout, w.root, CACHE / "upstream",
-                           promote_installer=self._options.promote_installer)
+                           promote_installer=self._options.promote_installer, musicbrainz=self._musicbrainz)
 
     @contextmanager
     def _connected(self, machine: Machine, *, released: bool = False) -> Iterator[tuple[ReleaseHost, Streamer]]:
@@ -205,47 +206,37 @@ class Bench:
             if released:
                 host.publish()
             machine.open_tunnel(owner.SHARE_PORT, self._share.port)
-            with host.answering(machine):
+            with machine.apart(), host.answering(machine):
                 yield host, Streamer(machine.base_url)
 
     @contextmanager
-    def _started(self, name: str, backing: Path) -> Iterator[Machine]:
-        """The box as ``backing`` left it, on a disk of its own; a real box as
-        it stands. Switched off again after the block."""
-        if self._options.box:
-            machine = Machine(self._options.box, self._login)
-        else:
-            disk = overlay(backing, self._workspace.disks / f"{name}.qcow2")
-            machine = VirtualMachine(disk, self._login, self._workspace.disks / f"{name}-run")
+    def _started(self, name: str, left_as: str) -> Iterator[Machine]:
+        """The box that was new as ``left_as``, switched on; stopped again after the block."""
+        machine = self._boxes.again(name, left_as)
         try:
             machine.start()
             machine.wait_for_login()
             machine.wait_for_server()
+            machine.listen()
             yield machine
         finally:
             machine.stop()
 
     @contextmanager
-    def _first_started(self, name: str, image: Callable[[], Path], *,
-                       restoring: bool = False) -> Iterator[tuple[Machine, str]]:
-        """A new installation of ``image`` and its server's version, switched
-        off again after the block. On a real box that is the card its owner
-        wrote and put in."""
-        w = self._workspace
-        write_card_files(w, self._login, restoring=restoring)
-        if self._options.box:
-            machine = Machine(self._options.box, self._login)
-        else:
-            disk = w.disks / f"{name}.raw"
-            write_card(image(), disk, _DISK_GB, {file.name: file.read_bytes() for file in w.card.iterdir()})
-            machine = VirtualMachine(disk, self._login, w.disks / f"{name}-run")
+    def _first_started(self, name: str, image: Path, *, restoring: bool = False) -> Iterator[tuple[Machine, str]]:
+        """A new installation of ``image`` and its server's version, stopped
+        again after the block. With ``restoring`` it has the old box's recovery
+        key, as docs/backup.md has it."""
+        files = {CARD_SETTINGS: self._login.card_settings().encode()}
+        if restoring:
+            files[RECOVERY_KEY] = self._workspace.recovery_key.read_bytes()
+        machine = self._boxes.new(name, image, files)
         try:
             yield machine, first_boot(machine)
         finally:
             machine.stop()
 
     def _subject(self, stage: str, machine: Machine, streamer: Streamer, host: ReleaseHost, **known) -> Subject:
-        sound = SoundCard(machine.sound) if isinstance(machine, VirtualMachine) else None
         known.setdefault("log_cursor", machine.log_cursor())
         if stage != BASELINE and self._workspace.known_faults.exists():
             known["known_faults"] = json.loads(self._workspace.known_faults.read_text())
@@ -253,7 +244,7 @@ class Bench:
         if stage != BASELINE and self._candidate.acoustid_key and not key:
             raise RuntimeError("the candidate was built with AcoustID's application key, but the box has none")
         credentials = (self._share.PASSWORD, owner.LEGACY_ACOUSTID_KEY, *filter(None, [key]))
-        return Subject(stage, machine, streamer, sound, host, machine.wait_for_server(), credentials=credentials, **known)
+        return Subject(stage, machine, streamer, machine.sound, host, machine.wait_for_server(), credentials=credentials, **known)
 
     def _left_by_owner(self, machine: Machine, streamer: Streamer) -> dict:
         """What the checks compare with how the owner left things. Waits until
@@ -275,7 +266,8 @@ class Bench:
 
     def _use(self, machine: Machine, streamer: Streamer) -> str:
         """Set the box up and let it take its library in. Returns its renderer's id."""
-        renderer_id = owner.configure(streamer, self._share.USERNAME, self._share.PASSWORD)
+        machine.listen()
+        renderer_id = owner.configure(streamer, self._share.USERNAME, self._share.PASSWORD, machine.output_device)
         machine.run("systemctl stop kalinka.service")
         machine.upload(self._workspace.music, library.MUSIC_DIR)
         # Smart Search's packages install as the server starts.
@@ -292,7 +284,7 @@ class Bench:
         w = self._workspace
         w.forget(*RESULTS)
         w.baseline_version.unlink(missing_ok=True)
-        with self._first_started("published", self._published_image) as (machine, version):
+        with self._first_started("published", self._published_image()) as (machine, version):
             w.baseline_version.write_text(version + "\n")
             with self._connected(machine) as (_, streamer):
                 renderer_id = self._use(machine, streamer)
@@ -306,10 +298,10 @@ class Bench:
     def baseline(self) -> None:
         """Check the version users have, so what already fails is known. On a
         disk of its own, as the checks add and remove things."""
-        if self._options.box:
-            raise SystemExit("a real box has one card, which the checks would change: run baseline on a virtual machine")
+        if not self._boxes.keeps_states:
+            raise SystemExit("the checks change the box they run on: run baseline on a virtual machine")
         self._begin(BASELINE)
-        with self._started("baseline", self._workspace.disks / "published.raw") as machine:
+        with self._started("baseline", "published") as machine:
             with self._connected(machine) as (host, streamer):
                 streamer.await_own_renderer()
                 subject = self._subject(BASELINE, machine, streamer, host)
@@ -320,7 +312,9 @@ class Bench:
         w = self._workspace
         kept_as = UPGRADED if self._options.promote_installer else UPGRADED_PUBLISHED_INSTALLER
         self._begin(kept_as)
-        with self._started("upgraded", w.disks / "published.raw") as machine:
+        with self._started("upgraded", "published") as machine:
+            if machine.server_version() != w.baseline_version.read_text().strip():
+                raise SystemExit("the box is not as the seed stage left it: run that again first")
             with self._connected(machine) as (host, streamer):
                 record = upgrade_through_kalinka(machine, streamer, host)
                 left = self._left_by_owner(machine, streamer)
@@ -329,19 +323,24 @@ class Bench:
                                           log_cursor=record.log_cursor, **left), kept_as)
 
     def _published_image(self) -> Path:
-        return published_image(self._options.baseline, CACHE / "images")
+        return published_image(self._options.baseline, CACHE / "images", self._boxes.target)
 
     def image(self) -> None:
-        w = self._workspace
+        w, target = self._workspace, self._boxes.target
         w.forget_image()
+        if target != VirtualBoxes.target:
+            build_board_image(self._candidate, self._checkout, target, w.image(target))
+            return
         with self._release_host() as host:
             host.publish()
-            build_image(host.candidate, self._checkout, host, self._published_image(), w.image, self._login)
+            build_image(host.candidate, self._checkout, host, self._published_image(), w.image(target), self._login)
 
     def fresh(self) -> None:
+        if not self._boxes.takes_images:
+            raise SystemExit("this box is tested as it was found: a new image is not written to it")
         w = self._workspace
         self._begin(FRESH, RESTORED)
-        with self._first_started("fresh", lambda: w.built_image, restoring=True) as (machine, _):
+        with self._first_started("fresh", w.built_image(self._boxes.target), restoring=True) as (machine, _):
             pristine = look_at_new_image(machine)
             with self._connected(machine, released=True) as (host, streamer):
                 self._use(machine, streamer)
@@ -353,15 +352,5 @@ class Bench:
                 streamer.change_settings({"base_config.server.service_name": "Not Restored Yet"})
                 streamer.put("/queue/clear")
                 restore_backup(machine, w.backup)
+                owner.choose_output(streamer, machine.output_device)
                 self._check(self._subject(RESTORED, machine, streamer, host, **self._left_by_owner(machine, streamer)))
-
-
-def write_card_files(workspace: Workspace, login: Login, *, restoring: bool) -> None:
-    """Fill ``workspace.card``: the login and, as docs/backup.md has it, the
-    old box's recovery key for a card that will take its backup."""
-    workspace.card.mkdir(parents=True, exist_ok=True, mode=0o700)
-    (workspace.card / CARD_SETTINGS).write_text(login.card_settings())
-    key = workspace.card / RECOVERY_KEY
-    key.unlink(missing_ok=True)
-    if restoring:
-        key.write_bytes(workspace.recovery_key.read_bytes())

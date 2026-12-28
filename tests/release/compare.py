@@ -56,10 +56,11 @@ def rows(table: Table, columns: Optional[Sequence[str]] = None) -> dict[tuple, d
     return found
 
 
-def changed_rows(before: Table, after: Table, columns: Optional[Sequence[str]] = None) -> list[str]:
+def changed_rows(before: Table, after: Table, columns: Optional[Sequence[str]] = None, *,
+                 blanks_may_fill: bool = False) -> list[str]:
     """Rows of ``before`` that are gone from ``after`` or no longer say the
     same in ``columns``, every column ``before`` has when None. New rows are no
-    difference."""
+    difference, nor with ``blanks_may_fill`` is a value where there was none."""
     columns = columns if columns is not None else before["columns"]
     old, new = rows(before, columns), rows(after, columns)
     changes = []
@@ -69,7 +70,8 @@ def changed_rows(before: Table, after: Table, columns: Optional[Sequence[str]] =
             changes.append(f"{name} is gone (it was {_short(row)})")
             continue
         changes += [f"{name}: {column} was {_short(value)}, is {_short(new[key][column])}"
-                    for column, value in row.items() if new[key][column] != value]
+                    for column, value in row.items()
+                    if new[key][column] != value and not (blanks_may_fill and value is None)]
     return changes
 
 

@@ -16,11 +16,12 @@ from subject import BASELINE, RESULTS, UPGRADED
 def workspace(tmp_path: Path) -> Workspace:
     """A work folder after every stage."""
     workspace = Workspace(tmp_path)
-    for folder in (workspace.results(BASELINE).parent, workspace.image):
-        folder.mkdir()
+    image = workspace.image("amd64")
+    for folder in (workspace.results(BASELINE).parent, image):
+        folder.mkdir(parents=True)
     for stage in RESULTS:
         save_results(workspace.results(stage), [Result("F1", "Title", "test_f1", PASSED, "", 1.0)])
-    for file in (workspace.after, workspace.known_faults, workspace.image / "a.img", workspace.image / "a.img.xz"):
+    for file in (workspace.after, workspace.known_faults, image / "a.img", image / "a.img.xz"):
         file.write_text("[]")
     return workspace
 
@@ -32,7 +33,13 @@ def _kept(workspace: Workspace) -> list[str]:
 def test_a_new_candidate_keeps_only_what_the_old_version_showed(workspace: Workspace):
     workspace.forget_candidate()
     assert _kept(workspace) == [BASELINE] and workspace.known_faults.exists()
-    assert not workspace.after.exists() and not list(workspace.image.glob("*.img*"))
+    assert not workspace.after.exists() and not list(workspace.image("amd64").glob("*.img*"))
+
+
+def test_a_board_is_never_given_another_ones_image(workspace: Workspace):
+    assert workspace.built_image("amd64").name == "a.img"
+    with pytest.raises(SystemExit, match="no rpi234-arm64 image"):
+        workspace.built_image("rpi234-arm64")
 
 
 def test_the_upgraded_database_goes_with_the_upgrades_results(workspace: Workspace):

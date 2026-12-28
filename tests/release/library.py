@@ -131,9 +131,11 @@ TONES = _made_library()
 #: One file holding an album, with a cue sheet beside it that names its tracks.
 CUE_FOLDER = "The Test Tones/Single File"
 CUE_ALBUM = "Single File"
+CUE_ARTIST = "The Test Tones"
+CUE_YEAR = 2003
 CUE_TITLES = ("Opening", "Middle", "Closing")
 CUE_PITCHES = (1910, 2010, 2110)
-_CUE_TRACK_SECONDS = 20
+CUE_TRACK_SECONDS = 20
 
 #: Real recordings: one album on the streamer, one on a network share.
 LOCAL_RECORDINGS = GOLDBERG
@@ -225,14 +227,14 @@ def _write_cue_album(folder: Path) -> None:
     sheet = audio.with_suffix(".cue")
     if audio.exists() and sheet.exists():
         return
-    inputs = [argument for pitch in CUE_PITCHES for argument in _sine(pitch, 44100, _CUE_TRACK_SECONDS)]
+    inputs = [argument for pitch in CUE_PITCHES for argument in _sine(pitch, 44100, CUE_TRACK_SECONDS)]
     with _in_full(audio, folder) as part:
         _ffmpeg(*inputs, "-filter_complex", f"concat=n={len(CUE_PITCHES)}:v=0:a=1", "-ac", "2", "-c:a", "flac", str(part))
-    lines = ['PERFORMER "The Test Tones"', f'TITLE "{CUE_ALBUM}"', "REM GENRE Electronic", "REM DATE 2003",
+    lines = [f'PERFORMER "{CUE_ARTIST}"', f'TITLE "{CUE_ALBUM}"', "REM GENRE Electronic", f"REM DATE {CUE_YEAR}",
              f'FILE "{audio.name}" WAVE']
     for number, title in enumerate(CUE_TITLES, start=1):
-        start = (number - 1) * _CUE_TRACK_SECONDS
-        lines += [f"  TRACK {number:02d} AUDIO", f'    TITLE "{title}"', '    PERFORMER "The Test Tones"',
+        start = (number - 1) * CUE_TRACK_SECONDS
+        lines += [f"  TRACK {number:02d} AUDIO", f'    TITLE "{title}"', f'    PERFORMER "{CUE_ARTIST}"',
                   f"    INDEX 01 {start // 60:02d}:{start % 60:02d}:00"]
     with _in_full(sheet, folder) as part:
         part.write_text("\n".join(lines) + "\n")

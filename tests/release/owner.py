@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import library
 from queue_events import QueueEvents
@@ -30,7 +30,7 @@ SETTINGS: dict[str, Any] = {
     "input_modules.localfiles.daily_rescan": False,
     "input_modules.localfiles.ai_search.enabled": True,
     "input_modules.localfiles.ai_search.mood.weight": 0.5,
-    # Left out of this test for now: how long it takes depends on MusicBrainz's day.
+    # Before 5.28.0 how long it takes depends on MusicBrainz's day. check_6_enrichment.py switches it on.
     "input_modules.localfiles.enricher.enabled": False,
     "input_modules.localfiles.enricher.concurrency": 4,
     "input_modules.localfiles.enricher.plugins.deezer.enabled": False,
@@ -95,13 +95,21 @@ def music_sources(username: str, password: str) -> list[dict[str, Any]]:
     ]
 
 
-def configure(streamer: Streamer, share_username: str, share_password: str) -> str:
+def choose_output(streamer: Streamer, device: Optional[str]) -> None:
+    """Have the streamer's own renderer play to ``device``, where one is to be chosen."""
+    if device is not None:
+        streamer.change_renderer(streamer.await_own_renderer()["renderer_id"], {"output.device": device})
+
+
+def configure(streamer: Streamer, share_username: str, share_password: str, output_device: Optional[str] = None) -> str:
     """Change the settings and return the streamer's own renderer's id."""
     streamer.change_settings({
         **SETTINGS,
         "input_modules.localfiles.music_sources": music_sources(share_username, share_password),
         "input_modules.localfiles.enricher.plugins.acoustid.api_key": LEGACY_ACOUSTID_KEY,
     })
+    # First, as another output resets how loud it may start.
+    choose_output(streamer, output_device)
     renderer_id = streamer.await_own_renderer()["renderer_id"]
     profile = streamer.post("/dsp/profiles/rew", json={"name": EQ_NAME, "shared": _EQ_CURVE})
     known = streamer.renderer_settings(renderer_id)

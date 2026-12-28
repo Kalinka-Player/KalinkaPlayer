@@ -16,7 +16,7 @@ Each component that changed since its last tag gets its next minor version. Use 
 
 ## What it needs
 
-- KVM, QEMU and OVMF, podman, mtools, ffmpeg, OpenSSL, `gh` signed in, and the development venv (`make dev-setup`). The Supervisor is built with Go, and the web player with Flutter.
+- KVM, QEMU and OVMF, podman, mtools, sfdisk, ffmpeg, OpenSSL, `gh` signed in, and the development venv (`make dev-setup`). The Supervisor is built with Go, and the web player with Flutter.
 - Half of the CPUs for compiling; the build leaves the rest alone.
 - About 10 GB of free memory, and 15 GB of disk on a filesystem with reflinks (btrfs, XFS). Without them the disks are full copies and take several times that.
 - The network: the published image, the models and two albums from the Internet Archive are downloaded once into `~/.cache/kalinka-release-test` and `~/.cache/kalinka-system-test`.
@@ -24,7 +24,7 @@ Each component that changed since its last tag gets its next minor version. Use 
 
 ## Stages
 
-Every state is a disk of its own, so a stage can be run again without the ones before it.
+On virtual machines every state is a disk of its own, so a stage can be run again without the ones before it. Several can be named at once, such as `run.py image fresh`.
 
 | Command | What it does |
 |---|---|
@@ -34,7 +34,7 @@ Every state is a disk of its own, so a stage can be run again without the ones b
 | `run.py upgrade` | Upgrades it through Kalinka's own update and checks it |
 | `run.py image` | Builds the candidate's PC image with the release's own image build |
 | `run.py fresh` | Starts that image, checks it, restores the old box's backup and checks again |
-| `run.py report` | Writes the report again from the results kept |
+| `run.py report` | Writes the report again from the results kept, without a box |
 
 `-k <expression>` runs only the checks pytest selects by it, for example `run.py upgrade -k share`. The other checks of that stage keep the result they had.
 
@@ -44,15 +44,28 @@ Every state is a disk of its own, so a stage can be run again without the ones b
 
 ## On a Raspberry Pi
 
-A Pi has a sound card nobody records and one card, so the playback checks that listen are left to you, and the stages follow each other. Use a spare card.
+```
+make release-test APP=~/Source/KalinkaAI ARGS=--box
+```
 
-1. Build the packages for it: `run.py build --arch arm64 --work tmp/release-test-pi`. Emulating a Pi's processor makes this slow.
-2. Run `run.py card --work tmp/release-test-pi`, write the published image to the card, and copy the files it names onto the card's boot partition.
-3. Start the Pi, then run `run.py seed` and `run.py upgrade` with `--box <address> --arch arm64 --work tmp/release-test-pi`.
-4. Build the new image from the same packages, for example `make image-rpi5 TEST_DEBS_DIR=$PWD/tmp/release-test-pi/candidate/packages`. That folder also has the published package of whatever did not change. An image built this way has automatic upgrades off and Bluetooth on, which the checks allow for.
-5. Write it to the card, run `run.py card` again, as the card now also needs the old one's recovery key, and copy the files over. Then run `run.py fresh` with the same options.
+That runs the same test on a Pi 3, 4, 5 or Zero 2 W set aside for it, with nobody near it. **It erases the Pi's card, twice.** Its work folder is `tmp/release-test-pi`, so the virtual machines' results stay. It finds out which board it is, builds the packages for it, has the Pi write the published image to its own card, uses and upgrades it, builds the new image and has the Pi write that one. Emulating a Pi's processor makes the build slow.
 
-The baseline stage runs on virtual machines only.
+**Introduce the Pi once.** Connect it by Ethernet, with a card that runs a Kalinka image from 4.3.0 on, then:
+
+1. Run `run.py card`. It names a `custom.toml`.
+2. Copy that file onto the card's boot partition, put the card back and start the Pi.
+
+From then on the Pi answers as `kalinka-test.local`; give another address as `--box <address>`. The login stays in `~/.local/share/kalinka-release-test`, and every image the test writes gets it too. A box that does not know this login is never written to, whatever other keys you have for it. Keys already on it stay.
+
+**To upgrade the installation a Pi has**, add `--as-found`. Nothing is written to its card: it gets the test's music and settings, is upgraded through Kalinka's own update and is checked. The new image is not tested. Use it on an installation nobody has set up yet, as the checks count what the library holds.
+
+What is different from the virtual machines:
+
+- **Other Kalinka devices:** every renderer connects to every server on its network, and a server upgrades them all before itself. So while a stage runs, the Pi reaches only this computer, the router and the internet, and no phone or other streamer reaches the Pi. The stage does not start unless the Pi's own routing confirms that. The upgrade is not started while someone else's renderer is connected. If this computer goes down in the middle of a stage, the Pi stays apart until the next stage ends or `systemctl disable --now kalinka-release-test-apart` is run on it.
+- **Writing the card:** `flash.py` moves what it needs into memory, shuts the old system's filesystems down, writes the image over SSH and reads it back. A lost connection is waited for. If the test gives up, leave the Pi switched on and run the stage again: it still answers from memory. If the power goes meanwhile, write a card by hand and introduce the Pi again.
+- **Sound:** the renderer plays into ALSA's loopback device, which is recorded over SSH. No DAC is needed, and none is tested. The device takes 44.1 kHz only, so the server converts everything else.
+- **No baseline:** the Pi has one card, and the checks change it. Compare with a run on virtual machines to tell a known fault from a new one. To run `upgrade` again, run `seed` first.
+- **The new image** is built from the candidate's packages with `TEST_DEBS_DIR`, so it has automatic upgrades off and Bluetooth on, which the checks allow for.
 
 ## When something fails
 
@@ -60,7 +73,7 @@ The baseline stage runs on virtual machines only.
 
 - `disks/<box>-run/` has the console output and, when a box did not start, a picture of its screen.
 - `release-host.jsonl` has every request the box made and whether the candidate or the real site answered it.
-- `image/build.log` is the image build's output, and `logs/` has the package builds'.
+- `image/amd64/build.log`, or a Pi's such as `image/rpi5-arm64/build.log`, is the image build's output, and `logs/` has the package builds'.
 - `state-before.json` and `state-after.json` are the databases and settings. Credentials in them are salted hashes.
 - `login/id_ed25519` is the key for `root` on every box of this run.
 

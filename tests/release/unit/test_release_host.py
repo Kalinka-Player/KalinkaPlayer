@@ -6,6 +6,7 @@ import hashlib
 import json
 import ssl
 import subprocess
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
@@ -14,6 +15,7 @@ import pytest
 
 import release_host
 from candidate import Asset, Candidate, CandidateRelease
+from musicbrainz import SNAPSHOT_REPO, MusicBrainzCopy
 from release_host import Certificates, ReleaseHost, feed_with, pinned_launcher
 from trains import PLAYER_REPO
 
@@ -66,7 +68,12 @@ def host(tmp_path: Path, checkout: Path, candidate: Candidate, monkeypatch) -> R
         "https://kalinkaplayer.com/install.sh": _LAUNCHER.encode(),
     }
     monkeypatch.setattr(release_host.Upstream, "text", lambda self, url: said[url])
-    return ReleaseHost(candidate, checkout, tmp_path / "state", tmp_path / "cache")
+    copy = tmp_path / "musicbrainz"
+    copy.mkdir()
+    (copy / "manifest.json").write_text("{}")
+    (copy / "p0").write_bytes(b"part")
+    return ReleaseHost(candidate, checkout, tmp_path / "state", tmp_path / "cache",
+                       musicbrainz=MusicBrainzCopy(copy, {}, {}, {}))
 
 
 def _titles(feed: bytes) -> list[str]:
@@ -104,6 +111,23 @@ def test_the_website_serves_the_candidates_installer_once_it_is_promoted(host: R
     script, _, _ = host.answer("raw.githubusercontent.com",
                                f"/{PLAYER_REPO}/{host.candidate.commits[PLAYER_REPO]}/scripts/install-release.sh")
     assert script == installer
+
+
+def test_the_copy_of_musicbrainz_is_the_tests_own(host: ReleaseHost):
+    latest = f"/{SNAPSHOT_REPO}/releases/latest/download"
+    manifest, _, origin = host.answer("github.com", f"{latest}/manifest-v1.json")
+    assert (manifest.read_text(), origin) == ("{}", "test")
+    part, _, _ = host.answer("github.com", f"/{SNAPSHOT_REPO}/releases/download/2000-01-01/p0")
+    assert part.read_bytes() == b"part"
+    for other in ("p1", "..%2Fstate"):
+        with pytest.raises(FileNotFoundError):
+            host.answer("github.com", f"{latest}/{other}")
+
+
+def test_musicbrainz_itself_is_down(host: ReleaseHost):
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        host.answer("musicbrainz.org", "/ws/2/artist?query=anyone")
+    assert refused.value.code == 503
 
 
 def test_a_launcher_laid_out_otherwise_is_refused():
@@ -164,3 +188,10 @@ def test_certificates_about_to_expire_are_made_again(tmp_path: Path, monkeypatch
     renewed = Certificates(tmp_path).certificate.read_bytes()
     assert renewed != expiring
     assert Certificates(tmp_path).certificate.read_bytes() == renewed
+
+
+def test_certificates_that_lack_a_host_are_made_again(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(release_host, "_EXTENSIONS", "subjectAltName=DNS:github.com\n")
+    fewer = Certificates(tmp_path).certificate.read_bytes()
+    monkeypatch.undo()
+    assert Certificates(tmp_path).certificate.read_bytes() != fewer

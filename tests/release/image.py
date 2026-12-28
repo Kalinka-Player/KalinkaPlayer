@@ -1,14 +1,18 @@
-"""Builds the PC image of a release that is not out, with the release's own
-image build: a throwaway machine runs it, sent to the release host like any
-streamer, so the build downloads the candidate as it will download the release.
+"""Builds the images of a release that is not out, with the release's own image
+builds. The PC image is built on a throwaway machine that is sent to the release
+host like any streamer, so the build downloads the candidate as it will download
+the release. A Raspberry Pi's is built here in its container, from the packages.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 from candidate import Candidate
 from machine import CARD_SETTINGS, CommandFailed, Hardware, Login, Machine, VirtualMachine, first_boot, write_card
@@ -37,17 +41,14 @@ def build_image(candidate: Candidate, checkout: Path, host: ReleaseHost, builder
     disk = work / "builder.raw"
     builder = VirtualMachine(disk, login, work / "builder", _BUILDER)
     try:
-        write_card(builder_image, disk, _BUILDER_DISK_GB, {CARD_SETTINGS: login.card_settings().encode()})
+        write_card(builder_image, disk, {CARD_SETTINGS: login.card_settings().encode()}, size_gb=_BUILDER_DISK_GB)
         first_boot(builder)
         host.take_over(builder)
         _use_own_resolver(builder)
         builder.run(f"apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends {_TOOLS}",
                     timeout=900)
-        with tempfile.TemporaryDirectory(dir=work) as source:
-            archive = subprocess.run(["git", "-C", str(checkout), "archive", candidate.commits[PLAYER_REPO]],
-                                     check=True, stdout=subprocess.PIPE).stdout
-            subprocess.run(["tar", "-C", source, "-xf", "-"], input=archive, check=True)
-            builder.upload(Path(source), _SOURCE)
+        with _source(candidate, checkout, work) as source:
+            builder.upload(source, _SOURCE)
         builder.write(_SUPERVISOR, supervisor.read_bytes())
         logger.info("building the image")
         run_logged(
@@ -66,6 +67,41 @@ def build_image(candidate: Candidate, checkout: Path, host: ReleaseHost, builder
     return image
 
 
+def build_board_image(candidate: Candidate, checkout: Path, target: str, work: Path) -> Path:
+    """Build a Raspberry Pi's image and return it, unpacked. ``target`` is what
+    its file is named after, such as ``rpi5-arm64``."""
+    work.mkdir(parents=True, exist_ok=True)
+    log = work / "build.log"
+    logger.info("building the image for %s", target)
+    with _source(candidate, checkout, work) as source, log.open("wb") as output:
+        built = subprocess.run(
+            [str(source / "packages/kalinka-image/rpi-image-gen/build.sh"),
+             f"config/kalinka-{target.removesuffix(f'-{candidate.arch}')}.yaml"],
+            env={**os.environ, "TEST_DEBS_DIR": str(candidate.packages), "OUT_DIR": str(work), "XZ_LEVEL": "-0"},
+            stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+        )
+    if built.returncode:
+        raise _failed(log)
+    image = unpack(next(work.glob("*.img.xz")))
+    logger.info("built %s", image.name)
+    return image
+
+
+@contextmanager
+def _source(candidate: Candidate, checkout: Path, work: Path) -> Iterator[Path]:
+    """The commit the candidate was built from, without its history."""
+    with tempfile.TemporaryDirectory(dir=work) as directory:
+        archive = subprocess.run(["git", "-C", str(checkout), "archive", candidate.commits[PLAYER_REPO]],
+                                 check=True, stdout=subprocess.PIPE).stdout
+        subprocess.run(["tar", "-C", directory, "-xf", "-"], input=archive, check=True)
+        yield Path(directory)
+
+
+def _failed(log: Path) -> RuntimeError:
+    tail = "\n".join(log.read_text(errors="replace").splitlines()[-25:])
+    return RuntimeError(f"the image build failed; see {log}\n{tail}")
+
+
 def run_logged(builder: Machine, command: str, log: Path) -> None:
     """Run the build, and bring what it printed back to ``log`` however it ends."""
     failure = None
@@ -75,8 +111,7 @@ def run_logged(builder: Machine, command: str, log: Path) -> None:
         failure = error
     builder.download(_LOG, log)
     if failure is not None:
-        tail = "\n".join(log.read_text(errors="replace").splitlines()[-25:])
-        raise RuntimeError(f"the image build failed; see {log}\n{tail}") from failure
+        raise _failed(log) from failure
 
 
 def _use_own_resolver(builder: VirtualMachine) -> None:

@@ -40,6 +40,13 @@ def test_rows_go_by_every_column_of_the_key():
     assert changed_rows(before, after) == ["album/1 is gone (it was {'kind': 'album', 'item': '1'})"]
 
 
+def test_a_blank_that_was_filled_in_can_be_allowed():
+    before = _table(["id", "disc", "year"], ["1", None, 1999])
+    after = _table(["id", "disc", "year"], ["1", 1, 2001])
+    assert len(changed_rows(before, after)) == 2
+    assert changed_rows(before, after, blanks_may_fill=True) == ["1: year was 1999, is 2001"]
+
+
 def test_a_lost_table_column_or_database_is_missing():
     before = _state(tracks=_table(["id", "mood"]), plays=_table(["id"]))
     assert missing_schema(before, _state(tracks=_table(["id"]))) == ["a.db: tracks.mood", "a.db: plays"]

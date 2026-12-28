@@ -262,9 +262,10 @@ system-test-large: require-venv
 
 ## Release system test (tests/release): builds what the next release would
 ## publish, upgrades a used streamer to it, builds a new image from it, and
-## checks both, on virtual machines. Publishes nothing. Slow; needs KVM, podman
-## and the network. APP=<KalinkaAI checkout> includes the web player; other
-## arguments of run.py via ARGS, e.g. make release-test ARGS="--ref origin/main"
+## checks both, on virtual machines, or with ARGS=--box on a Raspberry Pi, whose
+## card it erases. Publishes nothing. Slow; needs KVM, podman and the network.
+## APP=<KalinkaAI checkout> includes the web player; other arguments of run.py
+## via ARGS, e.g. make release-test ARGS="--ref origin/main"
 release-test: require-venv
 	@$(PY) tests/release/run.py all $(if $(APP),--app $(APP)) $(ARGS)
 

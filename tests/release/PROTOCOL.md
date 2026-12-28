@@ -15,6 +15,8 @@ What has to hold before a release goes out. `run.py` checks everything in the au
 
 When the upgrade is run a second time with the installer the website serves today, the report has that box as **upgraded-published-installer**.
 
+On a Raspberry Pi there is no **baseline**: it has one card, and the checks change it.
+
 The old box is not empty. Its owner has 35 tracks in eight formats, on the streamer and on a network share with a password. They have changed settings in every section, set up the renderer and an equaliser curve, marked favourites, made two collections and left a queue half played. `owner.py` and `library.py` hold the details.
 
 ## Automated checks
@@ -69,6 +71,7 @@ Every table is read from a copy before and after, once the new version has finis
 | S6 | The equaliser still has its curve, and it is on | upgraded, restored |
 | S7 | An AcoustID key entered before accounts existed is still there | upgraded, restored |
 | S8 | A setting saved now is used, and is still there after the server restarts | every box |
+| S9 | AcoustID offers to connect an account, and can with the build's own application key | every box, since 5.28.0 |
 
 ### Everyday use
 
@@ -106,6 +109,18 @@ Each made track is a tone of its own pitch, and the virtual machine's sound card
 | F28 | The release notes of the installed version are shown | every box, since 5.28.0 |
 | F29 | Logs can be exported, and hold no password or key | every box |
 
+### Looking things up
+
+My Library's enrichment is switched on for these and off again after them. The copy of MusicBrainz Kalinka downloads here is the test's own: small, laid out as the published one, and it knows exactly the test's music.
+
+| Item | What has to hold | Checked on |
+|---|---|---|
+| E1 | Kalinka downloads its copy of MusicBrainz by itself, once, and says it uses it | every box, since 5.28.0 |
+| E2 | Every artist, album and track is matched from the copy while musicbrainz.org is down | every box, since 5.28.0 |
+| E3 | An album whose files name no genre gets one, and can be found by it | every box, since 5.28.0 |
+| E4 | What files do say stays, and so do ids, favourites and collections | every box, since 5.28.0 |
+| E5 | Smart Search reads the tracks' details once they are filled in | every box, since 5.28.0 |
+
 ### Health
 
 These run last, so they also cover everything above.
@@ -120,13 +135,9 @@ These run last, so they also cover everything above.
 
 ## Left out for now
 
-**Enrichment** is switched off on every box, so nothing here looks up MusicBrainz or the other online sources. Their answers and speed vary from day to day, and a fix is on its way. Until it is back, nobody checks:
-
-- that artists, albums and covers are still filled in after an upgrade
-- that details found before an upgrade are kept
-- the half of Smart Search that reads a track's details. The half that listens to the music is checked
-
-To bring it back, remove `enricher.enabled` from `SETTINGS` in `owner.py` and wait for the `enrichment` stage in `Streamer.await_library`.
+- **The online sources themselves.** The test's stand-in answers for musicbrainz.org that it is down, and Wikidata, Deezer and the Cover Art Archive are switched off. AcoustID is not asked, as MusicBrainz's copy knows every track.
+- **Details found before an upgrade.** Enrichment is off until the box runs 5.28.0, because the versions before it can only ask musicbrainz.org.
+- **The real copy of MusicBrainz**, 1.9 GB to download: M13.
 
 ## Manual checks
 
@@ -146,3 +157,4 @@ Copy this table into the release's notes to yourself and fill in the last column
 | M10 | Start the display image with a screen attached | The now-playing screen appears and follows playback | |
 | M11 | Pull the power during an update, then start the streamer again | It starts, and the update can be taken again | |
 | M12 | Sign in to a plugin from the catalog that needs it, update the streamer, use the plugin | It is still installed and still signed in | |
+| M13 | On a box with your own music and 7 GB free, leave MusicBrainz on Automatic after the update | The settings page shows the download and then the copy's date, and albums get their details within the hour | |
