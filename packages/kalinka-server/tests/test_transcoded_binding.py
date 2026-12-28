@@ -382,6 +382,32 @@ async def test_switch_renderer_during_open_uses_the_selection_position(
     assert source.start_offset_ms == 0
 
 
+@pytest.mark.parametrize("sent_meanwhile", [False, True])
+async def test_a_setting_that_drops_a_paused_track_leaves_the_pick_opening(
+    queue, renderer, slow_start, modes, sent_meanwhile
+):
+    opening, release = slow_start
+    modes.clear()
+    await queue.add(_tracks("paused", "picked"))
+    await queue.play()
+    await settled()
+    await queue.pause(True)
+    await settled()
+    modes[renderer.RENDERER_ID] = TranscodeMode.enabled
+    await queue.play(1)
+    await asyncio.wait_for(opening.wait(), 1)
+
+    renderer.rebuild()
+    if not sent_meanwhile:
+        await settled()
+    release.set()
+    await settled()
+
+    state = await queue.get_playback_state()
+    assert state.state is PlayerStateEnum.PLAYING and state.index == 1
+    assert renderer.current is not None
+
+
 async def test_interruption_during_open_resumes_the_selection(
     queue, renderer, slow_start, modes, transcoder
 ):
@@ -578,6 +604,27 @@ async def test_a_delayed_conversion_replaces_only_after_open(
     assert operations(renderer) == ["enqueue_source", "set_source"]
     assert renderer.current != old
     assert not transcoder.streams[0].closed
+
+
+async def test_a_plain_stop_supersedes_a_slow_conversion(
+    queue, renderer, transcoded, modes, delayed_conversion
+):
+    opening, release = delayed_conversion
+    await queue.add(_tracks("flac"))
+    await queue.play()
+    await settled()
+    set_mode(renderer, transcoded, modes, TranscodeMode.enabled)
+    await asyncio.wait_for(opening.wait(), 1)
+
+    renderer.rebuild(resumable=False)
+    await settled()
+    assert not queue._resolution.active
+    release.set()
+    await settled()
+
+    assert "set_source" not in operations(renderer)
+    assert renderer.current is None
+    assert (await queue.get_playback_state()).state is PlayerStateEnum.STOPPED
 
 
 @pytest.mark.parametrize("command", ["play", "revert", "stop", "seek"])
@@ -1049,6 +1096,54 @@ async def test_disabling_it_stops_a_track_the_renderer_cannot_play(
         for call in emitter.dispatch.call_args_list
     ]
     assert _DSD_DISABLED in messages
+
+
+@pytest.mark.parametrize("music_pcm", [0, 2])
+@pytest.mark.parametrize("paused", [False, True])
+async def test_play_works_after_a_plain_stop_of_a_converted_track(
+    queue, renderer, transcoder, music_pcm, paused
+):
+    """Fixed output stops the renderer until someone presses play."""
+    renderer.music_pcm = music_pcm
+    renderer.connect()
+    await queue.add(_tracks("dsd", "flac"))
+    await queue.play()
+    await settled()
+    if paused:
+        await queue.pause(True)
+        await settled()
+
+    renderer.rebuild(resumable=False)
+    await settled()
+
+    assert (await queue.get_playback_state()).state is PlayerStateEnum.STOPPED
+    assert transcoder.streams[-1].closed
+    before = len(sent(renderer))
+    await queue.play()
+    await settled()
+    assert len(sent(renderer)) == before + 1
+    assert (await queue.get_playback_state()).state is PlayerStateEnum.PLAYING
+    assert queue.current_track_id == 0
+
+
+async def test_a_stop_from_before_a_converted_track_arrived_is_not_its_own(queue, renderer):
+    """A graph built as the track arrives first says that it rests."""
+    renderer.music_pcm = 2
+    renderer.connect()
+    renderer.buffering = True
+    arrive = renderer._enqueue
+
+    def rest_then_arrive(source) -> None:
+        renderer.rebuild()
+        arrive(source)
+
+    renderer._enqueue = rest_then_arrive
+    await queue.add(_tracks("dsd"))
+    await queue.play()
+    await settled()
+
+    assert renderer.current is not None
+    assert (await queue.get_playback_state()).state is PlayerStateEnum.BUFFERING
 
 
 async def test_the_state_joins_the_transcoders_and_the_renderers(queue, renderer):
@@ -1839,6 +1934,28 @@ async def test_music_final_boundary_after_finished_is_adopted_once(
     ]
     assert [s.index for s in states if s.state is PlayerStateEnum.PLAYING] == [0, 1]
     await queue.stop()
+
+
+async def test_a_setting_while_music_awaits_its_final_boundary_lets_it_move_on(
+    queue, renderer, transcoder
+):
+    _music_renderer(renderer)
+    await queue.add(_tracks("dsd-a", "dsd-b"))
+    await queue.play()
+    await settled()
+    (stream,) = transcoder.streams
+    renderer.finish_current()
+    await settled()
+
+    renderer.rebuild()
+    await settled()
+    _commit(stream, input_frame=20001)
+    await settled()
+    _commit(stream, frame=20000)
+    await settled()
+
+    assert not stream.closed
+    assert (await queue.get_playback_state()).index == 1
 
 
 async def test_music_tiny_tracks_do_not_block_renderer_startup(

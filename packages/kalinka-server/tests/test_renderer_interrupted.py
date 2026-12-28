@@ -20,6 +20,7 @@ from kalinka_server import renderer_player
 from kalinka_server.config_model import KalinkaConfig
 from kalinka_server.playqueue import PlayQueueImpl
 from kalinka_server.renderer_player import RendererPlayer
+from kalinka_server.renderer_proto import renderer_pb2 as pb
 from kalinka_server.renderer_registry import RendererRegistry
 from kalinka_server.renderer_sessions import SessionPool
 from kalinka_server.stream_state import AudioGraphNodeState, StreamState
@@ -110,6 +111,46 @@ async def test_the_stop_is_not_published(player, renderer, published, resumed):
     await asyncio.sleep(SETTLE_S)
 
     assert published.since(mark) == []
+
+
+@pytest.mark.parametrize("ending", ["finish_current", "fail_current"])
+async def test_a_track_that_reaches_a_stopped_renderer_is_not_reported(
+    player, renderer, published, ending
+):
+    """It is taken back, but may start, end or lose its source before that.
+    An owner told so would play on at full level."""
+    await _playing_at(player, renderer, 30000)
+    player.append(2, _source())
+    await asyncio.sleep(SETTLE_S)
+    late = renderer.commands[-1].enqueue_source.source
+    mark = len(published.states)
+
+    renderer.rebuild(resumable=False)
+    renderer._enqueue(late)
+    getattr(renderer, ending)()
+    await asyncio.sleep(SETTLE_S)
+
+    assert published.since(mark) == [AudioGraphNodeState.STOPPED]
+    assert published.states[-1].dropped == {1, 2}
+
+
+async def test_a_track_removed_before_the_renderer_came_to_it_ends_unnamed(
+    player, renderer, published
+):
+    """The renderer forgets its name first. An output that fails is news."""
+    await _playing_at(player, renderer, 30000)
+    renderer.rebuild(resumable=False)
+    await asyncio.sleep(SETTLE_S)
+    mark = len(published.states)
+
+    renderer._emit_state(pb.PLAYBACK_STATE_FINISHED, None)
+    renderer.fail_current()
+    await asyncio.sleep(SETTLE_S)
+    assert published.since(mark) == []
+
+    renderer.fail_current(source=pb.ERROR_SOURCE_AUDIO_OUTPUT)
+    await asyncio.sleep(SETTLE_S)
+    assert published.since(mark) == [AudioGraphNodeState.ERROR]
 
 
 async def test_the_track_holds_still_until_it_plays_again(

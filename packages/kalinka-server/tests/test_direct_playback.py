@@ -1601,6 +1601,63 @@ async def test_stopping_or_replacing_current_clears_queued_source(
         assert hold.state.current_track.id.id == "333"
 
 
+@pytest.mark.parametrize("delivered", [False, True])
+async def test_fixed_output_gives_up_the_queued_source(
+    queue, renderer, direct, monkeypatch, delivered
+):
+    """Full level: nothing may play until someone presses play."""
+    listener = Listener()
+    hold = await _hold_and_play(direct, listener)
+    opened, deliver = asyncio.Event(), hold._player._routes.deliver
+
+    async def slowly(*args):
+        await opened.wait()
+        return await deliver(*args)
+
+    monkeypatch.setattr(hold._player._routes, "deliver", slowly)
+    if delivered:
+        opened.set()
+    await hold.set_next(*_connect_track("222"))
+    await asyncio.sleep(SETTLE_S)
+
+    renderer.rebuild(resumable=False)
+    await asyncio.sleep(SETTLE_S)
+    opened.set()
+    await asyncio.sleep(SETTLE_S)
+
+    assert renderer.current is None
+    assert hold.state.state == PlayerStateEnum.STOPPED
+    assert listener.started_next == [] and listener.finished == 0
+
+
+async def test_a_setting_that_drops_the_last_track_keeps_what_was_asked_for_since(
+    queue, renderer, direct, monkeypatch
+):
+    listener = Listener()
+    hold = await _hold_and_play(direct, listener)
+    await hold.pause()
+    await asyncio.sleep(SETTLE_S)
+    opened, deliver = asyncio.Event(), hold._player._routes.deliver
+
+    async def slowly(*args):
+        await opened.wait()
+        return await deliver(*args)
+
+    monkeypatch.setattr(hold._player._routes, "deliver", slowly)
+    await hold.play(*_connect_track("222"))
+    await hold.set_next(*_connect_track("333"))
+    await asyncio.sleep(SETTLE_S)
+
+    renderer.rebuild()
+    await asyncio.sleep(SETTLE_S)
+    opened.set()
+    await asyncio.sleep(SETTLE_S)
+    renderer.finish_current()
+    await asyncio.sleep(SETTLE_S)
+
+    assert [track.id.id for track in listener.started_next] == ["333"]
+
+
 async def test_invalid_next_does_not_displace_valid_queued_source(
     queue, renderer, direct
 ):

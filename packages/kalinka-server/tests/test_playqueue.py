@@ -2241,6 +2241,205 @@ async def test_a_renderer_that_does_not_say_still_stops_the_queue(
     assert renderer.current is None
 
 
+async def _switch_to_fixed_output(playqueue, renderer) -> None:
+    """Full level: nothing may play until someone presses play."""
+    enqueued = len(_enqueued(renderer))
+
+    renderer.rebuild(resumable=False)
+    await asyncio.sleep(0.3)
+
+    assert len(_enqueued(renderer)) == enqueued, "nothing was started"
+    assert renderer.current is None
+    assert (await playqueue.get_playback_state()).state == PlayerStateEnum.STOPPED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("paused", [False, True])
+async def test_fixed_output_near_the_end_does_not_start_the_next_track(
+    playqueue, renderer, paused
+):
+    await _in_a_tracks_last_seconds(playqueue, renderer)
+    if paused:
+        await playqueue.pause(True)
+        await asyncio.sleep(0.2)
+
+    await _switch_to_fixed_output(playqueue, renderer)
+
+    assert playqueue.current_track_id == 0
+    await playqueue.play()
+    await asyncio.sleep(0.2)
+    assert _enqueued(renderer)[-1].uri == URL1
+    assert (await playqueue.get_playback_state()).state == PlayerStateEnum.PLAYING
+
+
+@pytest.mark.asyncio
+async def test_fixed_output_gives_up_a_next_track_still_being_fetched(
+    playqueue, renderer, sources
+):
+    gate = asyncio.Event()
+    sources.serve(to_track_id("2"), _held_until(gate))
+    await playqueue.add([_track_info("1"), create_track("2")])
+    await playqueue.play()
+    await asyncio.sleep(0.2)
+    renderer.report_position(DURATION_MS - 2000)
+    await asyncio.sleep(0.2)
+
+    await _switch_to_fixed_output(playqueue, renderer)
+    gate.set()
+    await asyncio.sleep(0.2)
+
+    assert renderer.current is None
+    assert (await playqueue.get_playback_state()).state == PlayerStateEnum.STOPPED
+
+
+@pytest.mark.asyncio
+async def test_a_next_track_that_reaches_a_stopped_renderer_is_taken_back(
+    playqueue, renderer, event_emitter
+):
+    """It was on its way as fixed output stopped the renderer, which starts
+    whatever reaches it."""
+    await _in_a_tracks_last_seconds(playqueue, renderer)
+    late = _enqueued(renderer)[-1]
+    event_emitter.reset_mock()
+
+    renderer.rebuild(resumable=False)
+    renderer._enqueue(late)
+    assert renderer.current == late.source_token
+    await asyncio.sleep(0.3)
+
+    assert renderer.current is None
+    assert playqueue.current_track_id == 0
+    assert set(_dispatched_states(event_emitter)) == {PlayerStateEnum.STOPPED}
+    assert playqueue._prefetch_task is None, "nothing is made ready behind it"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fetched_early", [False, True])
+async def test_a_setting_between_two_tracks_lets_the_next_one_play(
+    playqueue, renderer, sources, fetched_early
+):
+    """Nothing was on air to interrupt, so the stop it makes is plain."""
+    gate = asyncio.Event()
+    sources.serve(to_track_id("2"), _held_until(gate))
+    await playqueue.add([_track_info("1"), create_track("2")])
+    await playqueue.play()
+    await asyncio.sleep(0.2)
+    if fetched_early:
+        renderer.report_position(DURATION_MS - 2000)
+        await asyncio.sleep(0.1)
+    renderer.finish_current()
+    await asyncio.sleep(0.1)
+
+    renderer.rebuild()
+    await asyncio.sleep(0.1)
+    gate.set()
+    await asyncio.sleep(0.2)
+
+    assert playqueue.current_track_id == 1
+    assert (await playqueue.get_playback_state()).state == PlayerStateEnum.PLAYING
+
+
+@pytest.mark.asyncio
+async def test_play_works_after_fixed_output_crosses_a_track_being_sent(
+    playqueue, renderer, monkeypatch
+):
+    await playqueue.add([_track_info("1"), create_track("2")])
+    await playqueue.play()
+    await asyncio.sleep(0.2)
+    arrive = renderer._enqueue
+
+    def stop_then_arrive(source) -> None:
+        renderer.rebuild(resumable=False)
+        arrive(source)
+
+    with monkeypatch.context() as crossing:
+        crossing.setattr(renderer, "_enqueue", stop_then_arrive)
+        await playqueue.play(1)
+        await asyncio.sleep(0.2)
+    assert renderer.current is None
+    assert (await playqueue.get_playback_state()).state == PlayerStateEnum.STOPPED
+
+    await playqueue.play()
+    await asyncio.sleep(0.2)
+
+    assert renderer.current is not None
+    assert playqueue.current_track_id == 1
+    assert (await playqueue.get_playback_state()).state == PlayerStateEnum.PLAYING
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut_short_by", ["fail_current", "rebuild"])
+async def test_a_track_outlives_the_stop_of_the_output_opened_for_it(
+    playqueue, renderer, monkeypatch, cut_short_by
+):
+    """An output built as the track arrives first says that it rests."""
+    await playqueue.add([_track_info("1")])
+    await playqueue.play()
+    await asyncio.sleep(0.2)
+    arrive = renderer._enqueue
+
+    def rest_then_arrive(source) -> None:
+        renderer.rebuild()
+        arrive(source)
+
+    monkeypatch.setattr(renderer, "_enqueue", rest_then_arrive)
+    getattr(renderer, cut_short_by)()
+    await asyncio.sleep(0.3)
+
+    assert renderer.current is not None
+    assert (await playqueue.get_playback_state()).state == PlayerStateEnum.PLAYING
+
+
+@pytest.mark.asyncio
+async def test_a_next_track_lost_to_a_setting_as_it_arrived_is_sent_again(
+    playqueue, renderer, sources, monkeypatch
+):
+    gate = asyncio.Event()
+    sources.serve(to_track_id("2"), _held_until(gate))
+    await playqueue.add([_track_info("1"), create_track("2")])
+    await playqueue.play()
+    await asyncio.sleep(0.2)
+    renderer.report_position(DURATION_MS - 2000)
+    await asyncio.sleep(0.1)
+    renderer.finish_current()
+    with monkeypatch.context() as arriving:
+        arriving.setattr(renderer, "_enqueue", lambda _source: None)
+        gate.set()
+        await asyncio.sleep(0.1)
+        assert len(_enqueued(renderer)) == 2
+
+    renderer.rebuild()
+    await asyncio.sleep(0.2)
+
+    assert playqueue.current_track_id == 1
+    assert (await playqueue.get_playback_state()).state == PlayerStateEnum.PLAYING
+
+
+@pytest.mark.asyncio
+async def test_a_next_track_fetched_after_the_idle_release_still_plays(
+    playqueue, renderer, sources, monkeypatch
+):
+    """It opens a session of its own, which first says that nothing plays."""
+    monkeypatch.setattr(renderer_player, "IDLE_RELEASE_TIMEOUT_S", 0.1)
+    gate = asyncio.Event()
+    sources.serve(to_track_id("2"), _held_until(gate))
+    await playqueue.add([_track_info("1"), create_track("2")])
+    await playqueue.play()
+    await asyncio.sleep(0.2)
+    renderer.report_position(DURATION_MS - 2000)
+    await asyncio.sleep(0.1)
+    renderer.finish_current()
+    await asyncio.sleep(0.3)
+    assert renderer.session_id is None
+    renderer.finished = False  # a closed session stops the graph
+
+    gate.set()
+    await asyncio.sleep(0.3)
+
+    assert playqueue.current_track_id == 1
+    assert (await playqueue.get_playback_state()).state == PlayerStateEnum.PLAYING
+
+
 def _held_until(gate: asyncio.Event):
     async def retrieve() -> TrackSource:
         await gate.wait()
