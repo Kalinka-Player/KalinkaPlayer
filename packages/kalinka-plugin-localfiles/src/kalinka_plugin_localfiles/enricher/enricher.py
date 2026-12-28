@@ -7,7 +7,7 @@ import importlib.util
 import json
 import logging
 import time
-from typing import Dict, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, NamedTuple, Optional, Tuple
 
 from ..config_model import LocalFilesConfig
 from ..resolution.resolver import (
@@ -32,7 +32,7 @@ from .service_backoff import ServiceBackoff
 from .service_timings import ServiceTimings
 from .mb_copy_keeper import LocalCopyKeeper
 from .musicbrainz_plugin import MusicBrainzPlugin
-from .acoustid_plugin import AcoustIdPlugin
+from .acoustid_plugin import AcoustIdPlugin, never_playing
 from .wikidata_plugin import WikidataPlugin, is_name_match
 from .coverartarchive_plugin import CoverArtArchivePlugin
 from .deezer_plugin import DeezerPlugin
@@ -144,6 +144,9 @@ MAX_DEFERRALS = 5
 #: asked regardless. By then a row has been held through every cooldown.
 OUTAGE_WORTH_WAITING_S = 1800.0
 
+#: How often the idle worker looks for work nobody told it of.
+IDLE_WAKE_S = 30.0
+
 
 def _setup_changed() -> None:
     """Have the worker look again at what is unmatched."""
@@ -190,9 +193,16 @@ class MetadataEnricher:
     #: Rows the last pass left pending on an unavailable service.
     deferred_rows: int = 0
 
-    def __init__(self, config: LocalFilesConfig, db_manager: AsyncEnricherDb):
+    def __init__(
+        self,
+        config: LocalFilesConfig,
+        db_manager: AsyncEnricherDb,
+        is_playing: Callable[[], bool] = never_playing,
+    ):
+        """@param is_playing Whether music plays; see AcoustIdPlugin."""
         self.config = config
         self.db_manager = db_manager
+        self._is_playing = is_playing
         self.running = False
         self.lock = asyncio.Lock()
         self.plugins: list[EnricherPlugin] = []
@@ -267,8 +277,17 @@ class MetadataEnricher:
         if self.config.enricher.plugins.acoustid.lookup_key:
             self.plugins.insert(
                 self._acoustid_position,
-                AcoustIdPlugin(self.config, self.db_manager, approved=approved),
+                AcoustIdPlugin(
+                    self.config,
+                    self.db_manager,
+                    approved=approved,
+                    is_playing=self._is_playing,
+                ),
             )
+
+    @property
+    def _acoustid(self) -> Optional[AcoustIdPlugin]:
+        return next((p for p in self.plugins if isinstance(p, AcoustIdPlugin)), None)
 
     async def refresh_acoustid(self) -> bool:
         """Apply an account change between passes. Only approval needs another pass."""
@@ -428,6 +447,7 @@ class MetadataEnricher:
         """
         totals = {"artists": 0, "albums": 0, "tracks": 0}
         deferred_ids: set = set()
+        self.deferred_rows = 0
         try:
             while True:
                 logger.debug("Processing artists for enrichment")
@@ -448,7 +468,9 @@ class MetadataEnricher:
                     artists.processed + albums.processed + tracks.processed
                 )
 
-                if total_updates == 0:
+                if total_updates == 0 and (
+                    deferred_ids or not await self.resume_lookups()
+                ):
                     logger.debug("No more items to process, finishing enrichment")
                     break
         except TransientEnrichmentError as e:
@@ -501,15 +523,33 @@ class MetadataEnricher:
         """Have AcoustID, while it refuses the keys, asked whether it takes
         them now.
 
-        @return Whether it does, so the tracks it turned away are open again.
+        @return Whether it does, so the tracks it turned away can be reopened.
         """
-        for plugin in self.plugins:
-            if isinstance(plugin, AcoustIdPlugin):
-                try:
-                    return await plugin.ask_again()
-                except Exception as e:
-                    logger.warning("Could not ask AcoustID about the keys again: %s", e)
-        return False
+        if (acoustid := self._acoustid) is None:
+            return False
+        try:
+            return await acoustid.ask_again()
+        except Exception as e:
+            logger.warning("Could not ask AcoustID about the keys again: %s", e)
+            return False
+
+    async def resume_lookups(self) -> bool:
+        """Reopen some of the tracks that wait for their AcoustID lookup, if
+        they can have it now.
+
+        @return Whether any were. None are while a row waits for a service:
+            every pass uses up some of the time it is held for.
+        """
+        if self.deferred_rows or (acoustid := self._acoustid) is None:
+            return False
+        try:
+            reopened = await acoustid.resume_lookups()
+        except Exception as e:
+            logger.warning("Could not reopen tracks for their AcoustID lookup: %s", e)
+            return False
+        if reopened:
+            logger.info("Looking up %d track(s) that waited for AcoustID", reopened)
+        return bool(reopened)
 
     def next_retry_delay(self) -> Optional[float]:
         """Seconds until deferred rows are worth another attempt, or None
@@ -1145,9 +1185,7 @@ class MetadataEnricher:
         # merely echoed by a text search. Let the fingerprint rescue run even
         # if MusicBrainz fills the last missing field earlier in this chain.
         rescue_required = False
-        acoustid = next(
-            (p for p in self.plugins if isinstance(p, AcoustIdPlugin)), None
-        )
+        acoustid = self._acoustid
         if acoustid is not None and acoustid.can_enrich_track():
             rescue_required = await acoustid.needs_rescue(track)
 
@@ -1238,7 +1276,11 @@ class MetadataEnricher:
                 await self.db_manager.update_album_stats(updated_track["album_id"])
 
 
-async def _enricher_worker(config, db_manager: AsyncEnricherDb):
+async def _enricher_worker(
+    config,
+    db_manager: AsyncEnricherDb,
+    is_playing: Callable[[], bool] = never_playing,
+):
     """Background worker task for the enricher"""
 
     if _enricher_queue is None:
@@ -1246,7 +1288,7 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
         _shutdown_event.set()
         return
 
-    enricher_instance = MetadataEnricher(config, db_manager)
+    enricher_instance = MetadataEnricher(config, db_manager, is_playing)
 
     await enricher_instance.musicbrainz_copy.start()
     await enricher_instance.retry_after_config_change()
@@ -1283,7 +1325,7 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
     while True:
         try:
             now = time.monotonic()
-            timeout = 30.0
+            timeout = IDLE_WAKE_S
             if retry_at is not None:
                 timeout = max(0.5, min(timeout, retry_at - now))
 
@@ -1315,20 +1357,19 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
                         "Retrying rows that were waiting on an unavailable "
                         "service"
                     )
-                    delay = await run_pass()
-                    retry_at = None if delay is None else time.monotonic() + delay
                 elif await enricher_instance.ask_acoustid_again():
                     logger.info(
                         "AcoustID takes the keys again; looking up the tracks "
                         "it turned away"
                     )
-                    delay = await run_pass()
-                    retry_at = None if delay is None else time.monotonic() + delay
-                else:
+                elif not await enricher_instance.resume_lookups():
                     # No command in the timeout window; loop and wait again.
                     logger.debug(
                         "No enricher commands received; continuing to wait"
                     )
+                    continue
+                delay = await run_pass()
+                retry_at = None if delay is None else time.monotonic() + delay
                 continue
 
             # Small delay to avoid busy waiting
@@ -1342,8 +1383,15 @@ async def _enricher_worker(config, db_manager: AsyncEnricherDb):
     keeping.cancel()
 
 
-def start_enricher(config, db_manager: AsyncEnricherDb) -> Optional[asyncio.Task]:
-    """Start the enricher process in a background task"""
+def start_enricher(
+    config,
+    db_manager: AsyncEnricherDb,
+    is_playing: Callable[[], bool] = never_playing,
+) -> Optional[asyncio.Task]:
+    """Start the enricher process in a background task
+
+    @param is_playing Whether music plays; see AcoustIdPlugin.
+    """
     global _enricher_task
 
     def log_task_result(task):
@@ -1356,7 +1404,9 @@ def start_enricher(config, db_manager: AsyncEnricherDb) -> Optional[asyncio.Task
         logger.warning("Enricher task already running, not starting another")
         return _enricher_task
 
-    _enricher_task = asyncio.create_task(_enricher_worker(config, db_manager))
+    _enricher_task = asyncio.create_task(
+        _enricher_worker(config, db_manager, is_playing)
+    )
     _enricher_task.add_done_callback(log_task_result)
 
     logger.info("Started metadata enricher background task")

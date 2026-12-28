@@ -10,7 +10,7 @@ import select
 import struct
 import subprocess
 from contextlib import contextmanager, suppress
-from typing import BinaryIO, Iterator, Optional
+from typing import BinaryIO, Callable, Iterator, Optional
 
 from mutagen import MutagenError
 from mutagen.mp3 import BitrateMode, MPEGInfo
@@ -95,10 +95,14 @@ def fingerprint_file(binary: str, path: str) -> subprocess.CompletedProcess:
         )
 
 
-def fingerprint_stream(binary: str, source: BinaryIO) -> subprocess.CompletedProcess:
+def fingerprint_stream(
+    binary: str, source: BinaryIO, before_piece: Callable[[], None] = lambda: None
+) -> subprocess.CompletedProcess:
     """What fpcalc printed for a file handed to it through a pipe, reading
     ``source`` no further than fpcalc wants it.
 
+    @param before_piece Called before each read of ``source``. What it raises
+        stops fpcalc and is raised here.
     @note The duration it prints is not to be relied on. It is 0, or that of
         the part it read, where the start of the file does not tell it.
     @raise FpcalcUnavailable If fpcalc could not be started.
@@ -116,7 +120,7 @@ def fingerprint_stream(binary: str, source: BinaryIO) -> subprocess.CompletedPro
         )
     with process:
         try:
-            _feed(process, source)
+            _feed(process, source, before_piece)
             out, err = process.communicate(timeout=_STALLED_S)
         except BaseException:
             process.kill()
@@ -129,7 +133,9 @@ def fingerprint_stream(binary: str, source: BinaryIO) -> subprocess.CompletedPro
     )
 
 
-def _feed(process: subprocess.Popen, source: BinaryIO) -> None:
+def _feed(
+    process: subprocess.Popen, source: BinaryIO, before_piece: Callable[[], None]
+) -> None:
     """Hand ``source`` over until it ends or fpcalc has heard enough."""
     pipe = process.stdin
     os.set_blocking(pipe.fileno(), False)
@@ -138,6 +144,7 @@ def _feed(process: subprocess.Popen, source: BinaryIO) -> None:
         fcntl.fcntl(pipe, fcntl.F_SETPIPE_SZ, _PIECE)
     room = select.poll()
     room.register(pipe, select.POLLOUT)
+    before_piece()
     while piece := source.read(_PIECE):
         left = memoryview(piece)
         while left:
@@ -148,6 +155,7 @@ def _feed(process: subprocess.Popen, source: BinaryIO) -> None:
                 left = left[pipe.write(left) or 0 :]
             except BrokenPipeError:
                 return
+        before_piece()
 
 
 @contextmanager

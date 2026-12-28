@@ -6,8 +6,9 @@
 #include <stdexcept>
 
 namespace {
-/// The most that is asked for at once. A seek waits for what is on its way.
-constexpr uint64_t kMaxAsked = 256 * 1024;
+/// The most that is asked for at once: enough for DSD512 while the share takes
+/// 180 ms to answer. A seek waits for what is on its way.
+constexpr uint64_t kMaxAsked = 1024 * 1024;
 constexpr unsigned kMaxFailures = 3;
 constexpr auto kRetryDelay = std::chrono::milliseconds(500);
 

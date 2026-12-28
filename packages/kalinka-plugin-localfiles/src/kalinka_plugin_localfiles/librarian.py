@@ -17,11 +17,12 @@ from multiprocessing.connection import Connection
 from typing import Optional
 
 from .config_model import LocalFilesConfig
-from .scan_control import ScanControl
+from .scan_control import ScanControl, SharedFlag
 from .worker_utils import configure_worker_logging, lower_priority, set_proc_title
 from .indexer import indexer as indexer_mod
 from .indexer.indexer_db import AsyncIndexerDb
 from .enricher import enricher as enricher_mod
+from .enricher.acoustid_plugin import never_playing
 from .enricher.enricher_db import AsyncEnricherDb
 
 logger = logging.getLogger("librarian")
@@ -33,6 +34,7 @@ async def async_main(
     embedder_nudge_queue: Optional[multiprocessing.Queue] = None,
     scan_control: Optional[ScanControl] = None,
     account_reader: Connection | None = None,
+    playing: Optional[SharedFlag] = None,
 ):
     """Run the indexer and enricher worker loops in one event loop."""
     shutdown_event = asyncio.Event()
@@ -70,7 +72,11 @@ async def async_main(
         enricher_mod._searcher_nudge_queue = searcher_nudge_queue
         enricher_mod._embedder_nudge_queue = embedder_nudge_queue
         enricher_mod._shutdown_event = shutdown_event
-        enricher_task = enricher_mod.start_enricher(config, AsyncEnricherDb(config))
+        enricher_task = enricher_mod.start_enricher(
+            config,
+            AsyncEnricherDb(config),
+            playing.is_set if playing is not None else never_playing,
+        )
 
     if account_reader is not None and enrich_queue is not None:
 
@@ -113,6 +119,7 @@ def main(
     embedder_nudge_queue: Optional[multiprocessing.Queue] = None,
     scan_control: Optional[ScanControl] = None,
     account_reader: Connection | None = None,
+    playing: Optional[SharedFlag] = None,
 ):
     """Main entry point for the librarian daemon."""
     set_proc_title("kal-librarian")
@@ -128,6 +135,7 @@ def main(
                 embedder_nudge_queue,
                 scan_control,
                 account_reader,
+                playing,
             )
         )
     except KeyboardInterrupt:

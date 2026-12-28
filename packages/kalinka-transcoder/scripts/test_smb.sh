@@ -20,7 +20,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-run_against() {
+run_against() { # <smb.conf> [tests to leave out]
   local port
   container="$(podman run -d -p 127.0.0.1::445 -v "$work/music:/music:Z" \
     -v "$1:/etc/samba/smb.conf:ro,Z" "$image")"
@@ -33,7 +33,7 @@ run_against() {
     sleep 0.1
   done
   KALINKA_SMB_TEST_SERVER="127.0.0.1:$port" KALINKA_SMB_TEST_DIR="$work/music" \
-    "$tests" --gtest_filter='SmbShare.*:StreamServerTest.ContinuousAlbumOnNativeMusicReader:SmbPassthroughTest.*'
+    "$tests" --gtest_filter='SmbShare.*:StreamServerTest.ContinuousAlbumOnNativeMusicReader:SmbPassthroughTest.*'"${2:+-$2}"
   stop
 }
 
@@ -41,4 +41,4 @@ podman image exists "$image" || podman build -q -t "$image" "$context"
 run_against "$context/smb.conf"
 echo "Again, with a server that answers only two requests at once"
 sed '/^\[global\]/a smb2 max credits = 2' "$context/smb.conf" >"$work/smb.conf"
-run_against "$work/smb.conf"
+run_against "$work/smb.conf" SmbShare.KeepsUpWithDsd512OverASlowLink

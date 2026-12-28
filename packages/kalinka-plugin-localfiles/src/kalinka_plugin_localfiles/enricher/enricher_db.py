@@ -134,9 +134,7 @@ class AsyncEnricherDb(ProvenanceDb, AlbumStatsDb):
         """Record why AcoustID refuses the keys, or that it serves them again.
 
         Kept in the library so the settings page, which runs in another
-        process, can say so. Once it serves them, the tracks that settled
-        without their lookup are reopened. One still on its way through a
-        pass stays remembered, as it may yet settle without one.
+        process, can say so.
         """
         async with self._open() as conn:
             if refusal is None:
@@ -144,24 +142,6 @@ class AsyncEnricherDb(ProvenanceDb, AlbumStatsDb):
                     "DELETE FROM enricher_state WHERE key = ?",
                     (ACOUSTID_REFUSAL_KEY,),
                 )
-                await conn.execute(
-                    "DELETE FROM acoustid_owed "
-                    "WHERE track_id NOT IN (SELECT id FROM tracks)"
-                )
-                cursor = await conn.execute(
-                    "SELECT o.track_id FROM acoustid_owed o "
-                    "JOIN tracks t ON t.id = o.track_id WHERE t.enriched != 0"
-                )
-                settled = [row[0] for row in await cursor.fetchall()]
-                for part, marks in _chunks(settled):
-                    await conn.execute(
-                        f"UPDATE tracks SET enriched = 0 WHERE id IN ({marks})",
-                        part,
-                    )
-                    await conn.execute(
-                        f"DELETE FROM acoustid_owed WHERE track_id IN ({marks})",
-                        part,
-                    )
             else:
                 await conn.execute(
                     "INSERT INTO enricher_state (key, value) VALUES (?, ?) "
@@ -169,6 +149,35 @@ class AsyncEnricherDb(ProvenanceDb, AlbumStatsDb):
                     (ACOUSTID_REFUSAL_KEY, refusal.value),
                 )
             await conn.commit()
+
+    async def reopen_owed_lookups(self, limit: int) -> int:
+        """Reopen up to ``limit`` of the tracks that settled without the lookup
+        they needed, the longest waiting first; returns how many.
+
+        One still on its way through a pass stays remembered, as it may yet
+        settle without its lookup.
+        """
+        async with self._open() as conn:
+            await conn.execute(
+                "DELETE FROM acoustid_owed "
+                "WHERE track_id NOT IN (SELECT id FROM tracks)"
+            )
+            cursor = await conn.execute(
+                "SELECT o.track_id FROM acoustid_owed o "
+                "JOIN tracks t ON t.id = o.track_id WHERE t.enriched != 0 "
+                "ORDER BY o.rowid LIMIT ?",
+                (limit,),
+            )
+            settled = [row[0] for row in await cursor.fetchall()]
+            for part, marks in _chunks(settled):
+                await conn.execute(
+                    f"UPDATE tracks SET enriched = 0 WHERE id IN ({marks})", part
+                )
+                await conn.execute(
+                    f"DELETE FROM acoustid_owed WHERE track_id IN ({marks})", part
+                )
+            await conn.commit()
+        return len(settled)
 
     async def set_musicbrainz_copy(self, status: Optional[CopyStatus]) -> None:
         """Record how the local copy of MusicBrainz stands, for the settings

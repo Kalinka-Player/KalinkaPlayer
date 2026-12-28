@@ -117,6 +117,7 @@ async def test_setup_serves_other_folders_while_an_automount_waits(
     monkeypatch.setattr(LocalStorage, "canonical", wait_for_mount)
     monkeypatch.setattr(module_setup.multiprocessing, "Process", Mock())
     monkeypatch.setattr(module_setup.PlayHistoryRecorder, "run", AsyncMock())
+    monkeypatch.setattr(module_setup.PlaybackMarker, "run", AsyncMock())
     monkeypatch.setattr(made, "_discovery", Mock())
     monkeypatch.setattr(made, "_evaluate_subfeatures", AsyncMock())
     try:
