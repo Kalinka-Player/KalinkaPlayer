@@ -13,12 +13,11 @@ enum class Mp3Seek { Exact, Estimated };
 /**
  * @brief MPEG audio input, decoded to interleaved signed 16-bit PCM.
  *
- * A source of known length is a file: minimp3 indexes it, so it seeks and trims
- * its gapless padding. With Mp3Seek::Estimated it is not indexed, and its
- * length is an estimate unless a tag states it. One of unknown length is a
- * broadcast, decoded frame by frame as it arrives; it does not seek, and plays
- * on past the length a gapless tag gives. minimp3 and everything it reads
- * belong to the worker.
+ * Seekable files of known length are indexed and decoded up to the start of
+ * trailing metadata. Mp3Seek::Estimated skips the index and estimates duration
+ * unless a tag states it. Sequential or unmeasured sources play frame by frame
+ * as they arrive, even past the length a gapless tag gives. The worker owns
+ * minimp3 and everything it reads.
  */
 class Mp3StreamDecoder final : public SourceStreamDecoder {
 public:

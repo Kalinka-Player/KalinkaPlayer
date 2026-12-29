@@ -21,6 +21,7 @@
  * server does; `/whole` ignores Range and sends the whole file with
  * `Accept-Ranges: none`; `/held` does as `/whole` does, but sends only the
  * first HELD_BYTES until release() is called; any other path is a 404.
+ * `/length-only` ignores Range and omits Accept-Ranges.
  * `/strict-ranged` returns 416 for ranges extending past EOF, like BubbleUPnP.
  * `/refuses-ranges` answers any Range request with a bare 416 and a plain GET
  * with the whole file, chunked and of unstated length, as BubbleUPnP's

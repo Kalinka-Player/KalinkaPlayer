@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <curlpp/Easy.hpp>
+#include <optional>
 
 /**
  * @brief Reads a URL into a buffer on a thread of its own, in ranges where the
@@ -22,8 +23,8 @@
  * and read to its end; any other 416 is an error.
  *
  * A stream read without ranges can only be sought back to its start. Any other
- * seek is answered at once with where the stream has read to, and the transfer
- * carries on undisturbed.
+ * seek leaves the transfer running and returns the download position, or
+ * size_t(-1) if that position would falsely signal success.
  *
  * A stop or a seek wakes the request immediately, even when its sender has
  * gone quiet or the reader is waiting to retry a failed request.
@@ -92,7 +93,8 @@ private:
   void finishIfDrained();
   size_t headerCallback(char *buffer, size_t size, size_t nitems);
 
-  bool refusesSeekTo(size_t position) const;
+  /// The result of a refused seek, or no value if the seek can proceed.
+  std::optional<size_t> refusedSeek(size_t position) const;
   /// @return Whether the seek was taken; a refused one leaves the offset as is.
   bool handleSeekSignal(size_t position);
   void performRequest(std::stop_token stopToken);

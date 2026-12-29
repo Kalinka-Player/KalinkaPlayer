@@ -142,6 +142,10 @@ size_t AudioGraphHttpStream::headerCallback(char *buffer, size_t size,
   }
   std::string header(buffer, totalSize);
 
+  // A whole response gives no evidence of seek support without Accept-Ranges.
+  if (header.starts_with("HTTP/"))
+    acceptRange = responseCode == 206;
+
   if (header == "\r\n") {
     if (radio) {
       // Some radio proxies advertise a fictitious file length and honour
@@ -211,14 +215,17 @@ size_t AudioGraphHttpStream::headerCallback(char *buffer, size_t size,
   return totalSize;
 }
 
-bool AudioGraphHttpStream::refusesSeekTo(size_t position) const {
-  return !acceptRange && position != 0;
+std::optional<size_t> AudioGraphHttpStream::refusedSeek(size_t position) const {
+  if (acceptRange || !position)
+    return std::nullopt;
+  const auto downloaded = offset.load();
+  return downloaded == position ? size_t(-1) : downloaded;
 }
 
 bool AudioGraphHttpStream::handleSeekSignal(size_t position) {
   // The first reply can turn ranges off after seekTo() let the seek through.
-  if (refusesSeekTo(position)) {
-    seekRequestSignal.respond(offset);
+  if (const auto refused = refusedSeek(position)) {
+    seekRequestSignal.respond(*refused);
     return false;
   }
 
@@ -515,9 +522,8 @@ size_t AudioGraphHttpStream::seekTo(size_t absolutePosition) {
     return -1;
   }
   // Sending the seek would stop the transfer, and only a new one could follow.
-  if (refusesSeekTo(absolutePosition)) {
-    return offset;
-  }
+  if (const auto refused = refusedSeek(absolutePosition))
+    return *refused;
 
   spdlog::trace("AudioGraphHttpStream::seekTo({})", absolutePosition);
   seekRequestSignal.sendValue(absolutePosition);

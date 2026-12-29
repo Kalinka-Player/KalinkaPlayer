@@ -84,6 +84,7 @@ add_library(kalinka_audio_graph STATIC
   ${KALINKA_RENDERER_DIR}/src/native_player/Mp4SampleTable.cpp
   ${KALINKA_RENDERER_DIR}/src/native_player/Mp4StreamDecoder.cpp
   ${KALINKA_RENDERER_DIR}/src/native_player/Mp3StreamDecoder.cpp
+  ${KALINKA_RENDERER_DIR}/src/native_player/Mp3Trailers.cpp
   ${KALINKA_RENDERER_DIR}/src/native_player/MusepackStreamDecoder.cpp
   ${KALINKA_RENDERER_DIR}/src/native_player/SampleDecoder.cpp
   ${KALINKA_RENDERER_DIR}/src/native_player/SignalPath.cpp
