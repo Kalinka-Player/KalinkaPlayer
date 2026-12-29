@@ -596,6 +596,16 @@ TEST_F(AudioGraphHttpStreamTest, server_that_refuses_every_range_refuses_a_seek)
   EXPECT_EQ(server.requestsTo("/refuses-ranges"), 2u);
 }
 
+TEST_F(AudioGraphHttpStreamTest, BufferedBytesDoNotMakeARefusedSeekSucceed) {
+  constexpr auto held = LocalHttpServer::HELD_BYTES;
+  AudioGraphHttpStream stream(1, server.url("/held"), 2 * held);
+  ASSERT_EQ(stream.waitForDataFor({}, std::chrono::seconds(2), held), held);
+  EXPECT_NE(stream.seekTo(held), held);
+  server.release();
+  EXPECT_EQ(readToEnd(stream), fileContent(file));
+  EXPECT_EQ(server.requestsTo("/held"), 1u);
+}
+
 TEST_F(AudioGraphHttpStreamTest, seek_refused_mid_stream_leaves_the_transfer_running) {
   // A live stream refuses ranges in its header, the other with a 416 first.
   for (const auto &[path, requests] :

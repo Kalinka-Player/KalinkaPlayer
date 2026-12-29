@@ -1,7 +1,11 @@
 // No MINIMP3_ONLY_SIMD: minimp3 sets it where SIMD is certain; a Pi 1 has none.
 #define MINIMP3_IMPLEMENTATION
+// The file reader already stops before the entire trailer stack.
+#define MINIMP3_NOSKIP_ID3V1
+#define MINIMP3_NOSKIP_APEV2
 
 #include "Mp3StreamDecoder.h"
+#include "Mp3Trailers.h"
 
 #include "minimp3/minimp3_ex.h"
 
@@ -15,6 +19,60 @@
 #include <utility>
 
 namespace {
+/// Infer a free-format frame's unpadded length from three matching headers.
+int freeFormatBytes(std::span<const uint8_t> data) {
+  const auto *first = data.data();
+  for (size_t at = HDR_SIZE;
+       at < MAX_FREE_FORMAT_FRAME_SIZE && at + HDR_SIZE <= data.size(); ++at) {
+    const auto *second = first + at;
+    if (!hdr_compare(first, second))
+      continue;
+    const int bytes = int(at) - hdr_padding(first);
+    const auto next = at + bytes + hdr_padding(second);
+    if (bytes > 0 && next + HDR_SIZE <= data.size() &&
+        hdr_compare(first, first + next))
+      return bytes;
+  }
+  return 0;
+}
+
+/// Consecutive frames distinguish a zero-filled payload from padding.
+size_t frameEnd(std::span<const uint8_t> data, bool atAudioStart) {
+  size_t end = 0;
+  for (size_t i = 0; i + HDR_SIZE <= data.size();) {
+    const auto *first = data.data() + i;
+    if (!hdr_valid(first)) {
+      ++i;
+      continue;
+    }
+    const int freeFormat =
+        HDR_IS_FREE_FORMAT(first) ? freeFormatBytes(data.subspan(i)) : 0;
+    if (HDR_IS_FREE_FORMAT(first) && !freeFormat) {
+      ++i;
+      continue;
+    }
+    auto at = i;
+    size_t frames = 0;
+    while (at + HDR_SIZE <= data.size() &&
+           hdr_compare(first, data.data() + at)) {
+      const auto *header = data.data() + at;
+      const auto size =
+          hdr_frame_bytes(header, freeFormat) + hdr_padding(header);
+      if (size <= 0 || size_t(size) > data.size() - at)
+        break;
+      at += size;
+      ++frames;
+    }
+    if (frames >= 2 || (atAudioStart && i == 0 && frames)) {
+      end = at;
+      i = at;
+    } else {
+      ++i;
+    }
+  }
+  return end;
+}
+
 /// The length @p input's leading header gives its frame, when that frame could
 /// continue the stream @p decoder plays; otherwise 0.
 size_t streamFrameBytes(const mp3dec_ex_t &decoder,
@@ -29,24 +87,6 @@ size_t streamFrameBytes(const mp3dec_ex_t &decoder,
   const auto bytes =
       hdr_frame_bytes(header, decoder.free_format_bytes) + hdr_padding(header);
   return bytes > 0 ? size_t(bytes) : 0;
-}
-
-/// Whether @p searched, from decoder.offset on, is an ID3v2 tag running to the
-/// end of the source, perhaps after the last audio frame.
-bool atId3Trailer(const mp3dec_ex_t &decoder, std::span<const uint8_t> searched,
-                  uint64_t sourceSize) {
-  auto offset = decoder.offset;
-  if (const auto bytes = streamFrameBytes(decoder, searched);
-      bytes && bytes <= searched.size()) {
-    searched = searched.subspan(bytes);
-    offset += bytes;
-  }
-  if (searched.size() < MINIMP3_ID3_DETECT_SIZE || searched[3] < 2 ||
-      searched[3] > 4 || searched[4] == 0xff ||
-      (searched[3] != 4 && (searched[5] & 0x10)))
-    return false;
-  const auto tagBytes = mp3dec_skip_id3v2(searched.data(), searched.size());
-  return tagBytes && offset <= sourceSize && tagBytes == sourceSize - offset;
 }
 
 /// Whether @p searched is a final frame cut short. Cut within its header, it
@@ -151,7 +191,8 @@ public:
 /// minimp3's extended API, which indexes the whole source, to seek exactly.
 class Mp3StreamDecoder::FileCodec final : public Codec {
 public:
-  explicit FileCodec(Mp3StreamDecoder &owner) : owner(owner) {}
+  FileCodec(Mp3StreamDecoder &owner, uint64_t audioEnd)
+      : owner(owner), audioEnd(audioEnd) {}
   ~FileCodec() override { mp3dec_ex_close(&mp3); }
 
   StreamInfo open() override {
@@ -206,6 +247,16 @@ public:
   }
 
 private:
+  size_t read(std::span<uint8_t> dest) {
+    const auto at = owner.inputPosition();
+    const auto held = dest.data() - mp3.file.buffer;
+    bufferStart = mp3.offset ? mp3.offset : at - held;
+    if (at >= audioEnd)
+      return 0;
+    return owner.readInput(
+        dest.data(), std::min<uint64_t>(audioEnd - at, dest.size()), false);
+  }
+
   void openWith(int flags) {
     const int result = mp3dec_ex_open_cb(&mp3, &io, flags);
     owner.rethrowCallbackFailure();
@@ -219,8 +270,7 @@ private:
   /// header states no bitrate, without a tag.
   bool openEstimating() {
     openWith(MP3D_SEEK_TO_BYTE | MP3D_DO_NOT_SCAN);
-    encodedBytes =
-        owner.sourceLength() - std::min(owner.sourceLength(), mp3.start_offset);
+    encodedBytes = audioEnd - std::min(audioEnd, mp3.start_offset);
     if (mp3.vbr_tag_found) {
       length = mp3.samples / mp3.info.channels;
       // What follows the audio may be a tag with pictures.
@@ -240,20 +290,13 @@ private:
                                       : std::span<const uint8_t>{};
   }
 
-  // minimp3 also reports E_DECODE when the source ends in something other than
-  // whole frames: a tag, or a last frame cut short. Its sample estimate can't
-  // tell (the scan may omit frames near tags), so judge the bytes it searched.
   bool endsCleanly() const {
-    if (mp3.last_error != MP3D_E_DECODE)
-      return false;
-    const auto searched = failedSearchInput();
-    return atId3Trailer(mp3, searched, owner.sourceLength()) ||
-           (owner.inputPosition() == owner.sourceLength() &&
-            endsInCutFrame(mp3, searched));
+    return mp3.last_error == MP3D_E_DECODE &&
+           owner.inputPosition() == audioEnd &&
+           endsInCutFrame(mp3, failedSearchInput());
   }
 
-  /// After minimp3 finds no frame: the bytes it searched, from mp3.offset to
-  /// the end of its buffer, less any ID3v1 or APE tag it dropped from there.
+  /// Bytes searched from the last undecoded frame to the end of the buffer.
   std::span<const uint8_t> failedSearchInput() const {
     if (mp3.offset < bufferStart || mp3.offset - bufferStart > mp3.input_filled)
       return {};
@@ -262,6 +305,7 @@ private:
   }
 
   Mp3StreamDecoder &owner;
+  const uint64_t audioEnd;
   bool estimates = owner.seeking == Mp3Seek::Estimated;
   mp3dec_ex_t mp3{};
   uint64_t length = 0;       ///< In frames.
@@ -274,25 +318,19 @@ private:
   // business: a callback keeps what it meets and reports a short read.
   mp3dec_io_t io{.read = [](void *buffer, size_t size, void *self) -> size_t {
                    auto &codec = *static_cast<FileCodec *>(self);
-                   auto &owner = codec.owner;
-                   // Decoding moves its unread input to the buffer's front
-                   // before each read, and that input begins at its offset,
-                   // which is not set until the file is open.
-                   const auto held =
-                       static_cast<uint8_t *>(buffer) - codec.mp3.file.buffer;
-                   codec.bufferStart = codec.mp3.offset
-                                           ? codec.mp3.offset
-                                           : owner.inputPosition() - held;
                    try {
-                     return owner.readInput(buffer, size, false);
+                     return codec.read({static_cast<uint8_t *>(buffer), size});
                    } catch (...) {
-                     owner.keepCallbackFailure();
+                     codec.owner.keepCallbackFailure();
                      return 0;
                    }
                  },
                  .read_data = this,
                  .seek = [](uint64_t position, void *self) -> int {
-                   auto &owner = static_cast<FileCodec *>(self)->owner;
+                   auto &codec = *static_cast<FileCodec *>(self);
+                   auto &owner = codec.owner;
+                   if (position > codec.audioEnd)
+                     return -1;
                    try {
                      // The prefix holds the source's first bytes: rewinding
                      // into it spares the source a seek.
@@ -456,9 +494,31 @@ StreamInfo Mp3StreamDecoder::open() {
   prefix.resize(4096);
   prefix.resize(readAvailable(prefix.data(), prefix.size()));
   prefixUsed = 0;
-  if (sourceLength())
-    codec = std::make_unique<FileCodec>(*this);
-  else
+  if (const auto length = sourceLength()) {
+    if (prefix.size() < MINIMP3_ID3_DETECT_SIZE &&
+        length >= MINIMP3_ID3_DETECT_SIZE) {
+      const auto held = prefix.size();
+      prefix.resize(MINIMP3_ID3_DETECT_SIZE);
+      readExact(prefix.data() + held, prefix.size() - held);
+    }
+    const auto readAt = [&](uint64_t offset, std::span<uint8_t> dest) {
+      if (!offset && dest.size() == length) {
+        if (readInput(dest.data(), dest.size(), false) != dest.size())
+          throw std::runtime_error("Truncated MP3 file");
+        prefix.assign(dest.begin(), dest.end());
+        prefixUsed = 0;
+        return true;
+      }
+      if (!reposition(offset))
+        return false;
+      prefixUsed = prefix.size();
+      readExact(dest.data(), dest.size());
+      return true;
+    };
+    if (auto end = mp3::audioEnd(length, prefix, readAt, frameEnd))
+      codec = std::make_unique<FileCodec>(*this, *end);
+  }
+  if (!codec)
     codec = std::make_unique<BroadcastCodec>(*this);
   return codec->open();
 }

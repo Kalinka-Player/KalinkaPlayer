@@ -232,6 +232,8 @@ Reply answer(const Request &request, const std::string &body, bool first) {
     return {first ? ranged(request, body)
                   : respond(request, http::status::range_not_satisfiable)};
   }
+  if (target == "/length-only")
+    return {respond(request, http::status::ok, body)};
   if (target == "/whole" || target == "/held") {
     Response response = respond(request, http::status::ok, body);
     response.set(http::field::accept_ranges, "none");

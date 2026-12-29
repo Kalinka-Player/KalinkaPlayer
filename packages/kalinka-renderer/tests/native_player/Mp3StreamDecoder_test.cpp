@@ -260,8 +260,8 @@ std::vector<uint8_t> mp3Fixture(const std::string &path = testFile("tone440.mp3"
 }
 
 // Remove the fixture's Info frame to exercise the scanned CBR path.
-std::vector<uint8_t> withoutInfoFrame() {
-  auto bytes = mp3Fixture();
+std::vector<uint8_t>
+withoutInfoFrame(std::vector<uint8_t> bytes = mp3Fixture()) {
   mp3dec_t decoder{};
   mp3dec_init(&decoder);
   mp3dec_frame_info_t info{};
@@ -280,8 +280,6 @@ std::vector<uint8_t> decodeMp3(std::shared_ptr<AudioGraphOutputNode> source) {
   return pcm;
 }
 
-// Reference the codec's existing PCM, including how it treats trailing tags.
-// The renderer must preserve those samples and finish so the queue can advance.
 std::vector<uint8_t> codecPcm(const std::vector<uint8_t> &bytes) {
   mp3dec_ex_t decoder{};
   EXPECT_EQ(mp3dec_ex_open_buf(&decoder, bytes.data(), bytes.size(),
@@ -322,6 +320,103 @@ std::vector<uint8_t> id3v1Tag() {
   return tag;
 }
 
+std::vector<uint8_t> mgixTrailer() {
+  std::vector<uint8_t> tag{'M', 'G', 'I', 'X', 0x24, 0x77, 0x03};
+  tag.resize(128);
+  return tag;
+}
+
+using container_test::Bytes;
+
+Bytes enhancedId3() {
+  Bytes tag{'T', 'A', 'G', '+'};
+  tag.resize(227);
+  return tag;
+}
+
+void append(Bytes &out, const Bytes &bytes) {
+  out.insert(out.end(), bytes.begin(), bytes.end());
+}
+
+void little32(Bytes &out, uint32_t value) {
+  for (unsigned shift = 0; shift < 32; shift += 8)
+    out.push_back(uint8_t(value >> shift));
+}
+
+Bytes apeTag(unsigned version, bool header, unsigned valueSize = 4) {
+  Bytes item;
+  little32(item, valueSize);
+  little32(item, 0);
+  item.insert(item.end(), {'T', 'i', 't', 'l', 'e', 0});
+  item.insert(item.end(), valueSize, 'x');
+  const auto descriptor = [&](bool isHeader) {
+    Bytes block{'A', 'P', 'E', 'T', 'A', 'G', 'E', 'X'};
+    little32(block, version);
+    little32(block, 32 + item.size());
+    little32(block, 1);
+    little32(block, (header ? 0x80000000u : 0) | (isHeader ? 0x20000000u : 0));
+    block.resize(32);
+    return block;
+  };
+  auto tag = header ? descriptor(true) : Bytes{};
+  append(tag, item);
+  append(tag, descriptor(false));
+  return tag;
+}
+
+Bytes lyricsTag(bool v2) {
+  const std::string_view text =
+      v2 ? "LYRICSBEGININD0000210LYR00004test000033LYRICS200"
+         : "LYRICSBEGINtestLYRICSEND";
+  return {text.begin(), text.end()};
+}
+
+Bytes musicMatchTag(bool header, unsigned pictureBytes,
+                    unsigned metadataBytes) {
+  const std::string version = metadataBytes == 7868 ? "2.50" : "3.05";
+  const std::string sync = std::string("18273645\0\0"
+                                       "1.010000\0\0",
+                                       20) +
+                           version + "0000";
+  Bytes info(sync.begin(), sync.end());
+  info.resize(30);
+  info.resize(256, ' ');
+  Bytes tag = header ? info : Bytes{};
+  const std::string_view ext = pictureBytes ? "jpg " : "    ";
+  tag.insert(tag.end(), ext.begin(), ext.end());
+  little32(tag, pictureBytes);
+  tag.insert(tag.end(), pictureBytes, 'p');
+  little32(tag, 0);
+  append(tag, info);
+  tag.insert(tag.end(), metadataBytes, '-');
+  for (auto offset :
+       {0u, 4u, 8 + pictureBytes, 12 + pictureBytes, 268 + pictureBytes})
+    little32(tag, 10001 + offset);
+  const auto footer = "Brava Software Inc." + std::string(13, ' ') + version +
+                      std::string(12, ' ');
+  tag.insert(tag.end(), footer.begin(), footer.end());
+  return tag;
+}
+
+void expectSameAudio(const Bytes &audio, const Bytes &trailer,
+                     size_t startMs = 0) {
+  auto file = audio;
+  append(file, trailer);
+  Mp3StreamDecoder decoder(1, 16384, startMs);
+  decoder.connectTo(std::make_shared<container_test::BytesInput>(file));
+  const auto result = container_test::drain(decoder);
+  const auto state = decoder.getState();
+  ASSERT_EQ(state.state, AudioGraphNodeState::FINISHED);
+  ASSERT_TRUE(state.streamInfo);
+  auto reference = codecPcm(audio);
+  ASSERT_FALSE(reference.empty());
+  EXPECT_EQ(state.streamInfo->streamSize, reference.size() / 4);
+  const auto skip = startMs * 44100 / 1000 * 4;
+  ASSERT_LE(skip, reference.size());
+  reference.erase(reference.begin(), reference.begin() + skip);
+  EXPECT_EQ(result, reference);
+}
+
 std::vector<size_t> frameOffsets(const std::vector<uint8_t> &bytes) {
   std::vector<size_t> offsets;
   mp3dec_iterate_buf(
@@ -343,8 +438,6 @@ TEST_F(Mp3StreamDecoderTest, FinishesCbrAudioWithTrailingId3v24Metadata) {
       1, plain.url("/ranged"), 32768, 4096));
   ASSERT_FALSE(reference.empty());
   ASSERT_EQ(reference, codecPcm(bytes));
-  // Include a tag larger than minimp3's input window: validating it must
-  // neither allocate its declared size nor read its entire payload.
   for (const auto &[size, footer] :
        {std::pair<size_t, bool>{7, false}, {7, true}, {256 * 1024, true}}) {
     SCOPED_TRACE(size);
@@ -355,8 +448,220 @@ TEST_F(Mp3StreamDecoderTest, FinishesCbrAudioWithTrailingId3v24Metadata) {
     LocalHttpServer server({{"", std::string(tagged.begin(), tagged.end())}});
     EXPECT_EQ(decodeMp3(std::make_shared<AudioGraphHttpStream>(
                   1, server.url("/ranged"), 32768, 4096)),
-              codecPcm(tagged));
+              reference);
   }
+}
+
+TEST_F(Mp3StreamDecoderTest, PreservesAudioAndDurationAcrossTrailerStacks) {
+  const auto audio = withoutInfoFrame();
+  for (auto tag : {Bytes{}, id3v1Tag(), enhancedId3(), id3Trailer(7, true),
+                   id3Trailer(7, false), id3Trailer(256 * 1024, false),
+                   apeTag(1000, false), apeTag(2000, false), apeTag(2000, true),
+                   lyricsTag(false), lyricsTag(true), Bytes(256)}) {
+    SCOPED_TRACE(tag.size());
+    append(tag, id3v1Tag());
+    expectSameAudio(audio, tag);
+  }
+}
+
+TEST_F(Mp3StreamDecoderTest,
+       PreservesAudioBeforeMusicMatchWithOrWithoutPicture) {
+  const auto audio = withoutInfoFrame();
+  for (const auto size : {7868u, 7936u, 8004u, 8132u}) {
+    SCOPED_TRACE(size);
+    auto tag = musicMatchTag(size == 7868, size == 8004 ? 200000 : 0, size);
+    append(tag, id3v1Tag());
+    expectSameAudio(audio, tag);
+  }
+}
+
+TEST_F(Mp3StreamDecoderTest, SeeksThroughAudioWithSeveralTrailingTags) {
+  auto tag = id3Trailer(29, true);
+  append(tag, lyricsTag(true));
+  append(tag, apeTag(2000, true, 192 * 1024));
+  append(tag, mgixTrailer());
+  append(tag, id3v1Tag());
+  expectSameAudio(withoutInfoFrame(), tag, 4500);
+}
+
+TEST_F(Mp3StreamDecoderTest, LeavesZerosInsideTheLastFrameIntact) {
+  auto audio = withoutInfoFrame();
+  std::fill_n(audio.end() - 160, 160, 0);
+  for (size_t padding : {0, 1, 256, 24000}) {
+    SCOPED_TRACE(padding);
+    expectSameAudio(audio, Bytes(padding));
+  }
+}
+
+TEST_F(Mp3StreamDecoderTest, PreservesFreeFormatAudioBeforeLongPadding) {
+  auto audio = withoutInfoFrame();
+  for (auto at : frameOffsets(audio))
+    audio[at + 2] &= 0x0f;
+  const auto reference = codecPcm(audio);
+  ASSERT_FALSE(reference.empty());
+  for (size_t padding : {8192, 24000}) {
+    SCOPED_TRACE(padding);
+    auto file = audio;
+    append(file, Bytes(padding));
+    EXPECT_EQ(decodeMp3(std::make_shared<container_test::BytesInput>(file)),
+              reference);
+  }
+}
+
+TEST_F(Mp3StreamDecoderTest, PreservesAudioWhenPaddingFollowsATag) {
+  const auto audio = withoutInfoFrame();
+  for (auto tag :
+       {id3v1Tag(), mgixTrailer(), apeTag(2000, false), id3Trailer(100, true),
+        id3Trailer(100, false), lyricsTag(true)}) {
+    SCOPED_TRACE(tag.size());
+    append(tag, Bytes(256));
+    expectSameAudio(audio, tag);
+  }
+  auto musicMatch = musicMatchTag(false, 0, 8132);
+  append(musicMatch, Bytes(9000));
+  expectSameAudio(audio, musicMatch);
+}
+
+TEST_F(Mp3StreamDecoderTest, PrefersVerifiedTrailersToEmbeddedMarkers) {
+  const auto audio = withoutInfoFrame();
+  for (auto tag : {apeTag(2000, false, 1000), id3Trailer(1000, true),
+                   id3Trailer(1000, false), id3Trailer(64 * 1024, false)}) {
+    SCOPED_TRACE(tag.size());
+    std::ranges::copy(std::string_view("TAG"), tag.end() - 128);
+    expectSameAudio(audio, tag);
+  }
+  auto marked = audio;
+  std::ranges::copy(std::string_view("MGIX"), marked.end() - 96);
+  expectSameAudio(marked, Bytes(32));
+  auto id3 = id3v1Tag();
+  id3.back() = 0;
+  std::ranges::copy(std::string_view("APETAGEX"), id3.begin() + 65);
+  expectSameAudio(audio, id3);
+  append(id3, Bytes(256));
+  expectSameAudio(audio, id3);
+}
+
+TEST_F(Mp3StreamDecoderTest, FindsTrailingId3AfterLargeLeadingMetadata) {
+  auto audio = id3Trailer(512 * 1024, false);
+  append(audio, withoutInfoFrame());
+  expectSameAudio(audio, id3Trailer(64 * 1024, false));
+}
+
+TEST_F(Mp3StreamDecoderTest, LeavesTrailerMarkersInsideTheLastFrameIntact) {
+  for (const std::string_view marker : {"TAG", "MGIX", "TAG+"}) {
+    SCOPED_TRACE(marker);
+    auto audio = withoutInfoFrame();
+    std::ranges::copy(marker, audio.end() - (marker == "TAG+" ? 227 : 128));
+    expectSameAudio(audio, {});
+    expectSameAudio(audio, id3v1Tag());
+  }
+}
+
+TEST_F(Mp3StreamDecoderTest,
+       KeepsAudioBeforeStackedTagsDespiteAnEmbeddedTagPlus) {
+  auto stacked = apeTag(2000, false);
+  append(stacked, mgixTrailer());
+  for (auto tag : {mgixTrailer(), apeTag(2000, false), id3Trailer(13, true),
+                   id3Trailer(13, false), stacked}) {
+    SCOPED_TRACE(tag.size());
+    auto audio = withoutInfoFrame();
+    std::ranges::copy(std::string_view("TAG+"), audio.end() - 227 + tag.size());
+    append(tag, id3v1Tag());
+    expectSameAudio(audio, tag);
+  }
+}
+
+TEST_F(Mp3StreamDecoderTest, PlaysASequentialSourceOfKnownLengthFromTheStart) {
+  const auto audio = mp3Fixture();
+  EXPECT_EQ(
+      decodeMp3(std::make_shared<container_test::BytesInput>(audio, false)),
+      codecPcm(audio));
+}
+
+TEST_F(Mp3StreamDecoderTest, DoesNotDownloadTheFileTwiceWhenRangeIsIgnored) {
+  LocalHttpServer server(mp3file);
+  EXPECT_EQ(decodeMp3(std::make_shared<AudioGraphHttpStream>(
+                1, server.url("/length-only"), 32768, 4096)),
+            codecPcm(mp3Fixture()));
+  EXPECT_EQ(server.requestsTo("/length-only"), 1u);
+}
+
+TEST_F(Mp3StreamDecoderTest, KeepsASinglePaddedFrameAtTheStartOfTheAudio) {
+  auto audio = withoutInfoFrame();
+  audio.resize(frameOffsets(audio).at(1));
+  expectSameAudio(audio, Bytes(4));
+}
+
+TEST_F(Mp3StreamDecoderTest, RecognizesEnhancedId3AfterACutFrame) {
+  auto audio = withoutInfoFrame();
+  const auto last = frameOffsets(audio).back();
+  audio.pop_back();
+  auto tagged = audio;
+  append(tagged, enhancedId3());
+  append(tagged, id3v1Tag());
+  audio.resize(last);
+  EXPECT_EQ(decodeMp3(std::make_shared<container_test::BytesInput>(tagged)),
+            codecPcm(audio));
+}
+
+TEST_F(Mp3StreamDecoderTest, ReplaysASmallFileFromTheTrailerProbe) {
+  auto audio = withoutInfoFrame();
+  const auto frames = frameOffsets(audio);
+  ASSERT_GT(frames.size(), 10u);
+  audio.resize(frames[10]);
+  auto file = audio;
+  append(file, mgixTrailer());
+  append(file, id3v1Tag());
+  EXPECT_EQ(
+      decodeMp3(std::make_shared<container_test::BytesInput>(file, false)),
+      codecPcm(audio));
+}
+
+TEST_F(Mp3StreamDecoderTest, DoesNotTreatMalformedTrailersAsAudioBoundaries) {
+  auto ape = apeTag(2000, false);
+  std::fill_n(ape.end() - 20, 4, 0xff);
+  auto overlapsAudio = apeTag(2000, false);
+  ++overlapsAudio[overlapsAudio.size() - 20];
+  auto overlapsZeros = apeTag(2000, false);
+  overlapsZeros[overlapsZeros.size() - 20] += 4;
+  auto mismatchedHeader = apeTag(2000, true);
+  ++mismatchedHeader[12];
+  auto id3 = id3Trailer(7, true);
+  id3.back() ^= 1;
+  auto lyrics = lyricsTag(true);
+  lyrics[lyrics.size() - 10] = '9';
+  auto musicMatch = musicMatchTag(false, 0, 7936);
+  musicMatch[4] = 1;
+  for (const auto &tag : {ape, overlapsAudio, overlapsZeros, mismatchedHeader,
+                          id3, lyrics, musicMatch, Bytes(256, 'x')}) {
+    SCOPED_TRACE(tag.size());
+    auto encoded = withoutInfoFrame();
+    std::fill_n(encoded.end() - 4, 4, 0);
+    append(encoded, tag);
+    append(encoded, id3v1Tag());
+    Mp3StreamDecoder reader(1, 16384);
+    reader.connectTo(std::make_shared<container_test::BytesInput>(encoded));
+    container_test::drain(reader);
+    EXPECT_EQ(reader.getState().state, AudioGraphNodeState::ERROR);
+  }
+}
+
+TEST_F(Mp3StreamDecoderTest, PreservesAllAudioBeforeMgixWithOrWithoutId3v1) {
+  const auto audio = withoutInfoFrame();
+  auto trailer = mgixTrailer();
+  expectSameAudio(audio, trailer);
+  append(trailer, id3v1Tag());
+  expectSameAudio(audio, trailer);
+}
+
+TEST_F(Mp3StreamDecoderTest, RejectsATruncatedMgixBeforeId3v1) {
+  auto encoded = withoutInfoFrame();
+  append(encoded, mgixTrailer());
+  encoded.pop_back();
+  append(encoded, id3v1Tag());
+  decoder->connectTo(std::make_shared<container_test::BytesInput>(encoded));
+  EXPECT_FALSE(container_test::drain(*decoder).empty());
+  EXPECT_EQ(decoder->getState().state, AudioGraphNodeState::ERROR);
 }
 
 TEST_F(Mp3StreamDecoderTest, DoesNotAcceptATruncatedTrailerAsNormalEof) {
@@ -383,8 +688,7 @@ TEST_F(Mp3StreamDecoderTest, FinishesAFileCutPartwayThroughItsLastFrame) {
   };
   const auto beforeTheCut = decodedUpTo(last);
   ASSERT_FALSE(beforeTheCut.empty());
-  // Cut inside a header, minimp3 refuses the complete frame before it too,
-  // as it does the last frame before an ID3v2 trailer.
+  // A partial header makes minimp3 refuse the preceding frame too.
   const auto beforeTheLastWholeFrame = decodedUpTo(frames[frames.size() - 2]);
   constexpr size_t headerBytes = 4;
   struct Source {
@@ -527,6 +831,54 @@ std::vector<uint8_t> infoFrame(uint32_t frames, uint32_t bytes) {
 }
 } // namespace
 
+TEST_F(Mp3StreamDecoderTest, PreservesAudioWhenAReadSplitsTheLastFrameOrMgix) {
+  const auto audio =
+      repeated(withoutInfoFrame(mp3Fixture(testFile("silence30.mp3"))), 2);
+  const auto frames = frameOffsets(audio);
+  const auto boundary = std::ranges::lower_bound(frames, MINIMP3_IO_SIZE);
+  ASSERT_NE(boundary, frames.begin());
+  ASSERT_NE(boundary, frames.end());
+  const auto tag = mgixTrailer();
+  ASSERT_LT(MINIMP3_IO_SIZE - *std::prev(boundary), tag.size());
+  ASSERT_GT(*boundary, MINIMP3_IO_SIZE);
+  for (const auto end : {*std::prev(boundary), *boundary}) {
+    SCOPED_TRACE(end);
+    std::vector encoded(audio.begin(), audio.begin() + end);
+    const auto reference = codecPcm(encoded);
+    ASSERT_FALSE(reference.empty());
+    append(encoded, tag);
+    EXPECT_EQ(decodeMp3(std::make_shared<container_test::BytesInput>(encoded)),
+              reference);
+  }
+}
+
+TEST_F(Mp3StreamDecoderTest, SkipsLargeTagsWhenEstimatingDurationAndSeeking) {
+  const auto audio = withoutInfoFrame();
+  const auto frames = codecPcm(audio).size() / 4;
+  auto stacked = apeTag(2000, true, 192 * 1024);
+  append(stacked, mgixTrailer());
+  append(stacked, id3v1Tag());
+  for (const auto &tag :
+       {apeTag(2000, false, 192 * 1024), apeTag(2000, true, 192 * 1024),
+        id3Trailer(256 * 1024, true), stacked}) {
+    SCOPED_TRACE(tag.size());
+    auto tagged = audio;
+    append(tagged, tag);
+    auto source = std::make_shared<CountingInput>(std::move(tagged));
+    Mp3StreamDecoder reader(1, 16384, 3000, Mp3Seek::Estimated);
+    reader.connectTo(source);
+    const auto left = container_test::drain(reader).size() / 4;
+    const auto state = reader.getState();
+    reader.disconnect(source);
+    ASSERT_EQ(state.state, AudioGraphNodeState::FINISHED);
+    ASSERT_TRUE(state.streamInfo);
+    EXPECT_TRUE(state.streamInfo->sizeEstimated);
+    EXPECT_NEAR(double(state.streamInfo->streamSize), double(frames), 1152);
+    EXPECT_NEAR(double(left), double(frames - 3 * 44100), 44100 / 5);
+    EXPECT_LT(source->taken, audio.size() + 64 * 1024);
+  }
+}
+
 TEST_F(Mp3StreamDecoderTest, AnEstimatedSeekReadsNothingBeforeItsPlace) {
   constexpr size_t kTimes = 60, kRate = 44100, kFrame = 4;
   const auto once = withoutInfoFrame();
@@ -568,11 +920,12 @@ TEST_F(Mp3StreamDecoderTest, AnEstimatedSeekLeavesOutWhatFollowsTheAudio) {
 
   Mp3StreamDecoder decoder(1, 16384, whole / 2 * 1000 / 44100,
                            Mp3Seek::Estimated);
-  auto source = std::make_shared<container_test::BytesInput>(file);
+  auto source = std::make_shared<CountingInput>(file);
   decoder.connectTo(source);
   const auto left = container_test::drain(decoder).size() / kFrame;
   EXPECT_NEAR(double(left), double(whole) / 2, 44100 / 5);
   decoder.disconnect(source);
+  EXPECT_LT(source->taken, audio.size());
 }
 
 TEST_F(Mp3StreamDecoderTest, IndexesAFileWhoseLengthCannotBeEstimated) {
