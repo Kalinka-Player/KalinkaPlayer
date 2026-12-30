@@ -385,6 +385,9 @@ int AudioGraphHttpStream::readSingleChunk(std::stop_token stopToken) {
   request.reset();
   curlpp::options::Url myUrl(url);
   request.setOpt(myUrl);
+  // Only this machine can fetch the embedder's private fragment URL.
+  if (url.starts_with("http://127.0.0.1:"))
+    request.setOpt(curlpp::OptionTrait<std::string, CURLOPT_NOPROXY>("127.0.0.1"));
   // Radio CDNs such as Zeno reject unidentified clients before serving audio.
   request.setOpt(curlpp::options::UserAgent("KalinkaRenderer"));
   request.setOpt(curlpp::options::FollowLocation(true));

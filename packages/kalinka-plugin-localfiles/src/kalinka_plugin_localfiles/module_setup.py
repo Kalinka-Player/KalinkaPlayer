@@ -749,7 +749,7 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             if context.transcoder is not None:
                 self._fragments = FragmentServer(
                     context.transcoder,
-                    lambda: self._live_resolvers.get(config),
+                    self._current_resolver,
                     self._fragment_request_queue,
                     self._fragment_reply_queue,
                 )
@@ -1459,8 +1459,6 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
             self._inputmodule.close()
 
         await asyncio.to_thread(self._discovery.stop)
-        for resolvers in (self._live_resolvers, self._staged_resolvers):
-            resolvers.close()
 
         self._scan_control.available.clear()
         self._scan_control.pending.clear()
@@ -1475,6 +1473,9 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
 
         if self._fragments is not None:
             await self._fragments.stop()
+
+        for resolvers in (self._live_resolvers, self._staged_resolvers):
+            resolvers.close()
 
         if self._log_listener is not None:
             self._log_listener.stop()

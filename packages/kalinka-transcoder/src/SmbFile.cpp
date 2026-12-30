@@ -1,4 +1,5 @@
 #include "SmbFile.h"
+#include "SmbSessionPool.h"
 
 #include <smb2/smb2.h>
 
@@ -10,6 +11,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <deque>
 #include <stdexcept>
 #include <string_view>
@@ -18,6 +20,33 @@
 
 namespace {
 constexpr auto kReplyTimeout = std::chrono::seconds(20);
+constexpr auto kIdleReplyTimeout = std::chrono::milliseconds(500);
+
+// libsmb2 maps both expired and deleted sessions to EIO.
+constexpr uint32_t kNetworkSessionExpired = 0xC000035C;
+
+bool disconnected(smb2_context *context, int status) {
+  switch (-status) {
+  case ENETRESET:
+  case ECONNRESET:
+  case ENOTCONN:
+  case EPIPE:
+  case ETIMEDOUT:
+    return true;
+  case EIO: {
+    const auto error = static_cast<uint32_t>(smb2_get_nterror(context));
+    return error == SMB2_STATUS_USER_SESSION_DELETED ||
+           error == kNetworkSessionExpired;
+  }
+  default:
+    return false;
+  }
+}
+
+/// A failed session can be replaced before handing a file to the reader.
+struct Disconnected : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
 } // namespace
 
 std::optional<SmbLocation> parseSmbUri(const std::string &uri) {
@@ -59,9 +88,6 @@ void WakeSignal::waitFor(std::chrono::milliseconds timeout) {
 }
 
 struct SmbFile::Connection {
-  using Context =
-      std::unique_ptr<smb2_context, decltype(&smb2_destroy_context)>;
-
   /// A piece of the file, which one request usually brings whole.
   struct Piece {
     uint64_t offset;
@@ -79,28 +105,31 @@ struct SmbFile::Connection {
   std::unique_ptr<Piece> brought;
   bool answered = false;
   int status = 0;
-  smb2fh *file = nullptr;
+  std::optional<std::reference_wrapper<smb2fh>> file;
   smb2_stat_64 stat{};
   WakeSignal &wake;
   const std::function<void()> onWake;
-  Context context{smb2_init_context(), smb2_destroy_context};
+  bool healthy = true;
+  std::unique_ptr<SmbSession> session;
 
   Connection(WakeSignal &wake, std::function<void()> onWake)
-      : wake(wake), onWake(std::move(onWake)) {
-    if (!context)
-      throw std::runtime_error("SMB is unavailable");
-  }
+      : wake(wake), onWake(std::move(onWake)) {}
 
-  static void reply(smb2_context *, int status, void *data, void *self) {
+  static void reply(smb2_context *, int status, void *, void *self) {
     auto *connection = static_cast<Connection *>(self);
     connection->status = status;
     connection->answered = true;
-    if (status >= 0 && !connection->file)
-      connection->file = static_cast<smb2fh *>(data);
   }
 
-  [[noreturn]] void fail(const char *action) {
-    throw std::runtime_error(std::string("SMB ") + action + " failed");
+  static void opened(smb2_context *ctx, int status, void *data, void *self) {
+    reply(ctx, status, data, self);
+    if (status >= 0 && data)
+      static_cast<Connection *>(self)->file = *static_cast<smb2fh *>(data);
+  }
+
+  [[noreturn]] void fail(const char *action, const char *detail = "") {
+    healthy = false;
+    throw std::runtime_error(std::string("SMB ") + action + " failed" + detail);
   }
 
   static void fill(smb2_context *, int status, void *, void *self) {
@@ -117,7 +146,8 @@ struct SmbFile::Connection {
     piece.alone = std::ranges::none_of(asked, waits) &&
                   std::ranges::none_of(forgotten, waits);
     piece.waiting = true; // The reply may come before the call returns.
-    if (smb2_pread_async(context.get(), file, piece.data.data() + piece.filled,
+    if (smb2_pread_async(session->get(), &file->get(),
+                         piece.data.data() + piece.filled,
                          uint32_t(piece.data.size() - piece.filled),
                          piece.offset + piece.filled, fill, &piece) < 0) {
       piece.waiting = false;
@@ -126,21 +156,29 @@ struct SmbFile::Connection {
   }
 
   /// Runs @p begin, which starts one request, and waits for its reply.
-  /// @return What the reply came with, never negative.
-  template <typename Begin> int call(const char *action, Begin &&begin) {
+  template <typename Begin>
+  void call(const char *action, Begin &&begin,
+            std::chrono::milliseconds timeout = kReplyTimeout) {
     answered = false;
-    if (begin() < 0)
+    const int started = begin();
+    if (started >= 0)
+      waitUntil([this] { return answered; }, action, timeout);
+    const int result = started < 0 ? started : status;
+    if (result < 0) {
+      if (disconnected(session->get(), result))
+        throw Disconnected("SMB connection failed");
       fail(action);
-    waitUntil([this] { return answered; }, action);
-    if (status < 0)
-      fail(action);
-    return status;
+    }
   }
 
-  template <typename Done> void waitUntil(Done &&done, const char *action) {
-    const auto deadline = std::chrono::steady_clock::now() + kReplyTimeout;
+  template <typename Done>
+  void waitUntil(Done &&done, const char *action,
+                 std::chrono::milliseconds timeout = kReplyTimeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    healthy = false;
     while (!done())
       serve(done, action, deadline);
+    healthy = true;
   }
 
   template <typename Done>
@@ -149,15 +187,15 @@ struct SmbFile::Connection {
     const auto left = std::chrono::ceil<std::chrono::milliseconds>(
         deadline - std::chrono::steady_clock::now());
     if (left.count() <= 0)
-      throw std::runtime_error(std::string("SMB ") + action +
-                               " failed: the server does not answer");
+      throw Disconnected(std::string("SMB ") + action +
+                         " failed: the server does not answer");
     // Several while it connects: one for each address it tries.
     size_t count = 0;
     int nextAddress = -1;
-    const auto *fds = smb2_get_fds(context.get(), &count, &nextAddress);
+    const auto *fds = smb2_get_fds(session->get(), &count, &nextAddress);
     std::vector<pollfd> waits{{wake.fd(), POLLIN, 0}};
     for (size_t i = 0; i < count; ++i)
-      waits.push_back({fds[i], short(smb2_which_events(context.get())), 0});
+      waits.push_back({fds[i], short(smb2_which_events(session->get())), 0});
     const bool triesNext = nextAddress >= 0 && nextAddress < left.count();
     const int ready = ::poll(waits.data(), waits.size(),
                              triesNext ? nextAddress : int(left.count()));
@@ -165,47 +203,81 @@ struct SmbFile::Connection {
       wake.clear();
       onWake();
     }
-    if (ready == 0 && triesNext && smb2_service_fd(context.get(), -1, 0) < 0)
-      fail(action);
+    if (ready == 0 && triesNext && smb2_service_fd(session->get(), -1, 0) < 0)
+      throw Disconnected("SMB connection failed");
     for (size_t i = 1; i < waits.size() && !done(); ++i)
       if (waits[i].revents &&
-          smb2_service_fd(context.get(), waits[i].fd, waits[i].revents) < 0)
-        fail(action);
+          smb2_service_fd(session->get(), waits[i].fd, waits[i].revents) < 0)
+        throw Disconnected("SMB connection failed");
+  }
+
+  bool reusable() const {
+    auto complete = [](const auto &piece) {
+      return !piece->waiting && piece->status >= 0;
+    };
+    return healthy && std::ranges::all_of(asked, complete) &&
+           std::ranges::all_of(forgotten, complete);
+  }
+
+  void open(const SmbLocation &location,
+            std::chrono::milliseconds timeout = kReplyTimeout) {
+    call(
+        "open",
+        [&] {
+          return smb2_open_async(session->get(), location.path.c_str(),
+                                 O_RDONLY, opened, this);
+        },
+        timeout);
+    if (!file)
+      fail("open");
+    call(
+        "open",
+        [&] {
+          return smb2_fstat_async(session->get(), &file->get(), &stat, reply,
+                                  this);
+        },
+        timeout);
+    if (stat.smb2_type != SMB2_TYPE_FILE)
+      throw std::runtime_error("SMB open failed: not a file");
   }
 };
 
 SmbFile::SmbFile(const SmbLocation &location, const SmbCredentials &credentials,
                  WakeSignal &wake, std::function<void()> onWake)
     : connection(std::make_unique<Connection>(wake, std::move(onWake))) {
-  auto *context = connection->context.get();
-  const bool guest = credentials.username.empty();
-  const auto user = guest ? std::string("guest") : credentials.username;
-  smb2_set_user(context, user.c_str());
-  smb2_set_password(context, credentials.password.c_str());
-  // From SMB 3.1.1 on libsmb2 signs even a guest's requests, for which there is
-  // no key, and servers refuse them.
-  if (guest)
-    smb2_set_version(context, SMB2_VERSION_ANY2);
-  if (!credentials.domain.empty())
-    smb2_set_domain(context, credentials.domain.c_str());
-  connection->call("connection", [&] {
-    return smb2_connect_share_async(context, location.server.c_str(),
-                                    location.share.c_str(), user.c_str(),
-                                    Connection::reply, connection.get());
+  auto &reader = *connection;
+  reader.session = SmbSessionPool::shared().take(location, credentials);
+  if (reader.session) {
+    try {
+      reader.waitUntil(
+          [&] { return reader.session->closeStatus().has_value(); }, "close",
+          kIdleReplyTimeout);
+      if (reader.session->closeStatus() == 0) {
+        reader.open(location, kIdleReplyTimeout);
+        return;
+      }
+    } catch (const Disconnected &) {
+      // A NAS may drop an idle session between tracks.
+    }
+    reader.session.reset();
+    reader.file.reset();
+  }
+  reader.session = std::make_unique<SmbSession>(location, credentials);
+  const auto user =
+      credentials.username.empty() ? "guest" : credentials.username.c_str();
+  reader.call("connection", [&] {
+    return smb2_connect_share_async(
+        reader.session->get(), location.server.c_str(), location.share.c_str(),
+        user, Connection::reply, &reader);
   });
-  connection->call("open", [&] {
-    return smb2_open_async(context, location.path.c_str(), O_RDONLY,
-                           Connection::reply, connection.get());
-  });
-  connection->call("open", [&] {
-    return smb2_fstat_async(context, connection->file, &connection->stat,
-                            Connection::reply, connection.get());
-  });
-  if (connection->stat.smb2_type != SMB2_TYPE_FILE)
-    throw std::runtime_error("SMB open failed: not a file");
+  reader.open(location);
 }
 
-SmbFile::~SmbFile() = default;
+SmbFile::~SmbFile() {
+  if (connection->reusable() &&
+      connection->session->close(connection->file->get()))
+    SmbSessionPool::shared().put(std::move(connection->session));
+}
 
 uint64_t SmbFile::size() const { return connection->stat.smb2_size; }
 
@@ -234,7 +306,7 @@ std::span<const uint8_t> SmbFile::next() {
         connection->fail("read");
       // libsmb2 does not check the length of a reply to an empty request.
       if (piece.filled > piece.data.size())
-        throw std::runtime_error("SMB read failed: more came than was asked");
+        connection->fail("read", ": more came than was asked");
       if (piece.filled == piece.data.size()) {
         connection->brought = std::move(asked.front());
         asked.pop_front();
@@ -243,7 +315,7 @@ std::span<const uint8_t> SmbFile::next() {
       // libsmb2 may send an empty request while others use up what the server
       // allows at once.
       if (piece.status == 0 && piece.alone)
-        throw std::runtime_error("SMB read failed: the file ended early");
+        connection->fail("read", ": the file ended early");
       connection->request(piece);
     }
     connection->waitUntil(

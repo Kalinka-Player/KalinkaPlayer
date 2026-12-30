@@ -45,8 +45,7 @@ private:
 };
 
 /**
- * @brief One file on an SMB share, open for reading over a connection of its
- * own.
+ * @brief One file on an SMB share, with exclusive use of a pooled connection.
  *
  * Several pieces can be asked for at once, so that the link does not stand idle
  * for a round trip between them.

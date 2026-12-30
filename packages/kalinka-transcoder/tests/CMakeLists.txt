@@ -22,6 +22,7 @@ target_compile_definitions(kalinka-transcoder-tests PRIVATE
 )
 target_link_libraries(kalinka-transcoder-tests PRIVATE
   kalinka_transcoder_core
+  smb2
   GTest::gtest_main
 )
 include(GoogleTest)
