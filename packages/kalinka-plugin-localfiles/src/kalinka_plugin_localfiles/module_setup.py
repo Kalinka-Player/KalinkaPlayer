@@ -1275,6 +1275,9 @@ class KalinkaPluginLocalFiles(InputModulePlugin):
         if ACCOUNT in changed:
             settings = cast(LocalFilesConfig, candidate).enricher.plugins.acoustid
             if settings.account == AcoustIDAction.CONNECT and not settings.application_key:
+                logger.warning(
+                    "AcoustID connect refused during validation (missing application key)"
+                )
                 return [
                     ConfigIssue(path=ACCOUNT, message="Save the AcoustID application key first.")
                 ]

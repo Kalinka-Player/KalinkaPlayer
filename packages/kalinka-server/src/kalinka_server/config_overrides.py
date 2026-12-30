@@ -20,6 +20,7 @@ import stat
 import tempfile
 import types
 from pathlib import Path
+from time import monotonic
 from typing import (
     Annotated,
     Any,
@@ -259,27 +260,58 @@ def encode_settings(config: Path, overrides: Mapping[str, Any], *, create: bool)
 
 def save_overrides(path: str, overrides: Mapping[str, Any]) -> None:
     """Atomically rewrite the configuration, refusing to replace unreadable secrets."""
+    started = monotonic()
     config = Path(path)
-    config.parent.mkdir(parents=True, exist_ok=True)
-    previous = read_settings(config)
-    if ENVELOPE in previous:
-        unseal(config, previous)
-    data = encode_settings(config, overrides, create=ENVELOPE not in previous)
-    fd, tmp_path = tempfile.mkstemp(prefix=".overrides-", suffix=".tmp", dir=config.parent)
+    stage = "preparation"
+    tmp_path = None
     try:
+        config.parent.mkdir(parents=True, exist_ok=True)
+        previous = read_settings(config)
+        if ENVELOPE in previous:
+            unseal(config, previous)
+        data = encode_settings(config, overrides, create=ENVELOPE not in previous)
+        stage = "temporary file write"
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=".overrides-", suffix=".tmp", dir=config.parent
+        )
         with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()
+            written = monotonic()
+            stage = "file sync"
             os.fsync(f.fileno())
+            synced = monotonic()
+        stage = "replace"
         os.replace(tmp_path, config)
     except BaseException:
-        Path(tmp_path).unlink(missing_ok=True)
+        logger.warning(
+            "Settings write failed during %s after %.1f ms",
+            stage,
+            (monotonic() - started) * 1000,
+        )
+        if tmp_path is not None:
+            Path(tmp_path).unlink(missing_ok=True)
         raise
+    replaced = monotonic()
     try:
         sync_directory(config.parent)
     except OSError:
         # The rename is visible already. Keep the running configuration in sync.
-        logger.warning("Settings saved, but the directory could not be synced to disk")
+        logger.warning(
+            "Settings saved, but the directory could not be synced after %.1f ms",
+            (monotonic() - replaced) * 1000,
+        )
+    finished = monotonic()
+    log = logger.warning if finished - started >= 0.25 else logger.debug
+    log(
+        "Settings write took %.1f ms (prepare and write %.1f ms, file sync %.1f ms, "
+        "replace %.1f ms, directory sync %.1f ms)",
+        (finished - started) * 1000,
+        (written - started) * 1000,
+        (synced - written) * 1000,
+        (replaced - synced) * 1000,
+        (finished - replaced) * 1000,
+    )
 
 
 def store_override(

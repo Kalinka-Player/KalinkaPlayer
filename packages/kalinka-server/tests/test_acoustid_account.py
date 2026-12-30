@@ -30,6 +30,7 @@ def _actions(response):
 
 
 async def test_linking_through_settings(monkeypatch, tmp_path, caplog):
+    caplog.set_level("DEBUG")
     isolate_app(monkeypatch, tmp_path)
     for path in (paths.state_dir(), paths.media_dir()):
         os.makedirs(path, exist_ok=True)
@@ -38,7 +39,9 @@ async def test_linking_through_settings(monkeypatch, tmp_path, caplog):
         "_scan_entry_points",
         lambda: iter([("localfiles", KalinkaPluginLocalFiles)]),
     )
-    monkeypatch.setattr(module_setup, "SmbHostDiscovery", Mock)
+    discovery = Mock()
+    discovery.hosts.return_value = []
+    monkeypatch.setattr(module_setup, "SmbHostDiscovery", lambda: discovery)
     monkeypatch.setattr(config_model, "_APPLICATION_KEY", APP)
     monkeypatch.setattr(acoustid_link, "_POLL_SECONDS", 0.03)
     monkeypatch.setattr(
@@ -82,7 +85,11 @@ async def test_linking_through_settings(monkeypatch, tmp_path, caplog):
         ]
         invalid = {"changes": {SETTINGS + "pending_link": USER}}
         assert (await client.put("/server/config", json=invalid)).status_code == 422
+        assert "HTTP 422 during validation" in caplog.text
         connect = {"changes": {ACTION: "Connect to AcoustID"}}
+        stale = dict(connect, schema_version="stale")
+        assert (await client.put("/server/config", json=stale)).status_code == 409
+        assert "HTTP 409 during validation" in caplog.text
         answer = await client.post("/server/config/validate", json=connect)
         assert answer.json()["issues"] == []
         send.assert_not_called()
@@ -143,4 +150,12 @@ async def test_linking_through_settings(monkeypatch, tmp_path, caplog):
         assert len(readers) == 1 and readers[0].poll()
         assert readers[0].recv() == (APP, "")
         assert APP not in failed.text + caplog.text
+        assert "Settings write took" in caplog.text
+        assert "PUT /server/config took" in caplog.text
+        assert "GET /server/config took" in caplog.text
+        assert "AcoustID link ready for display" in caplog.text
+        assert "AcoustID connected after" in caplog.text
+        assert "request_link HTTP 400 application rejected" in caplog.text
+        for secret in (APP, USER, link["code"], "acoustid.org/link"):
+            assert secret not in caplog.text
         readers[0].close()

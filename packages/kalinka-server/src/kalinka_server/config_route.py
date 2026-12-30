@@ -10,6 +10,7 @@ import logging
 import subprocess
 from dataclasses import replace
 from pathlib import Path
+from time import monotonic
 from typing import Any, Awaitable, Callable, Dict
 
 from fastapi import FastAPI, HTTPException, Response
@@ -133,8 +134,10 @@ def register_config_routes(
 
     @app.get("/server/config")
     async def get_config():
+        started = monotonic()
         # Keep polling if approval arrives while a slower status view is resolving.
         enum_options = await build_enum_options(app.state.options_registry)
+        options_ready = monotonic()
         ok_in, _err_in, ok_dev, _err_dev = _partition_modules_and_devices()
         known = await build_values(
             base_config=config,
@@ -142,10 +145,21 @@ def register_config_routes(
             devices=ok_dev,
             dynamic_entries=app.state.dynamic_field_registry.values(),
         )
+        values_ready = monotonic()
         known.values[supervisor_management.STATUS_PATH] = await asyncio.to_thread(
             supervisor_management.status_text,
             config.server.manage_box,
             Path(paths.state_dir()),
+        )
+        finished = monotonic()
+        log = logger.info if finished - started >= 0.25 else logger.debug
+        log(
+            "GET /server/config took %.1f ms (options %.1f ms, values %.1f ms, "
+            "supervisor %.1f ms)",
+            (finished - started) * 1000,
+            (options_ready - started) * 1000,
+            (values_ready - options_ready) * 1000,
+            (finished - values_ready) * 1000,
         )
         return {
             "schema_version": app.state.schema_version,
@@ -266,8 +280,10 @@ def register_config_routes(
     async def _apply_settings(name: str, paths: frozenset[str]) -> None:
         try:
             await settings_changed(name, paths)
-        except Exception:  # noqa: BLE001 — the save stands whatever applying it does
-            logger.exception("%s could not take in its changed settings", name)
+        except Exception as exc:  # noqa: BLE001 — the save already succeeded
+            logger.error(
+                "%s could not apply its settings (%s)", name, type(exc).__name__
+            )
 
     @app.post("/server/config/validate")
     async def validate_config_fields(payload: Dict[str, Any]):
@@ -298,8 +314,37 @@ def register_config_routes(
         does, so a client can show which are saved without reading the whole
         configuration again.
         """
-        changes, issues = await _judge(payload)
-        return await _commit(changes, issues)
+        started = monotonic()
+        stage = "validation"
+        try:
+            changes, issues = await _judge(payload)
+            validated = monotonic()
+            stage = "commit"
+            result = await _commit(changes, issues)
+        except HTTPException as exc:
+            logger.warning(
+                "PUT /server/config HTTP %d during %s after %.1f ms",
+                exc.status_code,
+                stage,
+                (monotonic() - started) * 1000,
+            )
+            raise
+        finished = monotonic()
+        if isinstance(result, Response):
+            logger.warning(
+                "PUT /server/config HTTP %d during validation after %.1f ms",
+                result.status_code,
+                (finished - started) * 1000,
+            )
+        else:
+            logger.info(
+                "PUT /server/config took %.1f ms (HTTP 200, validation %.1f ms, "
+                "commit %.1f ms)",
+                (finished - started) * 1000,
+                (validated - started) * 1000,
+                (finished - validated) * 1000,
+            )
+        return result
 
     async def apply_config_changes(changes: Dict[str, Any]):
         """Validate and commit changes the server makes on a user's behalf,

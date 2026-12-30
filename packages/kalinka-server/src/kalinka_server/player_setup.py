@@ -502,7 +502,7 @@ class PreparedModuleCollection:
         before its ``setup()`` runs. Returns the override keys durably consumed
         this time (empty if none were armed or a persist failure forced a
         disarm), so the caller can reset their *loaded* value once the plugin
-        has acted (see ``_reset_consumed_one_shot_values``).
+        has acted (see ``_reset_one_shot_values``).
 
         A one-shot field (``json_schema_extra={"one_shot": True}``) is a "do X
         once" toggle, acted on when the plugin is next set up. We clear it from
@@ -530,39 +530,15 @@ class PreparedModuleCollection:
             try:
                 # Persist the reset FIRST; only then does the plugin act.
                 save_overrides(self.overrides_file, cleared)
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 logger.error(
-                    "Could not persist one-shot reset to %s; disarming %s for "
-                    "now so the action doesn't run without a durable reset: %s",
-                    self.overrides_file,
+                    "Could not persist one-shot reset for %s (%s), skipping the action",
                     armed,
-                    exc,
+                    type(exc).__name__,
                 )
-                default_config = plugin_class.CONFIG_MODEL()
-                for key in armed:
-                    attrs = key[len(prefix):].split(".")
-                    parent = plugin_config
-                    try:
-                        for part in attrs[:-1]:
-                            parent = getattr(parent, part)
-                        default_parent = default_config
-                        for part in attrs[:-1]:
-                            default_parent = getattr(default_parent, part)
-                        setattr(
-                            parent,
-                            attrs[-1],
-                            getattr(default_parent, attrs[-1]),
-                        )
-                    except (AttributeError, IndexError) as disarm_exc:
-                        logger.error(
-                            "Could not disarm one-shot '%s' after a persist "
-                            "failure; it may still act this time: %s",
-                            key,
-                            disarm_exc,
-                        )
-                # Disarmed, not consumed: the override stays on disk for a retry
-                # and the loaded value is already back to default, so there's
-                # nothing for the caller to reset.
+                self._reset_one_shot_values(
+                    plugin_name, plugin_class, plugin_config, armed
+                )
                 return []
 
         # When there's no overrides file the reset only lives in memory
@@ -601,35 +577,26 @@ class PreparedModuleCollection:
     def finish_immediate_actions(
         self, prepared: PreparedPlugin, keys: list[str]
     ) -> None:
-        self._reset_consumed_one_shot_values(
+        self._reset_one_shot_values(
             prepared.plugin_context.config.name,
             prepared.plugin_class,
             prepared.plugin_context.config,
             keys,
         )
 
-    def _reset_consumed_one_shot_values(
+    def _reset_one_shot_values(
         self,
         plugin_name: str,
         plugin_class: type[PluginBase],
         plugin_config: ModuleConfig,
-        consumed_keys: list[str],
+        keys: list[str],
     ) -> None:
-        """Reset the *loaded* value of already-consumed one-shot triggers back
-        to their field default, after the plugin has acted on them.
-
-        ``_consume_one_shot_overrides`` clears the override from disk but leaves
-        the armed value on ``plugin_config`` so the plugin can act. That live
-        object is what ``GET /server/config`` reports, so without this reset the
-        trigger reads as still-armed for the rest of the process — the UI shows
-        it "on" until the plugin is next set up from the (now-clean)
-        overrides. Clearing it here keeps the loaded value in step with disk.
-        """
-        if not consumed_keys:
+        """Disarm live triggers after use or when a durable reset fails."""
+        if not keys:
             return
         prefix = _plugin_prefix(plugin_name, plugin_class)
         default_config = plugin_class.CONFIG_MODEL()
-        for key in consumed_keys:
+        for key in keys:
             if not key.startswith(prefix):
                 continue
             attrs = key[len(prefix):].split(".")
@@ -642,10 +609,9 @@ class PreparedModuleCollection:
                 setattr(parent, attrs[-1], getattr(default_parent, attrs[-1]))
             except (AttributeError, IndexError) as exc:
                 logger.error(
-                    "Could not reset consumed one-shot '%s' on the loaded "
-                    "config; it may read as still-armed until it is next set up: %s",
+                    "Could not reset one-shot '%s' in memory (%s)",
                     key,
-                    exc,
+                    type(exc).__name__,
                 )
 
     def _reconcile_consumed_overrides(
@@ -837,7 +803,7 @@ class PreparedModuleCollection:
             # its loaded value to default so GET /server/config reflects the
             # disarmed state immediately, matching the already-cleared disk
             # override instead of echoing the armed value until it is next set up.
-            self._reset_consumed_one_shot_values(
+            self._reset_one_shot_values(
                 plugin_name,
                 entry["class"],
                 entry["config"],
