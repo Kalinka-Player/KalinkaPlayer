@@ -74,6 +74,20 @@ def client(tmp_path, library):
     return _client(tmp_path, library)
 
 
+@pytest.mark.parametrize("delay, visible", [(0.001, False), (1.5, True)])
+def test_only_slow_settings_reads_reach_the_normal_log(
+    client, monkeypatch, caplog, delay, visible
+):
+    times = iter([0, 0.01, 0.01 + delay, 0.02 + delay])
+    monkeypatch.setattr("kalinka_server.config_route.monotonic", lambda: next(times))
+    with caplog.at_level("INFO", logger="config_route"):
+        assert client.get("/server/config").status_code == 200
+    assert ("GET /server/config took" in caplog.text) is visible
+    if visible:
+        assert "values 1500.0 ms" in caplog.text
+    assert SECRET not in caplog.text
+
+
 def _client(
     tmp_path, library, instance=None, settings_changed=None, plugin_class=None,
     restart_paths=frozenset(),
@@ -222,6 +236,16 @@ class _Applying:
 
 
 class TestASaveReachesThePlugin:
+    def test_application_errors_never_include_the_exception_text(
+        self, tmp_path, library, caplog
+    ):
+        apply = AsyncMock(side_effect=ValueError(SECRET))
+        client = _client(tmp_path, library, settings_changed=apply)
+        answer = client.put("/server/config", json=_body(_read(client)))
+        assert answer.status_code == 200
+        assert "localfiles could not apply its settings (ValueError)" in caplog.text
+        assert SECRET not in caplog.text
+
     def test_with_the_paths_that_changed_within_it(self, tmp_path, library):
         applying = _Applying()
         client = _client(tmp_path, library, settings_changed=applying)
@@ -377,6 +401,7 @@ def test_failed_save_keeps_restart_and_dependent_settings(
         response = client.put("/server/config", json=changes)
 
     assert response.status_code == 500
+    assert "HTTP 500 during commit" in caplog.text
     assert SECRET not in caplog.text + response.text
     assert library == previous
     assert overrides == {_SOURCES + ".old": "retained"}

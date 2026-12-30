@@ -1,9 +1,12 @@
 """AcoustID device approval on the server's event loop."""
 
 import asyncio
+import logging
 import socket
+from asyncio import CancelledError
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
+from time import monotonic
 
 import requests
 from kalinka_plugin_sdk import ConfigOption
@@ -12,12 +15,16 @@ from pydantic import AwareDatetime, BaseModel, Field
 from .config_model import AcoustIDAction, AcoustIDConfig
 from .enricher.acoustid_keys import clean_key, key_headers
 
+logger = logging.getLogger(__name__.split(".")[-1])
+
 _SECTION = "enricher.plugins.acoustid."
 ACCOUNT = _SECTION + "account"
 APP_KEY = _SECTION + "api_key"
 PENDING = _SECTION + "pending_link"
 USER_KEY = _SECTION + "user_key"
 _POLL_SECONDS = 5
+# Leave room for persistence within the server's three-second plugin deadline.
+_REQUEST_TIMEOUT = 2.5
 _FAILURES = {
     "declined": "The connection was declined.",
     "expired": "The code expired.",
@@ -49,8 +56,17 @@ class _Link(BaseModel):
 class _LinkError(Exception):
     """A safe explanation of a failure, independent of the response text."""
 
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+def _elapsed_ms(start: float) -> float:
+    return (monotonic() - start) * 1000
+
 
 def _post(method: str, application: str, user: str = "") -> dict:
+    unavailable = "Could not reach AcoustID. Try again later."
     try:
         response = requests.post(
             f"https://api.acoustid.org/v2/user/{method}",
@@ -59,18 +75,36 @@ def _post(method: str, application: str, user: str = "") -> dict:
             timeout=(3, 5),
             allow_redirects=False,
         )
-        if response.status_code == 429:
-            raise _LinkError("Too many AcoustID requests. Try again later.")
-        body = response.json()
-        if isinstance(body, dict):
-            error = body.get("error")
-            if isinstance(error, dict) and error.get("code") == 4:
-                raise _LinkError("AcoustID rejected the application key.")
-            if response.status_code == 200 and body.get("status") == "ok":
-                return body
+    except requests.Timeout:
+        raise _LinkError(f"{method} network timeout", unavailable) from None
+    except requests.exceptions.SSLError:
+        raise _LinkError(f"{method} TLS failure", unavailable) from None
+    except requests.ConnectionError:
+        raise _LinkError(f"{method} connection failure", unavailable) from None
     except (requests.RequestException, ValueError, OSError):
-        pass
-    raise _LinkError("Could not reach AcoustID. Try again later.")
+        raise _LinkError(f"{method} transport failure", unavailable) from None
+    status = response.status_code
+    if type(status) is not int or not 100 <= status <= 599:
+        raise _LinkError(f"{method} invalid HTTP status", unavailable)
+    result = f"{method} HTTP {status}"
+    if status == 429:
+        raise _LinkError(
+            f"{result} rate limited", "Too many AcoustID requests. Try again later."
+        )
+    try:
+        body = response.json()
+    except (requests.RequestException, ValueError, OSError):
+        raise _LinkError(f"{result} invalid JSON", unavailable) from None
+    if isinstance(body, dict):
+        error = body.get("error")
+        if isinstance(error, dict) and error.get("code") == 4:
+            raise _LinkError(
+                f"{result} application rejected",
+                "AcoustID rejected the application key.",
+            )
+        if status == 200 and body.get("status") == "ok":
+            return body
+    raise _LinkError(f"{result} invalid response", unavailable)
 
 
 def _request_link(application: str) -> _Link:
@@ -81,7 +115,10 @@ def _request_link(application: str) -> _Link:
             return link
     except (TypeError, KeyError, ValueError):
         pass
-    raise _LinkError("AcoustID returned an invalid link. Try again later.")
+    raise _LinkError(
+        "request_link HTTP 200 invalid link",
+        "AcoustID returned an invalid link. Try again later.",
+    )
 
 
 def _status(link: _Link) -> str:
@@ -89,7 +126,9 @@ def _status(link: _Link) -> str:
     state = key.get("state") if isinstance(key, dict) else None
     if isinstance(state, str) and state in ("pending", "approved", *_FAILURES):
         return state
-    raise _LinkError("Could not check the AcoustID connection.")
+    raise _LinkError(
+        "HTTP 200 invalid approval state", "Could not check the AcoustID connection."
+    )
 
 
 class AcoustIDAccount:
@@ -137,12 +176,19 @@ class AcoustIDAccount:
             )
         ]
 
-    def _store(self, changes: dict[str, str]) -> None:
+    def _store(self, step: str, changes: dict[str, str]) -> None:
         assert self._save is not None
+        started = monotonic()
         try:
             self._save(changes)
         except (OSError, ValueError):
-            raise _LinkError("Could not save the AcoustID connection.") from None
+            logger.warning(
+                "AcoustID %s failed after %.1f ms", step, _elapsed_ms(started)
+            )
+            raise _LinkError(
+                "save failed", "Could not save the AcoustID connection."
+            ) from None
+        logger.info("AcoustID %s took %.1f ms", step, _elapsed_ms(started))
 
     async def close(self) -> None:
         """Stop polling without discarding a request that can resume on startup."""
@@ -160,21 +206,25 @@ class AcoustIDAccount:
 
     async def apply(self, action: AcoustIDAction) -> None:
         """Handle a saved action or resume a pending link after a restart."""
+        started = monotonic()
         await self.close()
         self.message = ""
         if self._save is None:
             if action != AcoustIDAction.NONE or self._config.pending_link:
+                logger.warning(
+                    "AcoustID connection requires server support for saving credentials"
+                )
                 self.message = "Update Kalinka Server to connect an AcoustID account."
             return
         try:
             if action == AcoustIDAction.DISCONNECT:
-                self._store({PENDING: "", USER_KEY: ""})
+                self._store("disconnect", {PENDING: "", USER_KEY: ""})
                 self._changed()
                 self.message = "AcoustID account removed from this player."
                 return
             if action == AcoustIDAction.CANCEL:
                 if self._config.pending_link:
-                    self._store({PENDING: ""})
+                    self._store("cancel pending link", {PENDING: ""})
                     if not clean_key(self._config.user_key):
                         self.message = "Connection cancelled."
                 return
@@ -185,75 +235,174 @@ class AcoustIDAccount:
                     link = _Link.model_validate_json(pending)
                 except ValueError:
                     link = None
-                if link and link.application == application and link.remaining() > 0:
+                remaining = link.remaining() if link else 0
+                if link and link.application == application and remaining > 0:
+                    logger.info(
+                        "AcoustID resuming pending link (%.1f s remaining)",
+                        remaining,
+                    )
                     self._watch(link)
                     return
-                self._store({PENDING: ""})
+                self._store("clear invalid or expired link", {PENDING: ""})
                 self.message = "The previous link is no longer valid. Connect again."
-            if action != AcoustIDAction.CONNECT:
-                return
-            if not application:
-                raise _LinkError("An AcoustID application key is required to connect.")
-            self.message = "Requesting a link from AcoustID…"
-            # The server gives live settings changes three seconds.
-            link = await asyncio.wait_for(
-                asyncio.to_thread(_request_link, application), 2.5
+            if action == AcoustIDAction.CONNECT:
+                await self._connect(application, started)
+        except CancelledError:
+            logger.info(
+                "AcoustID account action cancelled after %.1f ms", _elapsed_ms(started)
             )
-            if self._stopping() or self._config.application_key != application:
-                return
-            if link.remaining() <= 0:
-                raise _LinkError("The code expired. Connect again.")
-            self._store({PENDING: link.model_dump_json()})
-            self._watch(link)
-        except TimeoutError:
-            self.message = "AcoustID took too long to answer. Try again."
+            raise
         except _LinkError as exc:
+            logger.warning(
+                "AcoustID account action failed after %.1f ms (%s)",
+                _elapsed_ms(started),
+                exc.reason,
+            )
             self.message = str(exc)
+
+    async def _connect(self, application: str, started: float) -> None:
+        if not application:
+            raise _LinkError(
+                "missing application key",
+                "An AcoustID application key is required to connect.",
+            )
+        logger.info("AcoustID requesting a new link")
+        self.message = "Requesting a link from AcoustID…"
+        requested = monotonic()
+        try:
+            link = await asyncio.wait_for(
+                asyncio.to_thread(_request_link, application), _REQUEST_TIMEOUT
+            )
+        except TimeoutError:
+            logger.warning(
+                "AcoustID request_link timed out after %.1f ms", _elapsed_ms(requested)
+            )
+            self.message = "AcoustID took too long to answer. Try again."
+            return
+        except _LinkError as exc:
+            logger.warning(
+                "AcoustID request failed after %.1f ms (%s)",
+                _elapsed_ms(requested),
+                exc.reason,
+            )
+            self.message = str(exc)
+            return
+        logger.info("AcoustID request_link HTTP 200 in %.1f ms", _elapsed_ms(requested))
+        if self._stopping() or self._config.application_key != application:
+            logger.info("AcoustID discarded link after settings changed")
+            return
+        if link.remaining() <= 0:
+            raise _LinkError("link already expired", "The code expired. Connect again.")
+        self._store("save pending link", {PENDING: link.model_dump_json()})
+        remaining = link.remaining()
+        if remaining <= 0:
+            self._store("clear expired link", {PENDING: ""})
+            raise _LinkError(
+                "link expired during save", "The code expired. Connect again."
+            )
+        logger.info(
+            "AcoustID link ready for display after %.1f ms (%.1f s remaining)",
+            _elapsed_ms(started),
+            remaining,
+        )
+        self._watch(link)
 
     def _watch(self, link: _Link) -> None:
         self.message = link.instructions()
         self._task = asyncio.create_task(self._poll(link))
 
     async def _poll(self, link: _Link) -> None:
+        started = monotonic()
         original = self._config.user_key
         delay = _POLL_SECONDS
+        checks = 0
         try:
             while (remaining := link.remaining()) > 0:
                 await asyncio.sleep(min(delay, remaining))
                 if link.remaining() <= 0:
                     break
+                checks += 1
+                checking = monotonic()
                 try:
                     state = await asyncio.wait_for(
                         asyncio.to_thread(_status, link), link.remaining()
                     )
                 except TimeoutError:
+                    logger.warning(
+                        "AcoustID link_status timed out after %.1f ms",
+                        _elapsed_ms(checking),
+                    )
                     break
-                except _LinkError:
+                except _LinkError as exc:
                     delay = min(60, delay * 2)
-                    self.message = link.instructions(retrying=True)
+                    retry = delay < link.remaining()
+                    logger.warning(
+                        "AcoustID approval check %d failed after %.1f ms (%s), %s",
+                        checks,
+                        _elapsed_ms(checking),
+                        exc.reason,
+                        (
+                            f"retry in {delay:g} s"
+                            if retry
+                            else "link expires before the next retry"
+                        ),
+                    )
+                    self.message = link.instructions(retrying=retry)
                     continue
+                repeated = state == "pending" and checks > 1 and delay == _POLL_SECONDS
+                log = logger.debug if repeated else logger.info
+                log(
+                    "AcoustID link_status check %d returned %s in %.1f ms (HTTP 200)",
+                    checks,
+                    state,
+                    _elapsed_ms(checking),
+                )
                 if (
                     self._stopping()
                     or self._config.application_key != link.application
                     or self._config.user_key != original
                 ):
+                    logger.info(
+                        "AcoustID stopped checking approval after settings changed"
+                    )
                     return
                 if state == "approved":
-                    self._store({USER_KEY: link.key, PENDING: ""})
+                    wait_ms = _elapsed_ms(started)
+                    self._store(
+                        "save approved account", {USER_KEY: link.key, PENDING: ""}
+                    )
                     self._changed()
                     self.message = ""
+                    logger.info(
+                        "AcoustID connected after %.1f ms waiting for approval (checks=%d)",
+                        wait_ms,
+                        checks,
+                    )
                     return
                 if state != "pending":
-                    self._discard(state)
+                    self._discard(state, started)
                     return
                 delay = _POLL_SECONDS
                 self.message = link.instructions()
-            self._discard("expired")
+            self._discard("expired", started)
+        except CancelledError:
+            logger.info(
+                "AcoustID approval polling stopped after %.1f ms", _elapsed_ms(started)
+            )
+            raise
         except _LinkError as exc:
+            logger.warning(
+                "AcoustID approval failed after %.1f ms (%s)",
+                _elapsed_ms(started),
+                exc.reason,
+            )
             self.message = str(exc)
 
-    def _discard(self, state: str) -> None:
-        self._store({PENDING: ""})
+    def _discard(self, state: str, started: float) -> None:
+        logger.warning(
+            "AcoustID approval %s after %.1f ms", state, _elapsed_ms(started)
+        )
+        self._store("clear pending link", {PENDING: ""})
         action = (
             "Switch account"
             if clean_key(self._config.user_key)

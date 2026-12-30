@@ -65,6 +65,21 @@ def test_save_then_load_roundtrip(tmp_path):
     assert load_overrides(str(p)) == payload
 
 
+def test_slow_file_sync_reports_the_delay_without_settings(
+    tmp_path, monkeypatch, caplog
+):
+    times = iter([0, 0.01, 9.30, 9.31, 9.32])
+    monkeypatch.setattr(
+        "kalinka_server.config_overrides.monotonic", lambda: next(times)
+    )
+    path = tmp_path / "overrides.cfg"
+    save_overrides(str(path), {"input_modules.localfiles.pending_link": "ABCD-1234"})
+    assert "Settings write took 9320.0 ms" in caplog.text
+    assert "file sync 9290.0 ms" in caplog.text
+    assert "directory sync 10.0 ms" in caplog.text
+    assert "ABCD-1234" not in caplog.text
+
+
 def test_save_is_atomic_no_tempfile_left_behind(tmp_path):
     """``save_overrides`` writes via tempfile + rename; nothing leftover."""
     p = tmp_path / "overrides.cfg"
@@ -75,6 +90,28 @@ def test_save_is_atomic_no_tempfile_left_behind(tmp_path):
         if entry.name != p.name
     ]
     assert leftovers == [], f"unexpected files: {leftovers}"
+
+
+@pytest.mark.parametrize(
+    "operation, stage", [("fsync", "file sync"), ("replace", "replace")]
+)
+def test_failed_write_logs_stage_and_keeps_previous_file(
+    tmp_path, monkeypatch, caplog, operation, stage
+):
+    path = tmp_path / "overrides.cfg"
+    path.write_text("{}")
+
+    def fail(*args):
+        raise OSError("ABCD-1234")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, operation, fail)
+        with pytest.raises(OSError):
+            save_overrides(str(path), {"base_config.server.port": 8001})
+    assert path.read_text() == "{}"
+    assert list(tmp_path.iterdir()) == [path]
+    assert f"Settings write failed during {stage} after" in caplog.text
+    assert "ABCD-1234" not in caplog.text
 
 
 def test_save_overwrites_existing_file(tmp_path):

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from pydantic import BaseModel, Field
 
 from kalinka_plugin_sdk.module_config import ModuleConfig
@@ -125,13 +126,14 @@ def test_consume_is_noop_when_nothing_armed(tmp_path):
     assert live == {PREFIX + "plain": True}
 
 
-def test_consume_disarms_in_memory_when_persist_fails(monkeypatch):
+@pytest.mark.parametrize("failure", [OSError, ValueError])
+def test_consume_disarms_in_memory_when_persist_fails(monkeypatch, caplog, failure):
     """If the reset can't be persisted, the trigger must NOT fire: the value
     is disarmed in memory and left armed on disk for a retry next boot."""
     import kalinka_server.player_setup as ps
 
     def boom(*a, **k):
-        raise OSError("read-only fs")
+        raise failure("synthetic-secret ABCD-1234")
 
     monkeypatch.setattr(ps, "save_overrides", boom)
 
@@ -145,6 +147,10 @@ def test_consume_disarms_in_memory_when_persist_fails(monkeypatch):
     # plugin skips the action this time — never act without a durable reset.
     assert PREFIX + "rebuild" in live
     assert cfg.rebuild is False
+    assert "Could not persist one-shot reset" in caplog.text
+    assert failure.__name__ in caplog.text
+    assert "synthetic-secret" not in caplog.text
+    assert "ABCD-1234" not in caplog.text
     # Nothing durably consumed, so the caller has nothing to reset.
     assert consumed == []
 
@@ -168,7 +174,7 @@ def test_reset_consumed_one_shot_restores_default_on_loaded_config():
     lingered on the in-memory config until the next restart (the reported bug).
     """
     cfg = _Cfg(rebuild=True)  # armed value still on config post-setup
-    PreparedModuleCollection()._reset_consumed_one_shot_values(
+    PreparedModuleCollection()._reset_one_shot_values(
         "fake", _Plugin, cfg, [PREFIX + "rebuild"]
     )
     assert cfg.rebuild is False
@@ -177,7 +183,7 @@ def test_reset_consumed_one_shot_restores_default_on_loaded_config():
 def test_reset_consumed_one_shot_handles_nested_field():
     cfg = _Cfg()
     cfg.sub.flag = True
-    PreparedModuleCollection()._reset_consumed_one_shot_values(
+    PreparedModuleCollection()._reset_one_shot_values(
         "fake", _Plugin, cfg, [PREFIX + "sub.flag"]
     )
     assert cfg.sub.flag is False
@@ -185,7 +191,7 @@ def test_reset_consumed_one_shot_handles_nested_field():
 
 def test_reset_consumed_one_shot_noop_without_consumed_keys():
     cfg = _Cfg(rebuild=True)
-    PreparedModuleCollection()._reset_consumed_one_shot_values(
+    PreparedModuleCollection()._reset_one_shot_values(
         "fake", _Plugin, cfg, []
     )
     # No keys consumed (e.g. disabled module / persist failure) → left as-is.
