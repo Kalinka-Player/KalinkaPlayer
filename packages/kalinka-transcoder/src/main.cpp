@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <charconv>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -125,6 +126,8 @@ int main(int argc, char **argv) {
   // Before any thread or socket exists.
   if (options->daemon && !daemonize())
     return 1;
+  // A NAS can hang up just as libsmb2 writes to a reused socket.
+  std::signal(SIGPIPE, SIG_IGN);
   setupLogging("transcoder", options->logFile, options->daemon);
   try {
     serve(*options);

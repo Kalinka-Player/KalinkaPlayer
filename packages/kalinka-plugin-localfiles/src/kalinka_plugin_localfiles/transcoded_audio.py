@@ -10,14 +10,16 @@ one of the transcoder's places and leaves the rest to playback.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import logging
 import multiprocessing
 import struct
 import threading
+from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Callable, Optional
 
-import requests
+import aiohttp
 from kalinka_plugin_sdk.transcoder import (
     FLAC,
     WAV,
@@ -30,6 +32,7 @@ from kalinka_plugin_sdk.transcoder import (
 )
 
 from .cue_audio import CueSegment
+from .fragment_stream import fragment_stream
 from .ipc import RequestChannel, reply
 from .storage import StorageResolver, media_type_of
 
@@ -50,6 +53,10 @@ class FragmentsUnavailable(Exception):
     """No transcoder can take the request now; another time it may."""
 
 
+class FragmentsDenied(Exception):
+    """The current share login was refused. The worker must not try an older one."""
+
+
 class FragmentsUnsupported(Exception):
     """The transcoder can never decode this track."""
 
@@ -60,33 +67,40 @@ def takes_disc_image(path: str) -> bool:
     return media_type_of(path) in (FLAC, WAV)
 
 
-def _source(resolver: StorageResolver, request: dict) -> TranscodeSource:
+@contextlib.asynccontextmanager
+async def _source(
+    resolver: StorageResolver, request: dict
+) -> AsyncIterator[TranscodeSource]:
     path = request["path"]
     storage = resolver.for_path(path)
     local = storage.local_path(path)
     shared = None if local is not None else storage.smb_url(path)
-    if local is None and shared is None:
-        raise TranscodeRefused(
-            "unsupported", "the transcoder cannot reach this storage"
+    async with contextlib.AsyncExitStack() as stack:
+        if local is not None:
+            uri = f"file://{local}"
+        elif shared is not None:
+            # The worker may still have the old login. Check the one being handed off.
+            await asyncio.to_thread(storage.stat, path)
+            uri = shared.url
+        else:
+            uri = await stack.enter_async_context(fragment_stream(storage, path))
+        yield TranscodeSource(
+            uri,
+            media_type_of(path) or "application/octet-stream",
+            request["start_ms"],
+            request["length_ms"],
+            frame_range=request["frame_range"],
+            account=shared.account if shared else None,
+            approximate_start=True,
         )
-    return TranscodeSource(
-        shared.url if shared else f"file://{local}",
-        media_type_of(path) or "application/octet-stream",
-        request["start_ms"],
-        request["length_ms"],
-        frame_range=request["frame_range"],
-        account=shared.account if shared else None,
-        approximate_start=True,
-    )
 
 
-def _download(url: str) -> bytes:
-    with requests.Session() as session:
-        # A proxy cannot reach an address of this machine.
-        session.trust_env = False
-        response = session.get(url, timeout=_READ_TIMEOUT_S)
-        response.raise_for_status()
-        return response.content
+async def _download(url: str) -> bytes:
+    timeout = aiohttp.ClientTimeout(total=_READ_TIMEOUT_S)
+    async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as session:
+        async with session.get(url) as response:
+            response.raise_for_status()
+            return await response.read()
 
 
 class FragmentServer:
@@ -109,6 +123,8 @@ class FragmentServer:
         self._replies = reply_queue
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
+        self._stopping = threading.Event()
+        self._active: Optional[asyncio.Task] = None
 
     def start(self) -> None:
         """Answer from now on, on the running loop."""
@@ -121,7 +137,11 @@ class FragmentServer:
     async def stop(self) -> None:
         """@note Only once the asking process is gone: nobody answers after."""
         if self._thread is not None:
+            self._stopping.set()
             self._requests.put(None)
+            if active := self._active:
+                active.cancel()
+                await asyncio.gather(active, return_exceptions=True)
             # Bounded: a worker killed as it wrote can leave the queue stuck.
             await asyncio.to_thread(self._thread.join, _STOP_TIMEOUT_S)
             self._thread = None
@@ -131,9 +151,31 @@ class FragmentServer:
             q.cancel_join_thread()
 
     def _serve(self) -> None:
-        while (request := self._requests.get()) is not None:
-            answer = asyncio.run_coroutine_threadsafe(self._answer(request), self._loop)
-            reply(self._replies, request, answer.result())
+        while not self._stopping.is_set():
+            try:
+                request = self._requests.get()
+            except (EOFError, OSError, TypeError, ValueError):
+                if self._stopping.is_set():
+                    return
+                raise
+            if request is None or self._stopping.is_set():
+                return
+            pending = asyncio.run_coroutine_threadsafe(self._dispatch(request), self._loop)
+            try:
+                pending.result()
+            except concurrent.futures.CancelledError:
+                return
+
+    async def _dispatch(self, request: dict) -> None:
+        if self._stopping.is_set():
+            return
+        self._active = asyncio.current_task()
+        try:
+            answer = await self._answer(request)
+            if not self._stopping.is_set():
+                reply(self._replies, request, answer)
+        finally:
+            self._active = None
 
     async def _answer(self, request: dict) -> dict:
         path = request.get("path")
@@ -151,14 +193,15 @@ class FragmentServer:
                 # a few such tracks would hold up all the others for good.
                 return {"refused": "unreadable", "detail": "It took too long to open"}
             return {"available": False}
-        except (OSError, requests.RequestException) as e:
+        except PermissionError:
+            return {"refused": "denied"}
+        except (OSError, aiohttp.ClientError) as e:
             return {"refused": "unreadable", "detail": type(e).__name__}
         except Exception as e:  # noqa: BLE001 - the worker has to hear something
             logger.warning("No fragment of %s: %s", path, type(e).__name__)
             return {"available": False}
 
     async def _fragment(self, request: dict) -> bytes:
-        source = _source(self._resolver(), request)
         output = TranscodeOutput(
             WAV,
             sample_rate_hz=request["sample_rate"],
@@ -166,9 +209,10 @@ class FragmentServer:
             # The most it offers, for the embedder to quantise its own way.
             bits_per_sample=32,
         )
-        audio: TranscodedAudio = await self._transcoder.open(source, output)
-        async with contextlib.aclosing(audio):
-            return await asyncio.to_thread(_download, audio.url)
+        async with _source(self._resolver(), request) as source:
+            audio: TranscodedAudio = await self._transcoder.open(source, output)
+            async with contextlib.aclosing(audio):
+                return await _download(audio.url)
 
 
 class FragmentClient:
@@ -204,6 +248,7 @@ class FragmentClient:
             ``start_s`` counts from its first frame.
         @raise FragmentsUnavailable when there is no transcoder to ask, or it
             is busy.
+        @raise FragmentsDenied when storage refuses access.
         @raise FragmentsUnsupported when it can never decode the track.
         @raise OSError when the track could not be read.
         """
@@ -224,6 +269,8 @@ class FragmentClient:
         detail = (answer or {}).get("detail", "")
         if reason == "unsupported":
             raise FragmentsUnsupported(detail)
+        if reason == "denied":
+            raise FragmentsDenied("The share refused access to this track")
         if reason == "unreadable":
             raise OSError(detail)
         raise FragmentsUnavailable(detail or "the transcoder is not there")

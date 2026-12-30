@@ -2,23 +2,27 @@
 
 import asyncio
 import http.server
+import io
 import logging
 import multiprocessing
 import struct
 import threading
 
+import aiohttp
 import numpy as np
 import pytest
 import pytest_asyncio
 from kalinka_plugin_localfiles.audio_formats import ANALYSIS_REFUSALS, analysis_refusal
 from kalinka_plugin_localfiles.cue_audio import CueSegment
 from kalinka_plugin_localfiles.embedder.clap_onnx import sampled_fragments
-from kalinka_plugin_localfiles.storage import SmbCredentials, StorageResolver
+from kalinka_plugin_localfiles.fragment_stream import fragment_stream
+from kalinka_plugin_localfiles.storage import FileStat, SmbCredentials, StorageResolver
 from kalinka_plugin_localfiles.storage.local import LocalStorage
 from kalinka_plugin_localfiles.storage.smb import SmbStorage
 from kalinka_plugin_localfiles.transcoded_audio import (
     FragmentClient,
     FragmentServer,
+    FragmentsDenied,
     FragmentsUnavailable,
     FragmentsUnsupported,
     wav_samples,
@@ -170,12 +174,38 @@ async def test_a_fragment_of_a_cue_track_counts_from_its_own_start(client, trans
 
 
 @pytest.mark.asyncio
-async def test_a_share_is_read_as_its_own_user(client, transcoder):
+async def test_a_share_is_read_as_its_own_user(client, transcoder, monkeypatch):
+    monkeypatch.setattr(SmbStorage, "stat", lambda *_: FileStat(42, 0, False))
     await read(client, "smb://nas/music/a b.flac")
     source = transcoder.asked[0][0]
     assert source.uri == "smb://nas/music/a b.flac"
     assert (source.account.domain, source.account.username) == ("HOME", "me")
     assert "secret" not in repr(source)
+
+
+@pytest.mark.asyncio
+async def test_changed_share_login_is_checked_before_handoff(transcoder, monkeypatch):
+    first = SmbStorage(SmbCredentials("first", "old"))
+    changed = SmbStorage(SmbCredentials("changed", "new"))
+    current = StorageResolver([first])
+    checked = []
+
+    def verify(storage, path):
+        checked.append(storage)
+        if storage is changed:
+            raise PermissionError()
+        return FileStat(42, 0, False)
+
+    monkeypatch.setattr(SmbStorage, "stat", verify)
+    server = FragmentServer(transcoder, lambda: current, None, None)
+    request = asking("smb://nas/music/a.dsf")
+    assert "wav" in await server._answer(request)
+    current = StorageResolver([changed])
+    assert (await server._answer(request))["refused"] == "denied"
+    assert checked == [first, changed]
+    assert len(transcoder.asked) == 1
+    first.close()
+    changed.close()
 
 
 def test_a_share_that_must_be_encrypted_is_nobody_elses_to_read():
@@ -186,11 +216,156 @@ def test_a_share_that_must_be_encrypted_is_nobody_elses_to_read():
 
 
 @pytest.mark.asyncio
-async def test_a_share_the_transcoder_may_not_read_is_never_decoded_by_it(transcoder):
-    resolver = StorageResolver([SmbStorage(SmbCredentials("me", "pw", True))])
+async def test_encrypted_share_serves_just_the_requested_ranges(
+    transcoder, monkeypatch, caplog
+):
+    storage = SmbStorage(SmbCredentials("me", "secret", True))
+    path = "smb://nas/m/a.dsf"
+    data = b"0123456789"
+    opened = []
+    reads = []
+
+    class CountingFile(io.BytesIO):
+        def read(self, size):
+            reads.append((self.tell(), size))
+            return super().read(size)
+
+    def open_file(name, **kwargs):
+        opened.append(name)
+        return CountingFile(data)
+
+    monkeypatch.setattr(storage, "stat", lambda _: FileStat(len(data), 0, False))
+    monkeypatch.setattr(storage, "open", open_file)
+    resolver = StorageResolver([storage])
     server = FragmentServer(transcoder, lambda: resolver, None, None)
+    original_open = transcoder.open
+    caplog.set_level(logging.DEBUG)
+    async with aiohttp.ClientSession() as client:
+
+        async def decode(source, output):
+            assert source.uri.startswith("http://127.0.0.1:")
+            assert source.account is None and "secret" not in source.uri
+            assert "a.dsf" not in source.uri
+            assert source.start_offset_ms == 1234 and source.length_ms == 10_000
+            async with client.head(source.uri) as head:
+                assert head.status == 200 and head.content_length == len(data)
+            async with client.get(source.uri + "/other") as other:
+                assert other.status == 404
+            for spans in [("12-",), ("-0",), ("-00",), ("1-2", "5-6")]:
+                headers = [("Range", "bytes=" + span) for span in spans]
+                async with client.get(source.uri, headers=headers) as invalid:
+                    assert invalid.status == 416
+                    assert invalid.headers["Content-Range"] == "bytes */10"
+            assert not reads
+            for span, expected in [("7-", b"789"), ("1-3", b"123"), ("-2", b"89")]:
+                headers = {"Range": "bytes=" + span}
+                async with client.get(source.uri, headers=headers) as part:
+                    assert part.status == 206
+                    assert await part.read() == expected
+            return await original_open(source, output)
+
+        transcoder.open = decode
+        result = await server._fragment(dict(asking(path), start_ms=1234))
+        assert result == wav(np.array([0, 2**30, -(2**31)]))
+        uri = transcoder.asked[0][0].uri
+        with pytest.raises(aiohttp.ClientConnectionError):
+            await client.get(uri)
+    assert opened == [path] and reads == [(7, 3), (1, 3), (8, 2)]
+    assert uri.split("/")[-1] not in caplog.text
+    storage.close()
+
+
+@pytest.mark.asyncio
+async def test_denied_encrypted_read_survives_the_transcoder_error(
+    transcoder, monkeypatch
+):
+    storage = SmbStorage(SmbCredentials("me", "secret", True))
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("access denied")
+
+    async def decode(source, output):
+        async with aiohttp.ClientSession() as client:
+            async with client.get(source.uri) as response:
+                assert response.status == 403
+        raise TranscodeRefused("unreadable", "HTTP error")
+
+    monkeypatch.setattr(storage, "stat", lambda _: FileStat(42, 0, False))
+    monkeypatch.setattr(storage, "open", refuse)
+    transcoder.open = decode
+    server = FragmentServer(transcoder, lambda: StorageResolver([storage]), None, None)
+    answer = await server._answer(asking("smb://nas/m/a.flac"))
+    assert answer == {"refused": "denied"}
+    storage.close()
+
+
+@pytest.mark.asyncio
+async def test_interrupted_share_read_can_resume_at_the_missing_byte(monkeypatch):
+    storage = SmbStorage(SmbCredentials("me", "secret", True))
+    data = b"0123456789"
+
+    class Interrupted(io.BytesIO):
+        interrupted = False
+
+        def read(self, size):
+            if self.tell() == 4 and not self.interrupted:
+                self.interrupted = True
+                return b""
+            return super().read(size)
+
+    monkeypatch.setattr("kalinka_plugin_localfiles.fragment_stream._BLOCK_BYTES", 4)
+    monkeypatch.setattr(storage, "stat", lambda _: FileStat(len(data), 0, False))
+    monkeypatch.setattr(storage, "open", lambda *a, **kw: Interrupted(data))
+    async with fragment_stream(storage, "smb://nas/m/a.dsf") as uri:
+        async with aiohttp.ClientSession() as client:
+            async with client.get(uri) as response:
+                assert await response.content.readexactly(4) == data[:4]
+                with pytest.raises(aiohttp.ClientPayloadError):
+                    await asyncio.wait_for(response.read(), 2)
+            async with client.get(uri, headers={"Range": "bytes=4-"}) as response:
+                assert await response.read() == data[4:]
+    storage.close()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_closes_the_loopback_reader_while_open_is_stalled(
+    transcoder, monkeypatch
+):
+    storage = SmbStorage(SmbCredentials("me", "secret", True))
+    monkeypatch.setattr(storage, "stat", lambda _: FileStat(100, 0, False))
+    queues = multiprocessing.Queue(), multiprocessing.Queue()
+    server = FragmentServer(transcoder, lambda: StorageResolver([storage]), *queues)
+    opened = asyncio.get_running_loop().create_future()
+    cancelled = asyncio.Event()
+
+    async def stall(source, _output):
+        opened.set_result(source.uri)
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    transcoder.open = stall
+    server.start()
+    thread = server._thread
+    queues[0].put(asking("smb://nas/m/a.dsf"))
+    uri = await asyncio.wait_for(opened, 2)
+    queues[0].put(asking("smb://nas/m/queued.dsf"))
+    await asyncio.wait_for(server.stop(), 2)
+    assert cancelled.is_set()
+    assert not thread.is_alive()
+    assert await joins(queues)
+    async with aiohttp.ClientSession() as client:
+        with pytest.raises(aiohttp.ClientConnectionError):
+            await client.get(uri)
+    storage.close()
+
+
+@pytest.mark.asyncio
+async def test_missing_storage_is_not_a_permanent_codec_refusal(transcoder):
+    server = FragmentServer(transcoder, lambda: StorageResolver([]), None, None)
     answer = await server._answer(asking("smb://nas/m/a.dsf"))
-    assert answer["refused"] == "unsupported"
+    assert answer["refused"] == "unreadable"
     assert not transcoder.asked
 
 
@@ -208,8 +383,6 @@ async def test_a_fragment_nobody_took_does_not_hold_up_the_shutdown(transcoder, 
     assert await joins(queues)
 
 
-# Its thread is left waiting on a queue that is then closed, as in a shutdown.
-@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
 @pytest.mark.asyncio
 async def test_a_worker_killed_as_it_asked_does_not_hold_up_the_shutdown(
     transcoder, monkeypatch
@@ -235,6 +408,7 @@ async def test_a_worker_killed_as_it_asked_does_not_hold_up_the_shutdown(
     [
         (TranscoderUnavailable("did not answer"), OSError),
         (TimeoutError(), OSError),
+        (PermissionError(), FragmentsDenied),
         (TranscodeRefused("busy", "full"), FragmentsUnavailable),
         (TranscodeRefused("unsupported", "no such codec"), FragmentsUnsupported),
         (TranscodeRefused("unreadable", "no such file"), OSError),
@@ -403,6 +577,12 @@ async def test_a_file_we_may_not_read_is_not_given_to_the_transcoder(
 
 
 @pytest.mark.asyncio
+async def test_refused_share_login_does_not_fall_back_to_worker_credentials(tmp_path):
+    _, _, state, here = await embed(tmp_path, Fragments(FragmentsDenied()), "flac")
+    assert (state, here) == ("deferred", False)
+
+
+@pytest.mark.asyncio
 async def test_a_track_only_the_transcoder_decodes_waits_while_it_is_busy(tmp_path):
     _, _, state, here = await embed(tmp_path, Fragments(FragmentsUnavailable()), "dsf")
     assert (state, here) == ("deferred", False)
@@ -418,18 +598,27 @@ async def test_a_track_nothing_decodes_fails_for_good(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_tracks_that_failed_for_want_of_a_transcoder_are_taken_up_again(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("reason", ["missing_transcoder", "legacy_storage_refusal"])
+async def test_recoverable_failures_resume_when_the_transcoder_returns(
+    tmp_path, monkeypatch, reason
 ):
     monkeypatch.setattr(
         "kalinka_plugin_localfiles.embedder.embedder.CLAP_MODEL_VERSION", 1
     )
-    fragments = Fragments(available=False)
+    if reason == "legacy_storage_refusal":
+        fragments = Fragments(
+            FragmentsUnsupported("the transcoder cannot reach this storage")
+        )
+    else:
+        fragments = Fragments(available=False)
     worker, db, state, _ = await embed(tmp_path, fragments, "dsf")
     assert state == "failed"
+    fragments.available = False
     await worker._requeue_undecodable()
     assert (await job_states(db, "clap_audio"))["t"][0] == "failed"
-
     fragments.available = True
+    fragments.error = None
     await worker._requeue_undecodable()
     assert (await job_states(db, "clap_audio"))["t"] == ("pending", 0)
+    await worker._process_clap_batch()
+    assert (await job_states(db, "clap_audio"))["t"][0] == "done"

@@ -42,6 +42,7 @@ from ..scan_control import IndexerBusy
 from ..storage import build_resolver, library_roots, storage_failure
 from ..transcoded_audio import (
     FragmentClient,
+    FragmentsDenied,
     FragmentsUnavailable,
     FragmentsUnsupported,
     takes_disc_image,
@@ -57,6 +58,10 @@ from .embedder_db import AsyncEmbedderDb
 logger = logging.getLogger(__name__.split(".")[-1])
 
 _INDEXER_CHECK_S = 1.0
+_RECOVERABLE_REFUSALS = (
+    *ANALYSIS_REFUSALS,
+    "transcoder: the transcoder cannot reach this storage",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -287,9 +292,9 @@ class EmbeddingWorker:
             duration_s = cue.duration_s if takes_disc_image(file_path) else 0.0
         if only_transcoded or duration_s > 0:
             if self._transcoded is not None:
-                # Opened by our own login first: it does not send again one the
-                # server refused, and the transcoder would.
-                self.storage.for_path(file_path).stat(file_path)
+                storage = self.storage.for_path(file_path)
+                if not storage.is_network:
+                    storage.stat(file_path)
                 try:
                     return self._embed_transcoded(file_path, cue, duration_s)
                 except (FragmentsUnavailable, FragmentsUnsupported, OSError) as e:
@@ -418,7 +423,7 @@ class EmbeddingWorker:
                 compute.keywords["duration_s"] = await self.db.get_duration(track_id)
             try:
                 blob = await loop.run_in_executor(None, compute)
-            except FragmentsUnavailable:
+            except (FragmentsUnavailable, FragmentsDenied):
                 await self.db.defer_jobs([job["id"]])
                 deferred += 1
                 continue
@@ -461,12 +466,13 @@ class EmbeddingWorker:
         return deferred < len(batch)
 
     async def _requeue_undecodable(self) -> None:
-        """Take up again what failed for want of a transcoder, once one is
-        there."""
+        """Retry tracks newly decodable through the transcoder or the storage reader."""
         loop = asyncio.get_running_loop()
         if not await loop.run_in_executor(None, self._transcoder_available):
             return
-        requeued = await self.db.requeue_failures(CLAP_MODEL_VERSION, ANALYSIS_REFUSALS)
+        requeued = await self.db.requeue_failures(
+            CLAP_MODEL_VERSION, _RECOVERABLE_REFUSALS
+        )
         if requeued:
             logger.info("Embedding %d track(s) that need the transcoder", requeued)
 

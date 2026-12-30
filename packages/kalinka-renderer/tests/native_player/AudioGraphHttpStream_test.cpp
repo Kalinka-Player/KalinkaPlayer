@@ -12,6 +12,7 @@
 
 #include "CapturedLog.h"
 #include "LocalHttpServer.h"
+#include "ScopedEnvironmentVariable.h"
 #include "TestHelpers.h"
 
 namespace {
@@ -54,6 +55,17 @@ protected:
     return server.requestsTo(path) == 1;
   }
 };
+
+TEST(AudioGraphHttpLoopbackTest, ReadsLocalFragmentsWithoutTheSystemProxy) {
+  const ScopedEnvironmentVariable proxy("http_proxy", "http://127.0.0.1:1");
+  const ScopedEnvironmentVariable lower("no_proxy", "");
+  const ScopedEnvironmentVariable upper("NO_PROXY", "");
+  const auto file = testFile("tone880.flac");
+  LocalHttpServer server(file);
+  AudioGraphHttpStream stream(1, server.url("/ranged"), 32768, 65536);
+  EXPECT_EQ(readToEnd(stream), fileContent(file));
+  EXPECT_GT(server.requestsTo("/ranged"), 1u);
+}
 
 TEST_F(AudioGraphHttpStreamTest, constructor_destructor) {
   auto audioGraphHttpStream =
