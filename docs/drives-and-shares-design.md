@@ -325,6 +325,8 @@ Core retains the login in memory for that mount, including through library reloa
 
 **Adoption.** `GET /server/storage/location` reports `smb` for a temporary SMB volume and `mount_at_start` for a managed NFS export. `POST /server/storage/adopt` accepts `mount_at_start` for NFS. LocalFiles binds the mounted SMB subfolder to a native source through a private adapter. The plugin SDK and storage descriptors stay unchanged. Removing a library source leaves the mount alone.
 
+[smb-mounts-design.md](smb-mounts-design.md) proposes how to build this, and, against the third bullet, to hand My Library's Network shares over to mounts as well.
+
 ## 10. Deliberate exclusions
 
 - **Add to library** stays in the browsing view.
