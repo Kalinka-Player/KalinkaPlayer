@@ -1,12 +1,12 @@
 """Background check for a newer Kalinka release.
 
 A background task (started from the app lifecycle) reads the public
-``releases.atom`` feeds of this repo and the app's once an hour — no token,
-not subject to the GitHub API rate limit. ``GET /server/update`` serves the
-cached result only and never does network I/O. With ``server.auto_upgrade``
-on, the task also fires the upgrade itself during quiet hours while playback
-is stopped. With ``server.update_check`` off it reads no feed at all and
-offers nothing.
+``releases.atom`` feeds of this repo and the app's once an hour, and every
+few minutes while one cannot be fetched — no token, not subject to the
+GitHub API rate limit. ``GET /server/update`` serves the cached result only
+and never does network I/O. With ``server.auto_upgrade`` on, the task also
+fires the upgrade itself during quiet hours while playback is stopped. With
+``server.update_check`` off it reads no feed at all and offers nothing.
 
 Five release trains are watched, because one installer run covers them all:
 the ``kalinka-v*`` app bundle, the ``kalinka-renderer-v*`` renderer,
@@ -35,6 +35,7 @@ import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import date, datetime
+from itertools import accumulate
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -57,6 +58,7 @@ _SUPERVISOR_PACKAGE = "kalinka-supervisor"
 _WEB_TAG_PREFIX = "v"
 _WEB_PACKAGE = "kalinka-web"
 _TICK_INTERVAL = 3600  # check hourly; also guarantees ticks inside quiet hours
+_RETRY_DELAYS = (60, 120, 300)  # while a feed cannot be fetched; the last repeats
 _QUIET_HOURS = range(3, 6)  # local time — auto-upgrade fires in [3:00, 6:00)
 
 #: The setting, as a configuration save names it.
@@ -348,6 +350,7 @@ class UpdateChecker:
         self._last_auto_attempt: date | None = None
         self._enabled: Callable[[], bool] = lambda: True
         self._feed_read: Callable[[str, str], Awaitable[None]] | None = None
+        self._unreachable: set[str] = set()
         # Made by run(): an Event binds to the loop that first waits on it.
         self._woken: asyncio.Event | None = None
 
@@ -422,21 +425,20 @@ class UpdateChecker:
     def web_update_available(self) -> bool:
         return bool(self._latest and self._web.behind)
 
-    async def check_now(self) -> str | None:
+    async def check_now(self) -> bool:
         """Refresh release trains and installed package versions.
 
-        Returns the latest bundle release, or None when the feed could not
-        be read. The package verdicts are settled here and when dpkg changes,
-        rather than on every read, so asking for them rarely costs a process.
+        Returns whether both releases feeds were fetched; a feed that was
+        fetched but names no release of a train is still an answer. The
+        package verdicts are settled here and when dpkg changes, rather than
+        on every read, so asking for them rarely costs a process.
         """
         await asyncio.to_thread(self._read_installed)
         feed, web_feed = await asyncio.gather(self._fetch(), self._fetch_web())
         if not self._enabled():
-            return None
-        latest = None
+            return False
         if feed is not None:
-            latest = latest_release_version(feed, _BUNDLE_TAG_PREFIX)
-            if latest:
+            if latest := latest_release_version(feed, _BUNDLE_TAG_PREFIX):
                 self._latest = latest
         for repo, releases in ((_repo, feed), (_web_repo, web_feed)):
             if releases is None:
@@ -449,7 +451,7 @@ class UpdateChecker:
             for repo, read in ((_repo(), feed), (_web_repo(), web_feed)):
                 if read is not None:
                     await self._feed_read(repo, read)
-        return latest
+        return feed is not None and web_feed is not None
 
     def refresh_installed(self) -> None:
         """Re-read the installed packages if dpkg has changed them since.
@@ -506,27 +508,40 @@ class UpdateChecker:
         and forgets every release it knew, so no update is offered and none
         can be installed. :meth:`wake` brings the next tick forward.
 
+        A check that cannot fetch a releases feed, as on a box that starts
+        before its network is up or joins Wi-Fi later, is tried again after
+        each of ``_RETRY_DELAYS``, the last repeating until a check fetches
+        both; then the hour resumes. A wake or the switch going off starts
+        that ladder over.
+
         ``feed_read`` is given each repository and the releases feed just
         read from it; it must not raise.
         """
         self._enabled = enabled
         self._feed_read = feed_read
         self._woken = woken = asyncio.Event()
+        failed = 0
         while True:
             woken.clear()
             if enabled():
-                await self.check_now()
+                failed = 0 if await self.check_now() else failed + 1
             # Asked again: the switch may have gone off while the feed was read.
             if not enabled():
+                failed = 0
+                self._unreachable.clear()
                 self._forget_releases()
                 await asyncio.to_thread(self._read_installed)
             elif auto_upgrade_enabled():
                 await self.maybe_auto_upgrade(playback_stopped, renderers_ready)
-            try:
-                async with asyncio.timeout(_TICK_INTERVAL):
-                    await woken.wait()
-            except TimeoutError:
-                pass
+            if failed == 1 and not woken.is_set():
+                logger.info(
+                    "A releases feed could not be fetched; checking again %s "
+                    "minutes from now, then every %d minutes until it answers",
+                    ", ".join(str(at // 60) for at in accumulate(_RETRY_DELAYS)),
+                    _RETRY_DELAYS[-1] // 60,
+                )
+            if await _woken_within(woken, _next_check_after(failed)):
+                failed = 0
 
     async def maybe_auto_upgrade(
         self,
@@ -599,22 +614,51 @@ class UpdateChecker:
 
     async def _fetch(self) -> str | None:
         """This repo's releases.atom document, or None when unreachable."""
-        return await _fetch_feed(_repo())
+        return await self._read_feed(_repo())
 
     async def _fetch_web(self) -> str | None:
         """The app repo's releases.atom document, or None when unreachable."""
-        return await _fetch_feed(_web_repo())
+        return await self._read_feed(_web_repo())
+
+    async def _read_feed(self, repo: str) -> str | None:
+        try:
+            feed = await _fetch_feed(repo)
+            # A captive portal answers 200 with its own page: that is no feed.
+            ET.fromstring(feed)
+        except (httpx.HTTPError, ET.ParseError) as e:
+            # Retried every few minutes while it fails: warned of once per outage.
+            level = logging.DEBUG if repo in self._unreachable else logging.WARNING
+            logger.log(level, "Release feed lookup failed: %s", e)
+            self._unreachable.add(repo)
+            return None
+        self._unreachable.discard(repo)
+        return feed
 
 
-async def _fetch_feed(repo: str) -> str | None:
-    url = f"https://github.com/{repo}/releases.atom"
+def _next_check_after(failed: int) -> int:
+    """Seconds to the next check after ``failed`` checks in a row could not
+    fetch a releases feed; the last retry delay repeats until one does."""
+    if failed:
+        return _RETRY_DELAYS[min(failed, len(_RETRY_DELAYS)) - 1]
+    return _TICK_INTERVAL
+
+
+async def _woken_within(woken: asyncio.Event, seconds: float) -> bool:
+    """Wait up to ``seconds`` for ``woken``; whether it was set."""
     try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
-            response = await client.get(url)
-            response.raise_for_status()
-    except httpx.HTTPError as e:
-        logger.warning("Release feed lookup failed: %s", e)
-        return None
+        async with asyncio.timeout(seconds):
+            await woken.wait()
+    except TimeoutError:
+        return False
+    return True
+
+
+async def _fetch_feed(repo: str) -> str:
+    """A repository's releases.atom document. Raises httpx.HTTPError."""
+    url = f"https://github.com/{repo}/releases.atom"
+    async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
+        response = await client.get(url)
+        response.raise_for_status()
     return response.text
 
 

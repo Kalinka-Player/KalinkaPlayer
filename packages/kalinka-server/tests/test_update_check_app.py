@@ -2,11 +2,13 @@
 
 import asyncio
 
+import httpx
 import pytest
 
 from kalinka_server import release_notes, server, update_check
 from kalinka_server.config_model import KalinkaConfig
 from tests.app_harness import isolate_app, running
+from tests.release_check_clock import ReleaseCheckClock
 
 RELEASE = "3.3.0"
 _FEED = (
@@ -105,3 +107,29 @@ async def test_switching_it_off_stops_offering_the_update(github, tmp_path):
     assert len(github) == 2
     assert report["update_check_enabled"] is False
     assert report["update_available"] is False
+
+
+async def test_started_before_the_network_it_offers_the_release_a_minute_later(
+    github, tmp_path, monkeypatch
+):
+    clock = ReleaseCheckClock(monkeypatch)
+    answer = update_check._fetch_feed
+
+    async def offline_until_the_first_wait(repo):
+        if not clock.waits:
+            raise httpx.ConnectError("offline")
+        return await answer(repo)
+
+    monkeypatch.setattr(update_check, "_fetch_feed", offline_until_the_first_wait)
+    async with running(await _app(tmp_path, check=True)) as client:
+        await clock.waiting(1)
+        before = (await client.get("/server/update")).json()
+        clock.lapse()
+        await _until(lambda: update_check.checker.latest == RELEASE)
+        after = (await client.get("/server/update")).json()
+
+    assert clock.waits[0] == 60
+    assert before["latest_version"] is None
+    assert before["update_available"] is False
+    assert after["latest_version"] == RELEASE
+    assert after["update_available"] is True
