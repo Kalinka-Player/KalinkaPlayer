@@ -524,7 +524,7 @@ def test_a_large_folder_is_judged_by_tracks_from_all_through_it(config, db, modu
     rows = db.get_folder_formats({"/lib/music/flat": 500})["/lib/music/flat"]
     top = {item.name: item for item in _browse(module, _folder("/lib/music")).items}
 
-    assert {row["audio_codec"]: row["tracks"] for row in rows} == {"flac": 20, "mp3": 80}
+    assert {row["audio_codec"]: row["tracks"] for row in rows} == {"flac": 4, "mp3": 16}
     assert _contents(top["flat"]) == (0, [("mp3", 44100, None), ("flac", 44100, 16)])
 
 
@@ -542,6 +542,30 @@ def test_no_folder_has_more_tracks_read_than_the_most(config, db, monkeypatch, h
 
     assert row["tracks"] <= 4
     assert row["tracks"] == held or held > 4 and row["tracks"] >= 2
+
+
+def test_folders_there_was_no_time_to_read_leave_their_contents_out(
+    config, module, monkeypatch
+):
+    monkeypatch.setattr(input_module_db, "FORMAT_READ_S", 0)
+    with sqlite3.connect(config.db_path) as conn:
+        conn.execute(
+            "INSERT INTO tracks (id, title, album_id, artist_id, file_path, format)"
+            " VALUES ('deep', 'x', 'al_b', 'ar', '/lib/music/z/CD1/1.flac', '')"
+        )
+    _set_streams(config, {"t_odd": CD, "t_alpha": MP3, "t_notes": MP3, "t_b": CD})
+
+    page = _browse(module, _folder("/lib/music")).items
+    folders = {item.name: item for item in page if item.catalog}
+
+    # The first is read however long it takes; one of only folders needs no reading.
+    assert list(folders)[0] == "100%_done"
+    assert _contents(folders["100%_done"]) == (0, [("flac", 44100, 16)])
+    assert folders["a"].catalog.contents is None
+    assert folders["b"].catalog.contents is None
+    assert _contents(folders["z"]) == (1, [])
+    # What was there before is there still.
+    assert folders["a"].catalog.description and folders["a"].subname
 
 
 def test_folder_formats_are_found_in_the_path_index(config, db):

@@ -274,7 +274,7 @@ Each entry holds a letter and the position where it starts. Those positions must
 
 ### Folder contents
 
-Set `Catalog.contents` on a folder for clients to say what is in it before it is opened, such as "Folders" beside an MP3 badge. `folders` counts the folders directly in it, and `formats` lists the distinct formats of the tracks directly in it, the most common first, in the fields `track_format(...)` returns. Leave out what is deeper down. For a folder of many tracks a sample spread through it will do, at the cost of missing a rare format. Leave `contents` unset where answering means reading every folder on the page from a disk or a share.
+Set `Catalog.contents` on a folder for clients to say what is in it before it is opened, such as "Folders" beside an MP3 badge. `folders` counts the folders directly in it, and `formats` lists the distinct formats of the tracks directly in it, the most common first, in the fields `track_format(...)` returns. Leave out what is deeper down. For a folder of many tracks a sample spread through it will do, at the cost of missing a rare format. Leave `contents` unset where answering means reading every folder on the page from a disk or a share, and for the folders a long page has no time left for.
 
 ### Root layout
 

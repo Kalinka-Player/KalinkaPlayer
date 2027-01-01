@@ -465,7 +465,8 @@ def get_version() -> str:
 # `folders` counts its subfolders. `formats` lists the distinct formats of its
 # own tracks, the most common first, in the fields a track states its own with.
 # It may come from a sample of a large folder's tracks and miss a rare one.
-# Null where the source has not looked, as for folders in Drives & shares.
+# Null where the source has not looked, as for folders in Drives & shares, or
+# for the rest of a page it had no time left to read.
 REST_API_VERSION = "0.33"
 
 

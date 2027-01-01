@@ -453,8 +453,13 @@ _ORDERED_IN_ONE = 2000
 
 
 #: How many of a folder's own tracks are read for their formats. Each costs its
-#: row and its evidence, so a larger folder is judged by a sample.
-FORMAT_TRACKS_READ = 100
+#: row and its evidence, about a millisecond from an SD card, so a larger folder
+#: is judged by a sample.
+FORMAT_TRACKS_READ = 20
+
+#: How long a page of folders may go on reading formats. Its length is the
+#: caller's choice and the disk's speed unknown, while the page has to arrive.
+FORMAT_READ_S = 1.0
 
 
 def _below(match: Optional[str] = None) -> str:
@@ -2029,12 +2034,23 @@ class LocalFilesInputModuleDb:
         how many ``tracks`` of those read share them.
 
         Reads at most :data:`FORMAT_TRACKS_READ` in each folder, evenly spread
-        through it by path: files of one kind tend to be named alike.
+        through it by path: files of one kind tend to be named alike. After
+        :data:`FORMAT_READ_S` the folders not yet read are left out; the first
+        always is read.
         """
+        found: Dict[str, List[Dict]] = {}
         conn = self._get_connection()
         try:
-            return {
-                folder: [
+            give_up_at = time.monotonic() + FORMAT_READ_S
+            for folder, held in folders.items():
+                if found and time.monotonic() >= give_up_at:
+                    logger.debug(
+                        "Read the formats of %d of %d folders in time",
+                        len(found),
+                        len(folders),
+                    )
+                    break
+                found[folder] = [
                     dict(row)
                     for row in conn.execute(
                         """
@@ -2064,8 +2080,7 @@ class LocalFilesInputModuleDb:
                         ),
                     )
                 ]
-                for folder, held in folders.items()
-            }
+            return found
         finally:
             conn.close()
 

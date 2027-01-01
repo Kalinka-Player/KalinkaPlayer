@@ -528,7 +528,7 @@ class Catalog(BaseModel):
             says where in it each letter starts.
         contents (Optional[CatalogContents]): SDK 3.31. What a folder holds
             directly. Leave it out where finding out means reading the
-            folder itself.
+            folder itself, or where a long page has no time left for it.
     """
 
     id: EntityId
