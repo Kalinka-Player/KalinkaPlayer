@@ -86,6 +86,32 @@ TEST_F(SessionTest, MeteringIsAskedForAndEndsWithTheSession) {
   EXPECT_EQ(player->spectra, (std::vector<bool>{true, false}));
 }
 
+TEST_F(SessionTest, LastRouteGoneStopsMeteringDuringPlaybackGrace) {
+  auto session = makeSession();
+  auto older = std::make_shared<FakeTransport>();
+  auto newer = std::make_shared<FakeTransport>();
+  session->attach(older);
+  session->attach(newer);
+  renderer_pb::Command cmd;
+  cmd.mutable_meter_levels()->set_enabled(true);
+  cmd.mutable_meter_levels()->set_spectrum(true);
+  session->onCommand(cmd);
+  session->onConnectionClosed(older.get());
+  EXPECT_EQ(player->metering, std::vector<bool>{true});
+
+  session->onConnectionClosed(newer.get());
+  EXPECT_EQ(player->metering, (std::vector<bool>{true, false}));
+  EXPECT_EQ(player->spectra, (std::vector<bool>{true, false}));
+  EXPECT_TRUE(player->calls.empty());
+  EXPECT_EQ(ended, 0);
+
+  session->attach(newer);
+  EXPECT_FALSE(player->metering.back());
+  session->onCommand(cmd);
+  EXPECT_TRUE(player->metering.back());
+  EXPECT_TRUE(player->spectra.back());
+}
+
 TEST_F(SessionTest, RequestSnapshotPublishesInsteadOfTouchingThePlayer) {
   auto session = makeSession();
   auto transport = std::make_shared<FakeTransport>();

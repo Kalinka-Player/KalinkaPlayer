@@ -173,6 +173,8 @@ bool Session::attached() const {
 }
 
 void Session::ownerLost() {
+  // Playback survives the grace period. The owner renews meters on reconnect.
+  player_->meterLevels(false, false);
   spdlog::info(
       "Session {} owner {} disconnected; closing in {}s unless it returns",
       sessionId_, ownerServerId_, ownerGrace_.count());

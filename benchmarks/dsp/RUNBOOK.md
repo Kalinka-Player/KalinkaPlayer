@@ -49,8 +49,16 @@ sudo apt install cmake ninja-build g++ libprotobuf-dev protobuf-compiler \
   libgtest-dev libhwy-dev flac linux-perf
 cd KalinkaPlayer/packages/kalinka-renderer
 cmake -G Ninja -B build-bench -DCMAKE_BUILD_TYPE=Release -DKALINKA_BUILD_BENCHMARKS=ON
-cmake --build build-bench -j3 --target kalinka-dsp-bench
+cmake --build build-bench -j3 --target kalinka-dsp-bench kalinka-dsd-meter-bench
 ```
+
+For DSD and DoP meters, run `taskset -c 2 build-bench/kalinka-dsd-meter-bench`.
+It feeds the same synthetic stereo bits through native U32_LE and DoP S32_LE
+from DSD64 through DSD1024. The figures give the median and range of CPU
+time as a percentage of one core over three one-second trials. They include
+capture, timing and analysis, and exclude device I/O. Expect zero windows
+when unsubscribed and 300 per active mode. The checksums for each rate and
+mode should agree across both transports.
 
 On arm64 the `simd` table has scalar, NEON intrinsics,
 `std::experimental::simd` and Highway (NEON).

@@ -4,10 +4,29 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 /// Each third-octave band's level, in half-dB steps below full scale.
 using SpectrumBands = std::array<uint8_t, 31>;
+
+/// Maps one-sided Hann FFT bin powers to the meter's third-octave scale.
+class SpectrumScale {
+public:
+  void reset(unsigned rate, size_t size);
+  SpectrumBands encode(std::span<const double> power, double fullScale) const;
+  /// Read only the bins inside the bands from a packed real FFT.
+  SpectrumBands encodeFft(std::span<const double> fft, double fullScale) const;
+
+private:
+  struct Band {
+    /// Bins [first, end) summed; first == end above half the rate.
+    size_t first = 0;
+    size_t end = 0;
+  };
+
+  std::array<Band, std::tuple_size_v<SpectrumBands>> bands{};
+};
 
 /**
  * @brief The spectrum of a mono signal in the 31 third-octave bands from
@@ -40,12 +59,6 @@ public:
 
 private:
   struct Transform;
-  struct Band {
-    /// Bins [first, end) summed; first == end above half the rate.
-    size_t first = 0;
-    size_t end = 0;
-  };
-
   /// One for each size, smallest first.
   std::array<std::unique_ptr<Transform>, 3> transforms;
   /// Which of them suits the rate.
@@ -53,5 +66,5 @@ private:
   /// The newest samples, a ring of the largest size.
   std::vector<double> history;
   size_t head = 0;
-  std::array<Band, kBands> bands{};
+  SpectrumScale scale;
 };

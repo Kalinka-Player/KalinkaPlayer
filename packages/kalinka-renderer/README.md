@@ -118,6 +118,15 @@ Source state reports the one-bit DSD rate separately from the output's packed
 frame rate. Duration, seeking and HTTP ranges use the same playback graph as
 PCM tracks. Pauses use DSD silence, preserving the DoP marker sequence.
 
+For native DSD and DoP, the first meter subscription starts a read-only
+copy of packed frames. The last unsubscribe stops capture and releases
+the buffers. The reporting thread ignores DoP markers and padding, projects
+the one-bit payload onto frequency bins and sums audio-band power. Playback
+stays bit-perfect and metering creates no PCM stream. VU uses per-channel
+RMS relative to full modulation every 10 ms. A spectrum subscriber also
+gets the 31 bands of the channel mean, updated every 20 ms. Sample peaks
+are unavailable, so both peak fields are zero.
+
 Before relying on a particular DAC, check its reported capabilities, start
 with a known DSF/DFF file at an appropriate amplifier level, confirm the DAC's
 DSD/native or DoP indicator, then check seek, pause and PCM↔DSD transitions.

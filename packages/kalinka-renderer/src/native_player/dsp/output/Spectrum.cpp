@@ -46,10 +46,6 @@ struct SpectrumAnalyzer::Transform {
       window[i] =
           0.5 - 0.5 * std::cos(2 * std::numbers::pi * double(i) / double(size));
   }
-
-  double power(size_t k) const {
-    return bins[2 * k] * bins[2 * k] + bins[2 * k + 1] * bins[2 * k + 1];
-  }
 };
 
 SpectrumAnalyzer::SpectrumAnalyzer() {
@@ -69,8 +65,12 @@ void SpectrumAnalyzer::reset(unsigned rate) {
   std::ranges::fill(history, 0.);
   head = 0;
   const size_t size = transforms[active]->size;
+  scale.reset(rate, size);
+}
+
+void SpectrumScale::reset(unsigned rate, size_t size) {
   const double binHz = double(rate) / double(size);
-  for (size_t b = 0; b < kBands; ++b) {
+  for (size_t b = 0; b < bands.size(); ++b) {
     const double centre = 1000 * std::exp2((kLowestBand + int(b)) / 3.);
     Band &band = bands[b];
     if (rate == 0 || centre >= rate / 2.) {
@@ -106,13 +106,34 @@ SpectrumBands SpectrumAnalyzer::analyse() {
     t.bins[i] = history[(from + i) % ring] * t.window[i];
   pffftd_transform_ordered(t.setup.get(), t.bins.get(), t.bins.get(),
                            t.work.get(), PFFFT_FORWARD);
+  return scale.encodeFft({t.bins.get(), t.size}, t.fullScale);
+}
+
+namespace {
+SpectrumBands encodeBands(const auto &bands, size_t bins, double fullScale,
+                          const auto &power) {
   SpectrumBands out;
-  for (size_t b = 0; b < kBands; ++b) {
+  for (size_t b = 0; b < bands.size(); ++b) {
     double sum = 0;
-    for (size_t k = bands[b].first; k < bands[b].end; ++k)
-      sum += t.power(k);
-    const double steps = sum > 0 ? -20 * std::log10(sum / t.fullScale) : 255;
+    const auto end = std::min(bands[b].end, bins);
+    for (size_t k = bands[b].first; k < end; ++k)
+      sum += power(k);
+    const double steps = sum > 0 ? -20 * std::log10(sum / fullScale) : 255;
     out[b] = uint8_t(std::clamp(std::lround(steps), 0L, 255L));
   }
   return out;
+}
+} // namespace
+
+SpectrumBands SpectrumScale::encode(std::span<const double> power,
+                                    double fullScale) const {
+  return encodeBands(bands, power.size(), fullScale,
+                     [&](size_t k) { return power[k]; });
+}
+
+SpectrumBands SpectrumScale::encodeFft(std::span<const double> fft,
+                                       double fullScale) const {
+  return encodeBands(bands, fft.size() / 2, fullScale, [&](size_t k) {
+    return fft[2 * k] * fft[2 * k] + fft[2 * k + 1] * fft[2 * k + 1];
+  });
 }

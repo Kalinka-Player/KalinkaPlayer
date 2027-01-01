@@ -315,6 +315,8 @@ void AlsaAudioEmitter::handlePauseSignal(bool paused) {
   this->paused = paused;
   pauseFadeLeft = 0;
   holdsSilence = false;
+  if (paused && meter && isDsd(currentStreamAudioFormat.sampleFormat))
+    meter->pauseDsd();
   if (fades() && paused) {
     fade->fadeOut();
     // Paused once the fade, still to be written, has been heard.
@@ -1066,6 +1068,8 @@ void AlsaAudioEmitter::setupAudioFormat(
                streamAudioFormat.bitsPerSample);
   setSwParams();
 
+  if (meter)
+    meter->setOutputFormat(streamAudioFormat);
   currentStreamAudioFormat = streamAudioFormat;
   // initHwParams settles the rate; setSampleFormat any substitution.
   // A fallback container only pads, so the device gets the stream's bits.
@@ -1326,6 +1330,8 @@ size_t AlsaAudioEmitter::readAndConvertFrames(void *dest, size_t bytes) {
       throw std::runtime_error(DSD_FIXED_VOLUME_ERROR);
     const auto count = inputNode->read(dest, bytes);
     const auto frames = snd_pcm_bytes_to_frames(pcm.handle, count);
+    if (meter)
+      meter->measureDsd(dest, frames);
     stampDop(dest, frames);
     return frames;
   }

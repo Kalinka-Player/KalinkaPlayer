@@ -1077,7 +1077,7 @@ void NativePlayer::startPumps() {
         continue;
       }
       asio::post(ioc_, [this, heard = std::move(heard), generation] {
-        if (generation == graphGeneration_) {
+        if (generation == graphGeneration_ && metering_) {
           emitLevels(heard);
         }
       });
