@@ -4,11 +4,12 @@ import multiprocessing
 import os
 import re
 import time
+from collections import Counter
 from enum import Enum
 from functools import partial
 from pathlib import Path
 from dataclasses import dataclass, replace
-from typing import Any, Callable, FrozenSet, List, Dict, Optional, Tuple
+from typing import Any, Callable, FrozenSet, Iterable, List, Dict, Optional, Tuple
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -43,12 +44,14 @@ from kalinka_plugin_sdk.datamodel import (
     EmptyList,
     Playlist,
     Catalog,
+    CatalogContents,
     CatalogRole,
     FavoriteIds,
     Genre,
     LetterIndex,
     LetterStart,
     Owner,
+    StoredFormat,
 )
 from kalinka_plugin_sdk.filters import (
     or_unfiltered,
@@ -1203,17 +1206,44 @@ class LocalFilesInputModule(InputModule):
                 for root, summary in roots
                 if self.db_manager.holds_tracks(root, filter)
             ]
+        page = roots[offset : offset + limit]
+        formats = self._formats_in(page)
         items = [
             self._create_folder_browse_item(
                 root,
                 _root_name(root),
                 summary,
                 self.db_manager.get_folder_covers(root, COVER_CANDIDATES),
+                formats.get(root, []),
                 subname=_source_description(root),
             )
-            for root, summary in roots[offset : offset + limit]
+            for root, summary in page
         ]
         return BrowseItemList(offset=offset, limit=limit, total=len(roots), items=items)
+
+    def _formats_in(
+        self, folders: Iterable[Tuple[str, FolderSummary]]
+    ) -> Dict[str, List[StoredFormat]]:
+        """The formats directly in each of ``folders``, by path, the most
+        common first. One holding only subfolders is left out, and its files
+        are not looked at."""
+        rows = self.db_manager.get_folder_formats(
+            {
+                path: summary.direct_tracks
+                for path, summary in folders
+                if summary.direct_tracks
+            }
+        )
+        formats = {}
+        for path, found in rows.items():
+            # Rows that differ only in a lossy file's reported depth are one.
+            tracks: Counter = Counter()
+            for row in found:
+                tracks[tuple(stored_format(row).items())] += row["tracks"]
+            formats[path] = [
+                StoredFormat(**dict(fields)) for fields, _ in tracks.most_common()
+            ]
+        return formats
 
     def _covers_of_folder(self, path: str) -> Optional[List[Tuple[str, str]]]:
         """The covers a folder of the library is listed with, or None for a
@@ -1266,9 +1296,16 @@ class LocalFilesInputModule(InputModule):
             path, [name for name, _ in folders], COVER_CANDIDATES
         )
         prefix = folder_prefix(path)
+        formats = self._formats_in(
+            (prefix + name, summary) for name, summary in folders
+        )
         items = [
             self._create_folder_browse_item(
-                prefix + name, name, summary, covers.get(name, [])
+                prefix + name,
+                name,
+                summary,
+                covers.get(name, []),
+                formats.get(prefix + name, []),
             )
             for name, summary in folders
         ]
@@ -1890,11 +1927,13 @@ class LocalFilesInputModule(InputModule):
         path = self._library_folder(local_id)
         if path is None:
             raise HTTPException(status_code=404, detail="Folder not found")
+        summary = self.db_manager.get_folder_summary(path)
         return self._create_folder_browse_item(
             path,
             _root_name(path),
-            self.db_manager.get_folder_summary(path),
+            summary,
             self.db_manager.get_folder_covers(path, COVER_CANDIDATES),
+            self._formats_in([(path, summary)]).get(path, []),
         )
 
     def _album_get(self, id: str) -> BrowseItem:
@@ -2331,6 +2370,7 @@ class LocalFilesInputModule(InputModule):
         name: str,
         summary: FolderSummary,
         covers: List[Tuple[str, str]],
+        formats: List[StoredFormat],
         subname: Optional[str] = None,
     ) -> BrowseItem:
         """A folder as a catalog in the folder layout. Adding it takes
@@ -2352,6 +2392,9 @@ class LocalFilesInputModule(InputModule):
                 filters=FOLDER_FILTERS,
                 preview_config=_folder_preview(),
                 letter_index=True,
+                contents=CatalogContents(
+                    folders=summary.direct_folders, formats=formats
+                ),
             ),
         )
 
