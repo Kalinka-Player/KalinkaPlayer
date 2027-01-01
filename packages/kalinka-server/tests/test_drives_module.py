@@ -424,18 +424,16 @@ async def test_a_file_that_would_not_read_is_read_again_next_time(tmp_path, monk
     tags.shutdown()
 
 
-async def test_a_drive_that_stops_answering_holds_up_no_other(tmp_path, stick, monkeypatch):
-    dead = tmp_path / "nas"
-    dead.mkdir()
-    io = fsio.DriveIO(lane_of=lambda path: "nas" if path.startswith(str(dead)) else "stick")
-    monkeypatch.setattr(fsio, "FS_TIMEOUT_S", 0.2)
-    hung = [asyncio.ensure_future(io.run(time.sleep, 1.0, at=str(dead))) for _ in range(6)]
-
-    started = time.monotonic()
-    assert await io.run(os.path.isdir, str(stick), at=str(stick)) is True
-    assert time.monotonic() - started < 0.15
-    await asyncio.gather(*hung, return_exceptions=True)
-    io.close()
+async def test_a_drive_that_stops_answering_holds_up_no_other():
+    io = fsio.DriveIO(lane_of=lambda path: path, workers=1)
+    both_reading = threading.Barrier(2, timeout=5)
+    try:
+        await asyncio.gather(
+            io.run(both_reading.wait, at="nas"),
+            io.run(both_reading.wait, at="stick"),
+        )
+    finally:
+        io.close()
 
 
 def test_a_folder_says_whether_it_holds_a_cover(tmp_path, stick):
