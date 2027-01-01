@@ -52,6 +52,7 @@ FetchContent_Declare(pffft
   SOURCE_SUBDIR unused-upstream-build)
 FetchContent_MakeAvailable(pffft)
 add_library(kalinka_pffft STATIC
+  ${pffft_SOURCE_DIR}/src/pffft.c
   ${pffft_SOURCE_DIR}/src/pffft_double.c
   ${pffft_SOURCE_DIR}/src/pffft_common.c)
 target_include_directories(kalinka_pffft SYSTEM PUBLIC ${pffft_SOURCE_DIR}/include/pffft)
@@ -116,6 +117,7 @@ add_library(kalinka_audio_graph STATIC
   ${KALINKA_RENDERER_DIR}/src/native_player/dsp/fir/HalfBandDecimator.cpp
   ${KALINKA_RENDERER_DIR}/src/native_player/dsp/fir/SymmetricFir.cpp
   ${KALINKA_RENDERER_DIR}/src/native_player/dsp/output/GainRamp.cpp
+  ${KALINKA_RENDERER_DIR}/src/native_player/dsp/output/DsdMeterAnalyzer.cpp
   ${KALINKA_RENDERER_DIR}/src/native_player/dsp/output/LevelMeter.cpp
   ${KALINKA_RENDERER_DIR}/src/native_player/dsp/output/Spectrum.cpp
   ${KALINKA_RENDERER_DIR}/src/native_player/dsp/output/OutputFade.cpp

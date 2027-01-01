@@ -161,6 +161,8 @@ target_include_directories(kalinka_dsp_harness PUBLIC
 # --- kalinka-dsp-bench (optional): per-kernel cost against real time ---------
 option(KALINKA_BUILD_BENCHMARKS "Build kalinka-dsp-bench" OFF)
 if(KALINKA_BUILD_BENCHMARKS)
+  add_executable(kalinka-dsd-meter-bench bench/DsdMeter.cpp)
+  target_link_libraries(kalinka-dsd-meter-bench PRIVATE kalinka_audio_graph)
   add_executable(kalinka-dsp-bench
     bench/DsdToPcm.cpp
     bench/Fir.cpp
@@ -297,6 +299,7 @@ if(GTest_FOUND AND TARGET GTest::gmock)
     tests/native_player/dsp/fir/FirFilters_test.cpp
     tests/native_player/dsp/fir/FirRoomCorrection_test.cpp
     tests/native_player/dsp/output/GainRamp_test.cpp
+    tests/native_player/dsp/output/DsdMeterAnalyzer_test.cpp
     tests/native_player/dsp/output/LevelMeter_test.cpp
     tests/native_player/dsp/output/Spectrum_test.cpp
     tests/native_player/dsp/output/OutputFormat_test.cpp

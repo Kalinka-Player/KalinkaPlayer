@@ -1,6 +1,6 @@
 #pragma once
 
-#include "AudioSampleFormat.h"
+#include "AudioInfo.h"
 #include "dsp/output/PlanarPcm.h"
 #include "dsp/output/Spectrum.h"
 
@@ -10,6 +10,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stop_token>
@@ -17,7 +18,7 @@
 
 /// One window of the output: left then right.
 struct LevelWindow {
-  /// The largest sample magnitude, 1.0 being full scale.
+  /// Largest sample magnitude, or zero for DSD without sample peaks.
   std::array<float, 2> peak{};
   /// The root mean square, 1.0 being a full-scale square wave.
   std::array<float, 2> rms{};
@@ -32,9 +33,10 @@ struct LevelWindow {
  * @brief The level of what plays, left and right, in windows of
  * kWindow, each handed over once the device is about to play it.
  *
- * The output stage measures what it puts out (measure()); the emitter, on the
- * same thread, then says how much the playing device holds unheard
- * (written()), which times every window measured since. A device that drops
+ * The output stage measures PCM. For DSD the emitter copies packed frames
+ * for analysis by the thread calling take(). The emitter reports the
+ * device delay through written(), which times the windows measured since
+ * the last write. A device that drops
  * what it holds drops the windows it carried (drop()), and one whose queue is
  * rewritten as a fade fades them (fadeOut()). Whoever reports the levels takes
  * the windows as they come due (take()).
@@ -44,10 +46,9 @@ struct LevelWindow {
  *
  * Measuring costs one atomic load while nobody asks for levels.
  *
- * @note measure(), written(), drop(), fadeOut() and awaitsTiming() belong to
- * the one thread that pulls audio, and never allocate; written() wakes take()
- * when it times the first windows since the last were handed over. enable()
- * and take() may come from any thread.
+ * @note Only enable(), take() and heardBy() may run outside the audio thread.
+ * The audio thread allocates only at setup. written() wakes take()
+ * when it times the first windows since the last were handed over.
  */
 class LevelMeter {
 public:
@@ -73,8 +74,19 @@ public:
   void measure(const double *left, const double *right, size_t frames,
                unsigned rate, double gain = 1.0);
 
+  /// On device setup, before measuring. DSD buffers exist only while watched.
+  void setOutputFormat(const StreamAudioFormat &format);
+  /// Captures whole native DSD or DoP frames for analysis on the reporting
+  /// thread.
+  void measureDsd(const void *data, size_t frames);
+  /// Playback paused. Retain queued windows but resume after silence.
+  void pauseDsd();
+
   /// Whether windows measured since the last written() wait to be timed.
-  bool awaitsTiming() const { return !untimed.empty(); }
+  bool awaitsTiming() const {
+    return !untimed.empty() && enabled() &&
+           generation.load() == measuredGeneration;
+  }
   /**
    * @brief The device, playing, holds @p delay frames at @p rate not yet
    * heard, the last of them the last frame measured: times every window
@@ -115,10 +127,12 @@ private:
     LevelWindow window;
     /// measured when the window closed.
     uint64_t end;
+    uint64_t dsdId = 0;
   };
   struct Timed {
     LevelWindow window;
     Clock::time_point heardAt;
+    uint64_t dsdId = 0;
   };
   /// Windows measured and not yet timed, at most: one device write's, or all
   /// a device holds before it starts, up to 2.56 s of them. Oldest
@@ -148,7 +162,12 @@ private:
   SpectrumBands latest{};
   unsigned sinceAnalysis = 0;
 
+  struct DsdQueue;
+  std::mutex reporting;
   std::mutex mutex;
+  StreamAudioFormat output{};
+  std::shared_ptr<DsdQueue> dsd;
+  uint64_t dsdId = 0;
   std::condition_variable_any switched;
   /// Ring of kTimed, under mutex.
   std::vector<Timed> timed;
@@ -159,6 +178,8 @@ private:
   bool ready(unsigned rate);
   void accumulate(unsigned channel, const double *samples, size_t frames,
                   double gain);
+  void prepareDsd();
+  void enqueue(LevelWindow window, uint64_t id = 0);
   void close();
   void restart();
   /// Forgets what is measured and not yet timed, the window under way, and
