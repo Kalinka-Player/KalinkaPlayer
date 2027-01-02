@@ -460,7 +460,14 @@ def get_version() -> str:
 # https page or `kalinka:settings/<page>[/<module>]`. The server keeps its own
 # copy, so it answers offline; the list is empty until a first release check has
 # read them.
-REST_API_VERSION = "0.32"
+# 0.33: a folder's catalog may carry `contents`, what is directly in it:
+# {folders, formats: [{mime_type, audio_codec, sample_rate, bits_per_sample}]}.
+# `folders` counts its subfolders. `formats` lists the distinct formats of its
+# own tracks, the most common first, in the fields a track states its own with.
+# It may come from a sample of a large folder's tracks and miss a rare one.
+# Null where the source has not looked, as for folders in Drives & shares, or
+# for the rest of a page it had no time left to read.
+REST_API_VERSION = "0.33"
 
 
 def get_rest_api_version() -> str:

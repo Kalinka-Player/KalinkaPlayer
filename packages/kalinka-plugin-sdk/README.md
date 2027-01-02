@@ -272,6 +272,10 @@ A letter index lets a client jump to "M" in a list of thousands of items. Set `C
 
 Each entry holds a letter and the position where it starts. Those positions must match what `browse` lists under the same filter, so take the letters from the same key you sort by. List only letters that are in use, in list order. Use an empty `letter` for anything that comes before the letters. If a folder lists its own tracks after its subfolders, index the subfolders and set `tracks_offset` to where the tracks start.
 
+### Folder contents
+
+Set `Catalog.contents` on a folder for clients to say what is in it before it is opened, such as "Folders" beside an MP3 badge. `folders` counts the folders directly in it, and `formats` lists the distinct formats of the tracks directly in it, the most common first, in the fields `track_format(...)` returns. Leave out what is deeper down. For a folder of many tracks a sample spread through it will do, at the cost of missing a rare format. Leave `contents` unset where answering means reading every folder on the page from a disk or a share, and for the folders a long page has no time left for.
+
 ### Root layout
 
 Return a `Preview` from `root_preview()` to choose how clients lay out your root. `IMAGE_TEXT` shows cards. The default, `None`, leaves it to the client, which shows rows.
@@ -551,6 +555,7 @@ Declare the oldest version you need in both `REQUIRES_SDK` and your package's de
 | 3.28 | Track format fields, `FIXED_TRACK_FORMAT` |
 | 3.29 | `file_path`, `folder_id`, `DiscImage` |
 | 3.30 | Letter index, `ConfigOption.action`, `context.save_secrets`, `context.transcoder`, `SmbUrl`, `Artist.loose_track_count`, `TrackSource.sample_rate` |
+| 3.31 | `Catalog.contents` |
 
 ## Contributing
 

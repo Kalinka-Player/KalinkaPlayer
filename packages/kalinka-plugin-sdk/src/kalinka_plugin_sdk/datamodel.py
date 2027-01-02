@@ -459,6 +459,33 @@ class Preview(BaseModel):
     card_size: Optional[CardSize] = None
 
 
+class StoredFormat(BaseModel):
+    """SDK 3.31. A format a source keeps audio in, its fields those
+    :class:`Track` states its own with."""
+
+    mime_type: Optional[str] = None
+    audio_codec: Optional[str] = None
+    sample_rate: Optional[int] = None
+    bits_per_sample: Optional[int] = None
+
+
+class CatalogContents(BaseModel):
+    """
+    SDK 3.31. What a folder holds directly, for a listing to say before the
+    folder is opened.
+
+    Attributes:
+        folders (int): How many folders are directly in it
+        formats (List[StoredFormat]): The distinct formats of the tracks
+            directly in it, the most common first. Tracks in its subfolders
+            do not count. A source may go by a sample of a large folder's
+            tracks, so a rare format can be missing.
+    """
+
+    folders: int = 0
+    formats: List[StoredFormat] = []
+
+
 class Catalog(BaseModel):
     """
     Representation of a music catalog or browsable section.
@@ -499,6 +526,9 @@ class Catalog(BaseModel):
         letter_index (bool): SDK 3.30. It is listed by name, and
             :meth:`~kalinka_plugin_sdk.inputmodule.InputModule.letter_index`
             says where in it each letter starts.
+        contents (Optional[CatalogContents]): SDK 3.31. What a folder holds
+            directly. Leave it out where finding out means reading the
+            folder itself, or where a long page has no time left for it.
     """
 
     id: EntityId
@@ -513,6 +543,7 @@ class Catalog(BaseModel):
     on_storage: bool = False
     play_individually: bool = False
     letter_index: bool = False
+    contents: Optional[CatalogContents] = None
 
 
 class MatchTier(str, Enum):

@@ -1,10 +1,11 @@
+import math
 import os
 import re
 import shutil
 import sqlite3
 import logging
 from dataclasses import dataclass, field, replace
-from typing import List, Dict, Optional, Any, Sequence, Tuple
+from typing import List, Mapping, Dict, Optional, Any, Sequence, Tuple
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -449,6 +450,16 @@ def _listing_order(rest: str) -> Tuple[Tuple[int, str, str], ...]:
 #: one is walked a subfolder at a time, so a walk that stops at its limit
 #: reads about that many tracks rather than the whole of a large library.
 _ORDERED_IN_ONE = 2000
+
+
+#: How many of a folder's own tracks are read for their formats. Each costs its
+#: row and its evidence, about a millisecond from an SD card, so a larger folder
+#: is judged by a sample.
+FORMAT_TRACKS_READ = 20
+
+#: How long a page of folders may go on reading formats. Its length is the
+#: caller's choice and the disk's speed unknown, while the page has to arrive.
+FORMAT_READ_S = 1.0
 
 
 def _below(match: Optional[str] = None) -> str:
@@ -2014,6 +2025,62 @@ class LocalFilesInputModuleDb:
                 params,
             ).fetchall()
             return [dict(row) for row in rows], total
+        finally:
+            conn.close()
+
+    def get_folder_formats(self, folders: Mapping[str, int]) -> Dict[str, List[Dict]]:
+        """The formats of the tracks directly in each of ``folders``, given
+        with how many it has, as the format columns of ``TRACK_COLUMNS`` and
+        how many ``tracks`` of those read share them.
+
+        Reads at most :data:`FORMAT_TRACKS_READ` in each folder, evenly spread
+        through it by path: files of one kind tend to be named alike. After
+        :data:`FORMAT_READ_S` the folders not yet read are left out; the first
+        always is read.
+        """
+        found: Dict[str, List[Dict]] = {}
+        conn = self._get_connection()
+        try:
+            give_up_at = time.monotonic() + FORMAT_READ_S
+            for folder, held in folders.items():
+                if found and time.monotonic() >= give_up_at:
+                    logger.debug(
+                        "Read the formats of %d of %d folders in time",
+                        len(found),
+                        len(folders),
+                    )
+                    break
+                found[folder] = [
+                    dict(row)
+                    for row in conn.execute(
+                        """
+                        WITH own AS (
+                            SELECT t.rowid AS at,
+                                   ROW_NUMBER() OVER (ORDER BY t.file_path) AS place
+                            FROM tracks t
+                            WHERE t.file_path > :lo AND t.file_path < :hi
+                              AND instr(substr(t.file_path, :tail_start), '/') = 0
+                        )
+                        SELECT t.format AS format,
+                               json_extract(e.stream_info, '$.codec')
+                                   AS audio_codec,
+                               json_extract(e.stream_info, '$.sample_rate')
+                                   AS source_rate,
+                               json_extract(e.stream_info, '$.bits_per_sample')
+                                   AS source_bits,
+                               COUNT(*) AS tracks
+                        FROM own CROSS JOIN tracks t ON t.rowid = own.at
+                        LEFT JOIN track_evidence e ON e.track_id = t.id
+                        WHERE (place - 1) % :step = 0
+                        GROUP BY 1, 2, 3, 4
+                        ORDER BY 1, 2, 3, 4
+                        """,
+                        _FolderRange.of(folder).params(
+                            step=math.ceil(held / FORMAT_TRACKS_READ)
+                        ),
+                    )
+                ]
+            return found
         finally:
             conn.close()
 

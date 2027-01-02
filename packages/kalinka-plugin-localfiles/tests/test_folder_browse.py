@@ -4,6 +4,7 @@ under the configured music sources, and nothing else."""
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 
 import pytest
@@ -405,6 +406,183 @@ def test_summary_counts_direct_children_and_every_track_below(db):
         direct_folders=2, direct_tracks=2, direct_duration=1200, total_tracks=5
     )
     assert db.get_folder_summary("/nowhere") == FolderSummary(0, 0, 0, 0)
+
+
+def _set_streams(config, streams):
+    with sqlite3.connect(config.db_path) as conn:
+        for id, (mime_type, stream) in streams.items():
+            conn.execute("UPDATE tracks SET format = ? WHERE id = ?", (mime_type, id))
+            conn.execute(
+                "INSERT INTO track_evidence (track_id, stream_info) VALUES (?, ?)",
+                (id, json.dumps(stream)),
+            )
+
+
+def _contents(item):
+    held = item.catalog.contents
+    return held.folders, [
+        (format.audio_codec, format.sample_rate, format.bits_per_sample)
+        for format in held.formats
+    ]
+
+
+CD = ("audio/flac", {"codec": "flac", "sample_rate": 44100, "bits_per_sample": 16})
+HI_RES = ("audio/flac", {"codec": "flac", "sample_rate": 96000, "bits_per_sample": 24})
+MP3 = ("audio/mpeg", {"codec": "mp3", "sample_rate": 44100})
+
+
+def test_a_folder_says_what_is_directly_in_it(config, module):
+    _set_streams(
+        config,
+        {
+            "t_a11": HI_RES,
+            "t_a12": HI_RES,
+            "t_a21": CD,
+            "t_notes": MP3,
+            "t_alpha": MP3,
+            "t_b": CD,
+        },
+    )
+    top = {item.name: item for item in _browse(module, _folder("/lib/music")).items}
+    inside = {item.name: item for item in _browse(module, _folder("/lib/music/a")).items}
+
+    mp3 = ("mp3", 44100, None)
+    assert _contents(top["a"]) == (2, [mp3])
+    assert _contents(top["b"]) == (0, [("flac", 44100, 16)])
+    assert _contents(inside["CD1"]) == (0, [("flac", 96000, 24)])
+    assert _contents(asyncio.run(module.get(_folder("/lib/music/a")))) == (2, [mp3])
+
+
+def test_each_music_source_says_what_is_directly_in_it(config, module):
+    _set_streams(config, {"t_loose": CD, "t_sibling": MP3})
+
+    roots = {item.name: item for item in _browse(module, _catalog("files")).items}
+
+    assert _contents(roots["music"]) == (4, [("flac", 44100, 16)])
+    assert _contents(roots["music2"]) == (0, [("mp3", 44100, None)])
+
+
+def test_formats_come_most_common_first_and_once_each(config, module):
+    aac = {"codec": "aac", "sample_rate": 44100}
+    with sqlite3.connect(config.db_path) as conn:
+        conn.executemany(
+            "INSERT INTO tracks (id, title, album_id, artist_id, file_path, format)"
+            " VALUES (?, 'x', 'al_b', 'ar', ?, '')",
+            [(f"m{n}", f"/lib/music/mixed/{n}.m4a") for n in range(8)],
+        )
+    _set_streams(
+        config,
+        {
+            "m0": CD,
+            "m1": ("audio/mp4", {**aac, "bits_per_sample": 16}),
+            "m2": ("audio/mp4", {**aac, "bits_per_sample": 16}),
+            "m3": ("audio/mp4", {**aac, "bits_per_sample": 24}),
+            "m4": ("audio/mp4", {**aac, "bits_per_sample": 24}),
+            "m5": HI_RES,
+            "m6": HI_RES,
+            "m7": HI_RES,
+        },
+    )
+    top = {item.name: item for item in _browse(module, _folder("/lib/music")).items}
+
+    # AAC leads with four files, though neither depth reported for it does.
+    assert _contents(top["mixed"]) == (
+        0,
+        [("aac", 44100, None), ("flac", 96000, 24), ("flac", 44100, 16)],
+    )
+
+
+def test_a_folder_of_folders_has_no_files_read(config, db, module, monkeypatch):
+    asked = []
+    read = db.get_folder_formats
+    monkeypatch.setattr(
+        db, "get_folder_formats", lambda paths: asked.extend(paths) or read(paths)
+    )
+
+    _browse(module, _catalog("files"))
+    _browse(module, _folder("/lib"))
+    _browse(module, _folder("/lib/music/a"))
+
+    assert asked == [
+        "/lib/music",
+        "/lib/music2",
+        "/lib/music/a/CD1",
+        "/lib/music/a/CD2",
+    ]
+
+
+def test_a_large_folder_is_judged_by_tracks_from_all_through_it(config, db, module):
+    flacs, mp3s = ([f"{kind}{n:03}" for n in range(count)] for kind, count in (("a", 100), ("b", 400)))
+    with sqlite3.connect(config.db_path) as conn:
+        conn.executemany(
+            "INSERT INTO tracks (id, title, album_id, artist_id, file_path, format)"
+            " VALUES (?, 'x', 'al_b', 'ar', ?, '')",
+            [(id, f"/lib/music/flat/{id}") for id in flacs + mp3s],
+        )
+    _set_streams(config, {**dict.fromkeys(flacs, CD), **dict.fromkeys(mp3s, MP3)})
+
+    rows = db.get_folder_formats({"/lib/music/flat": 500})["/lib/music/flat"]
+    top = {item.name: item for item in _browse(module, _folder("/lib/music")).items}
+
+    assert {row["audio_codec"]: row["tracks"] for row in rows} == {"flac": 4, "mp3": 16}
+    assert _contents(top["flat"]) == (0, [("mp3", 44100, None), ("flac", 44100, 16)])
+
+
+@pytest.mark.parametrize("held", [1, 3, 4, 5, 8, 9, 30])
+def test_no_folder_has_more_tracks_read_than_the_most(config, db, monkeypatch, held):
+    monkeypatch.setattr(input_module_db, "FORMAT_TRACKS_READ", 4)
+    with sqlite3.connect(config.db_path) as conn:
+        conn.executemany(
+            "INSERT INTO tracks (id, title, album_id, artist_id, file_path, format)"
+            " VALUES (?, 'x', 'al_b', 'ar', ?, 'audio/flac')",
+            [(f"n{n}", f"/lib/music/many/{n}.flac") for n in range(held)],
+        )
+
+    [row] = db.get_folder_formats({"/lib/music/many": held})["/lib/music/many"]
+
+    assert row["tracks"] <= 4
+    assert row["tracks"] == held or held > 4 and row["tracks"] >= 2
+
+
+def test_folders_there_was_no_time_to_read_leave_their_contents_out(
+    config, module, monkeypatch
+):
+    monkeypatch.setattr(input_module_db, "FORMAT_READ_S", 0)
+    with sqlite3.connect(config.db_path) as conn:
+        conn.execute(
+            "INSERT INTO tracks (id, title, album_id, artist_id, file_path, format)"
+            " VALUES ('deep', 'x', 'al_b', 'ar', '/lib/music/z/CD1/1.flac', '')"
+        )
+    _set_streams(config, {"t_odd": CD, "t_alpha": MP3, "t_notes": MP3, "t_b": CD})
+
+    page = _browse(module, _folder("/lib/music")).items
+    folders = {item.name: item for item in page if item.catalog}
+
+    # The first is read however long it takes; one of only folders needs no reading.
+    assert list(folders)[0] == "100%_done"
+    assert _contents(folders["100%_done"]) == (0, [("flac", 44100, 16)])
+    assert folders["a"].catalog.contents is None
+    assert folders["b"].catalog.contents is None
+    assert _contents(folders["z"]) == (1, [])
+    # What was there before is there still.
+    assert folders["a"].catalog.description and folders["a"].subname
+
+
+def test_folder_formats_are_found_in_the_path_index(config, db):
+    conn = db._get_connection()
+    statements = []
+    conn.set_trace_callback(statements.append)
+    db._get_connection = lambda: conn
+    plan = []
+    db.get_folder_formats({"/lib/music/a/CD1": 2})
+    with sqlite3.connect(config.db_path) as plans:
+        for statement in statements:
+            plan += [row[3] for row in plans.execute("EXPLAIN QUERY PLAN " + statement)]
+
+    # Only the tracks picked have their rows read.
+    assert any("SEARCH t USING COVERING INDEX idx_tracks_folder" in step for step in plan)
+    assert any("SEARCH t USING INTEGER PRIMARY KEY" in step for step in plan)
+    assert not any(step.startswith("SCAN t") for step in plan)
 
 
 def test_a_percent_or_underscore_in_a_name_is_literal(db):
